@@ -1046,6 +1046,7 @@ def build_debug_report(max_traces=15):
             "1-69": c.execute("SELECT count(*) FROM proposals WHERE confidence BETWEEN 1 AND 69").fetchone()[0],
             "0": c.execute("SELECT count(*) FROM proposals WHERE confidence = 0").fetchone()[0],
         }
+        audit_tasks = [dict(r) for r in c.execute("SELECT arr_type, title, action, confidence, status, summary, updated_at FROM ai_tasks ORDER BY status, action, title").fetchall()]
         scans = [dict(r) for r in c.execute("SELECT started_at, mode, total_files, det_count, ai_count, auto_linked, elapsed_s, cache_hits, cache_misses, stats_json FROM scan_runs ORDER BY id DESC LIMIT 15").fetchall()]
         for s in scans:
             try:
@@ -1127,7 +1128,7 @@ def build_debug_report(max_traces=15):
         },
         "overrides": overrides,
         "human_overrides": feedback,
-        "arr_audit": {"counts": audit_counts, "by_show": audit_by_show, "dismissed_false_positives": audit_dismissed},
+        "arr_audit": {"counts": audit_counts, "by_show": audit_by_show, "dismissed_false_positives": audit_dismissed, "ai_tasks": audit_tasks},
         "problem_traces": problem_traces,
         "recent_events": config.get_diag_logs(40),
     }

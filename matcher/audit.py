@@ -1163,9 +1163,9 @@ def run_ai_task_planner(only_title=None):
                     "messages": [{"role": "user", "content": prompt}],
                 }, timeout=120)
                 txt = ((resp.get("message") or {}).get("content") or "").strip()
-                m = re.search(r"\{.*\}", txt, re.S)
-                if m:
-                    j = json.loads(m.group(0))
+                idx_j = txt.find("{")
+                if idx_j >= 0:
+                    j, _ = json.JSONDecoder().raw_decode(txt, idx_j)
                     cand = str(j.get("action") or "manual_review")
                     if cand in ("remap_show", "delete_blocklist_search", "delete_unmonitor", "blocklist_queue", "rescue_queue", "dismiss_alt_order", "manual_review"):
                         action = cand
@@ -1211,9 +1211,13 @@ def run_ai_task_planner(only_title=None):
                     payload["safe_count"] = remap_info["safe"]
             elif action == "delete_blocklist_search":
                 del_targets = [x for x in post_items if x.get("arr_file_id")]
+                non_blatant = [x for x in del_targets if x.get("severity") != "blatant" and "Wrong Duplicate Episode!" not in (x.get("reason") or "") and "Exact ED2K duplicate" not in (x.get("reason") or "")]
                 if not del_targets or len(del_targets) > 3:
                     action, conf = "manual_review", min(conf, 50)
                     summary = f"[Guardrail: bulk delete >3 files blocked ({len(del_targets)} files)] {summary}"
+                elif non_blatant:
+                    action, conf = "manual_review", min(conf, 55)
+                    summary = f"[Guardrail: warn-level mismatch cannot auto-plan delete; verify before deleting] {summary}"
                 else:
                     payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in del_targets]
             elif action == "blocklist_queue" and not pre_items:
