@@ -515,7 +515,7 @@ class ArrIndex:
                         self.sonarr_by_tvdb[int(slim["tvdbId"])] = slim
                 del raw_s
             except Exception as e:
-                print(f"[WARN] anime-sonarr load failed: {e}")
+                print(f"[WARN] Sonarr load failed: {e}")
         if config.ANIME_RADARR_URL and config.ANIME_RADARR_KEY:
             try:
                 raw_m = http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=30) or []
@@ -545,7 +545,7 @@ class ArrIndex:
                         self.radarr_by_tmdb[int(slim["tmdbId"])] = slim
                 del raw_m
             except Exception as e:
-                print(f"[WARN] anime-radarr load failed: {e}")
+                print(f"[WARN] Radarr load failed: {e}")
         gc.collect()
 
     @staticmethod
@@ -597,7 +597,7 @@ class ArrIndex:
                     hraw = http_pool.arr_req("radarr", "GET", f"/api/v3/history/movie?movieId={mid}", timeout=15)
                     self.radarr_hist_cache[mid] = self._index_history(hraw)
                 except Exception as e:
-                    print(f"[WARN] anime-radarr history load failed for {mid}: {e}")
+                    print(f"[WARN] Radarr history load failed for {mid}: {e}")
                     self.radarr_hist_cache[mid] = {}
             hidx = self.radarr_hist_cache[mid]
             if hidx:
@@ -668,7 +668,7 @@ class ArrIndex:
         if m:
             orig_path, scene_name, torrent_name, rel_group, mf_id = self._get_radarr_source(m, fl)
             return {
-                "arr": "anime-radarr", "media_type": "movie", "title": m.get("title"),
+                "arr": "radarr", "media_type": "movie", "title": m.get("title"),
                 "alt_titles": m.get("alt_titles") or [],
                 "year": m.get("year"), "tmdb_id": m.get("tmdbId"), "imdb_id": m.get("imdbId"),
                 "arr_file_id": mf_id,
@@ -711,7 +711,7 @@ class ArrIndex:
                         hraw = http_pool.arr_req("sonarr", "GET", f"/api/v3/history/series?seriesId={sid}", timeout=15)
                         hidx = self._index_history(hraw)
                     except Exception as he:
-                        print(f"[WARN] anime-sonarr history load failed for {sid}: {he}")
+                        print(f"[WARN] Sonarr history load failed for {sid}: {he}")
                 by_efid = {}
                 for ep in eps:
                     efid = ep.get("episodeFileId")
@@ -734,7 +734,7 @@ class ArrIndex:
                         self.sonarr_ep_cache.clear()
                     self.sonarr_ep_cache[sid] = cache_entry
             except Exception as e:
-                print(f"[WARN] anime-sonarr episode load failed for {sid}: {e}")
+                print(f"[WARN] Sonarr episode load failed for {sid}: {e}")
                 cache_entry = {"by_file": {}, "ef_by_file": {}, "ef_by_id": {}, "all_eps": [], "hist": {}}
                 with self._ep_lock:
                     self.sonarr_ep_cache[sid] = cache_entry
@@ -776,7 +776,7 @@ class ArrIndex:
             for e in matched_eps[:4]
         ]
         return {
-            "arr": "anime-sonarr", "media_type": "show", "sonarr_series_id": sid,
+            "arr": "sonarr", "media_type": "show", "sonarr_series_id": sid,
             "title": series.get("title"), "alt_titles": series.get("alt_titles") or [],
             "year": series.get("year"),
             "tvdb_id": series.get("tvdbId") or path_ids.get("tvdb_id"),

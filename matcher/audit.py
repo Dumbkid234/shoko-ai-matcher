@@ -825,7 +825,7 @@ def build_remap_plan(series_title):
 
     return {
         "series_id": sid, "title": series_title, "path": spath, "mount_ok": mount_ok,
-        "mount_msg": "" if mount_ok else f"Folder '{spath}' not accessible — mount /mnt/user/Anime -> /anime (RW).",
+        "mount_msg": "" if mount_ok else f"Folder '{spath}' not accessible — mount your library into this container (read-write) at the same path Sonarr uses.",
         "plan": plan, "skipped": skipped,
     }
 

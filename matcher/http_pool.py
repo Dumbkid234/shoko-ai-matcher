@@ -131,10 +131,10 @@ def shoko_req(method, path, payload=None, timeout=30):
 def arr_req(arr_type, method, path, payload=None, timeout=20):
     if arr_type == "sonarr":
         if not config.ANIME_SONARR_URL or not config.ANIME_SONARR_KEY:
-            raise RuntimeError("ANIME_SONARR_URL / KEY not configured")
+            raise RuntimeError("SONARR_URL / SONARR_API_KEY not configured")
         return http_json(method, f"{config.ANIME_SONARR_URL}{path}", headers={"X-Api-Key": config.ANIME_SONARR_KEY}, payload=payload, timeout=timeout)
     if arr_type == "radarr":
         if not config.ANIME_RADARR_URL or not config.ANIME_RADARR_KEY:
-            raise RuntimeError("ANIME_RADARR_URL / KEY not configured")
+            raise RuntimeError("RADARR_URL / RADARR_API_KEY not configured")
         return http_json(method, f"{config.ANIME_RADARR_URL}{path}", headers={"X-Api-Key": config.ANIME_RADARR_KEY}, payload=payload, timeout=timeout)
     raise ValueError(f"Unknown arr_type: {arr_type}")

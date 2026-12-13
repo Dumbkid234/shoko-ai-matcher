@@ -1106,7 +1106,7 @@ def build_debug_report(max_traces=15):
     return {
         "system_health": {
             "process_rss_mb": rss_mb, "db_size_mb": db_mb,
-            "mounts": {"/data": os.path.isdir("/data"), "/anime": os.path.isdir("/anime"), "/Anime Movies": os.path.isdir("/Anime Movies")},
+            "mounts": {mp: os.path.isdir(mp) for mp in ["/data"] + config.MEDIA_PATHS},
         },
         "meta": {
             "version": config.VERSION, "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),

@@ -69,8 +69,7 @@ New file imported (Sonarr / Radarr)
    |---|---|---|
    | `/data` | `/mnt/cache/appdata/shoko-ai-matcher/data` | SQLite DB (`queue.db`) and mapping caches |
    | `/root/.ollama` | `/mnt/cache/appdata/shoko-ai-matcher/ollama` | Ollama models (survive image updates) |
-   | `/anime` | `/mnt/user/Anime` | Optional, read-write. Required for in-app atomic remap |
-   | `/Anime Movies` | `/mnt/user/Anime Movies` | Optional, read-write. Movie path checks |
+   | *your library path* | your anime library share | Optional, read-write. Needed for in-app remaps. Mount it at **the same path Sonarr/Radarr use**, and list it in `MEDIA_PATHS` |
 
 4. **GPU passthrough (Unraid 7 / NVIDIA CDI):** add a device with the value `nvidia.com/gpu=all`. Don't set a low `--memory` cap: the bundled Ollama needs about 6–8 GB of RAM headroom to load an 8B model.
 5. **Extra parameters:**
@@ -90,6 +89,8 @@ docker compose up -d
 ```
 
 Open `http://<your-server-ip>:8766` and choose **Tools ▾ → System Health** to confirm that every connected service, SignalR, the GPU and the mounts show OK.
+
+Only Shoko is required. Sonarr, Radarr, Jellyfin and SearXNG are each switched on just by setting their URL (and API key), and skipped otherwise.
 
 ---
 
@@ -118,14 +119,16 @@ Click **Test**, then **Save**.
 | `OLLAMA_URL` | No | `http://127.0.0.1:11434` | Uses the bundled Ollama when `127.0.0.1`/`localhost`; point elsewhere to use an external Ollama |
 | `OLLAMA_MODEL` | No | `qwen3:8b` | Ollama model used by the AI agent and task planner |
 | `AUTO_PULL_MODEL` | No | `true` | Pull `OLLAMA_MODEL` into `/root/.ollama` on startup if it's missing |
-| `ANIME_SONARR_URL` | No | — | Sonarr v3/v4 URL for anime series |
-| `ANIME_SONARR_API_KEY` | No | — | Sonarr API key |
-| `ANIME_RADARR_URL` | No | — | Radarr v3+ URL for anime movies |
-| `ANIME_RADARR_API_KEY` | No | — | Radarr API key |
-| `JELLYFIN_URL` | No | — | Jellyfin URL (enables GPU VRAM yielding during transcodes) |
-| `JELLYFIN_API_KEY` | No | — | Jellyfin API key |
+| `SONARR_URL` | No | — | Sonarr v3/v4 URL for your anime series (legacy name `ANIME_SONARR_URL` also works) |
+| `SONARR_API_KEY` | No | — | Sonarr API key (legacy `ANIME_SONARR_API_KEY`) |
+| `RADARR_URL` | No | — | Radarr v3+ URL for your anime movies (legacy `ANIME_RADARR_URL`) |
+| `RADARR_API_KEY` | No | — | Radarr API key (legacy `ANIME_RADARR_API_KEY`) |
+| `JELLYFIN_URL` | No | — | Jellyfin URL. With `JELLYFIN_API_KEY`, enables GPU VRAM yielding during transcodes |
+| `JELLYFIN_API_KEY` | No | — | Jellyfin API key (yielding stays off until both are set) |
 | `VRAM_PAUSE_THRESHOLD_MB` | No | `1100` | Pause and unload Ollama when Jellyfin's estimated transcode VRAM exceeds this (MiB) |
-| `SEARXNG_URL` | No | `http://SearXNG:8080` | Local SearXNG JSON search URL |
+| `SEARXNG_URL` | No | — | SearXNG URL with the JSON format enabled. Web search is off when unset |
+| `MEDIA_PATHS` | No | — | Comma-separated container paths of your library mounts, checked in System Health (e.g. `/anime,/anime-movies`) |
+| `FORCE_IPV4` | No | `false` | Resolve hostnames over IPv4 only. Set `true` if your network has broken IPv6 |
 | `AUTO_AVDUMP` | No | `true` | Queue each new unrecognized file for Shoko AVDump3 once |
 | `PRE_RESCAN_COOLDOWN_HOURS` | No | `12` | Minimum hours between priority AniDB pre-rescans of the same file |
 | `SCAN_INTERVAL_HOURS` | No | `6` | Background scan and manual-link graduation interval |

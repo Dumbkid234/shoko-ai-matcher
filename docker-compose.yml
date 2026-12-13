@@ -10,8 +10,9 @@ services:
     volumes:
       - ./data:/data
       - ./ollama:/root/.ollama
-      - /mnt/user/Anime:/anime
-      - "/mnt/user/Anime Movies:/Anime Movies"
-    # CDI NVIDIA GPU passthrough (Docker 25+ / Unraid 7+)
+      # Optional, read-write: your anime library, mounted at the SAME path
+      # Sonarr/Radarr use (needed for in-app remaps). Add it to MEDIA_PATHS.
+      - /path/to/anime:/anime
+    # CDI NVIDIA GPU passthrough (Docker 25+ / Unraid 7+). Remove for CPU-only.
     devices:
       - nvidia.com/gpu=all

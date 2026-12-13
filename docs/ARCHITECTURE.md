@@ -8,7 +8,7 @@ Shoko AI Matcher is written entirely in the Python 3 standard library (no third-
 |---|---|
 | `app.py` | Thin container entrypoint that calls `matcher.web.start_server()`. |
 | `entrypoint.sh` | Starts the bundled `ollama serve` (when `OLLAMA_URL` is localhost), auto-pulls `OLLAMA_MODEL`, handles `SIGTERM`/`SIGINT`, and launches `app.py`. |
-| `matcher/config.py` | Environment variables, IPv4-only DNS shim, thread-safe scan state and progress fields, TTL cache, diagnostic event ring buffer. |
+| `matcher/config.py` | Environment variables, optional IPv4-only DNS shim (`FORCE_IPV4`), thread-safe scan state and progress fields, TTL cache, diagnostic event ring buffer. |
 | `matcher/http_pool.py` | Thread-local HTTP/1.1 keep-alive connection pool (`http.client`) with gzip decoding, redirects and stale-socket retry. |
 | `matcher/db.py` | SQLite (WAL mode) storage for proposals, `arr_audits`, `ai_tasks`, overrides, `remap_history`, `scan_runs`, `feedback_log`, traces, settings, and the rescan/AVDump logs. |
 | `matcher/parser.py` | Anitomy-inspired filename parser: numeric titles like *86* or *Mob Psycho 100*, `S3_-_07`, `2x11`, `v2`, CRC32, dual-audio tags, and junk/extra detection. |

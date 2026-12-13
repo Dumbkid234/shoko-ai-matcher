@@ -83,18 +83,18 @@ def run_health_check():
 
     _probe("Shoko Server", lambda: f"v{http_pool.shoko_req('GET', '/api/v3/Init/Version', timeout=5).get('Server', {}).get('Version', '?')} (SignalR={'Live' if config.get_state_snapshot().get('signalr_connected') else 'Offline'})")
     if config.ANIME_SONARR_URL:
-        _probe("anime-sonarr", lambda: f"v{http_pool.arr_req('sonarr', 'GET', '/api/v3/system/status', timeout=5).get('version', '?')}")
+        _probe("Sonarr", lambda: f"v{http_pool.arr_req('sonarr', 'GET', '/api/v3/system/status', timeout=5).get('version', '?')}")
     if config.ANIME_RADARR_URL:
-        _probe("anime-radarr", lambda: f"v{http_pool.arr_req('radarr', 'GET', '/api/v3/system/status', timeout=5).get('version', '?')}")
+        _probe("Radarr", lambda: f"v{http_pool.arr_req('radarr', 'GET', '/api/v3/system/status', timeout=5).get('version', '?')}")
     _probe("Ollama LLM", lambda: (lambda d: f"{config.OLLAMA_MODEL} ({'installed' if any(m.get('name','').startswith(config.OLLAMA_MODEL) for m in (d.get('models') or [])) else 'NOT FOUND!'})")(http_pool.http_json("GET", f"{config.OLLAMA_URL}/api/tags", timeout=5)))
-    if config.JELLYFIN_URL:
+    if config.JELLYFIN_URL and config.JELLYFIN_KEY:
         _probe("Jellyfin", lambda: f"Connected (VRAM ~{clients.check_jellyfin_vram(force=True)[0]} MiB)")
     if config.SEARXNG_URL:
         _probe("SearXNG", lambda: f"OK ({len(http_pool.http_json('GET', f'{config.SEARXNG_URL}/search?q=anime&format=json', timeout=6).get('results') or [])} results)")
     _probe("SeaDex (releases.moe)", lambda: f"OK ({len(http_pool.http_json('GET', 'https://releases.moe/api/collections/entries/records?perPage=1', timeout=6).get('items') or [])} record)")
 
     mounts = {}
-    for mp in ("/data", "/anime", "/Anime Movies"):
+    for mp in ["/data"] + config.MEDIA_PATHS:
         mounts[mp] = {"exists": os.path.isdir(mp), "writable": os.access(mp, os.W_OK) if os.path.isdir(mp) else False}
     rss_mb = None
     try:

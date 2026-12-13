@@ -3,26 +3,35 @@ import socket
 import threading
 import time
 
-# Force IPv4-only DNS resolution (IPv4-only ISP & Docker bridge)
-_orig_getaddrinfo = socket.getaddrinfo
-def _ipv4_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
-    return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
-socket.getaddrinfo = _ipv4_getaddrinfo
+def _env_bool(name, default="false"):
+    return os.environ.get(name, default).strip().lower() in ("1", "true", "yes", "on")
 
-VERSION = "7.2"
+
+# Optional: force IPv4-only DNS resolution (for hosts/networks without working IPv6)
+FORCE_IPV4 = _env_bool("FORCE_IPV4", "false")
+if FORCE_IPV4:
+    _orig_getaddrinfo = socket.getaddrinfo
+    def _ipv4_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
+    socket.getaddrinfo = _ipv4_getaddrinfo
+
+VERSION = "7.3"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:8b")
-ANIME_SONARR_URL = os.environ.get("ANIME_SONARR_URL", "").rstrip("/")
-ANIME_SONARR_KEY = os.environ.get("ANIME_SONARR_API_KEY", "")
-ANIME_RADARR_URL = os.environ.get("ANIME_RADARR_URL", "").rstrip("/")
-ANIME_RADARR_KEY = os.environ.get("ANIME_RADARR_API_KEY", "")
+# Sonarr / Radarr (SONARR_* / RADARR_*; legacy ANIME_SONARR_* / ANIME_RADARR_* still accepted)
+ANIME_SONARR_URL = (os.environ.get("SONARR_URL") or os.environ.get("ANIME_SONARR_URL") or "").rstrip("/")
+ANIME_SONARR_KEY = os.environ.get("SONARR_API_KEY") or os.environ.get("ANIME_SONARR_API_KEY") or ""
+ANIME_RADARR_URL = (os.environ.get("RADARR_URL") or os.environ.get("ANIME_RADARR_URL") or "").rstrip("/")
+ANIME_RADARR_KEY = os.environ.get("RADARR_API_KEY") or os.environ.get("ANIME_RADARR_API_KEY") or ""
 JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "").rstrip("/")
 JELLYFIN_KEY = os.environ.get("JELLYFIN_API_KEY", "")
-SEARXNG_URL = os.environ.get("SEARXNG_URL", "http://SearXNG:8080").rstrip("/")
+SEARXNG_URL = os.environ.get("SEARXNG_URL", "").rstrip("/")
+# Container paths of your media library mounts, shown in System Health / Debug Report (comma-separated)
+MEDIA_PATHS = [p.strip() for p in os.environ.get("MEDIA_PATHS", "").split(",") if p.strip()]
 VRAM_PAUSE_MB = int(os.environ.get("VRAM_PAUSE_THRESHOLD_MB", "1100"))
-AUTO_AVDUMP = os.environ.get("AUTO_AVDUMP", "true").lower() == "true"
+AUTO_AVDUMP = _env_bool("AUTO_AVDUMP", "true")
 PRE_RESCAN_COOLDOWN_HOURS = float(os.environ.get("PRE_RESCAN_COOLDOWN_HOURS", "12"))
 SCAN_HOURS = float(os.environ.get("SCAN_INTERVAL_HOURS", "6"))
 WEBHOOK_DELAY_SEC = int(os.environ.get("WEBHOOK_DELAY_SEC", "90"))
