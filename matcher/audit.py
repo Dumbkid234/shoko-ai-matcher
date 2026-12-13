@@ -246,12 +246,12 @@ def _find_grab_history_ids(arr_type, parent_id, arr_file_id, ep_ids=None, file_b
         return []
 
 
-def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=False, blocklist=True):
+def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=False, blocklist=True, unmonitor=False):
     if not arr_file_id:
         raise RuntimeError("No episodeFileId / movieFileId recorded on this audit row")
     fid = int(arr_file_id)
     ep_ids, parent_id, file_bn = [], None, ""
-    if trigger_search or blocklist:
+    if trigger_search or blocklist or unmonitor:
         try:
             if arr_type == "sonarr":
                 ef = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{fid}", timeout=15)
@@ -293,8 +293,19 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
                 searched = f" & searched movie #{parent_id}"
         except Exception as ex:
             searched = f" (search failed: {ex})"
+    unmon_str = ""
+    if unmonitor and arr_type == "sonarr" and ep_ids:
+        try:
+            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ep_ids, "monitored": False}, timeout=15)
+            unmon_str = f" + unmonitored ({len(ep_ids)} ep)"
+        except Exception as ex:
+            unmon_str = f" (unmonitor failed: {ex})"
+    try:
+        http_pool.shoko_req("GET", "/api/v3/Action/RemoveMissingFiles/true", timeout=20)
+    except Exception:
+        pass
     bl_str = f" + blocklisted ({bl_cnt})" if bl_cnt else (" (no grab record to blocklist)" if blocklist else "")
-    msg = f"Deleted {arr_type} file #{fid}{bl_str}{searched}"
+    msg = f"Deleted {arr_type} file #{fid}{bl_str}{unmon_str}{searched}"
     config.diag_log("DELETE_BL", msg)
     return msg
 
@@ -1258,6 +1269,140 @@ def execute_all_safe_nondestructive_tasks():
     config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0, progress=f"Approved safe AI tasks: {remapped}/{len(remaps)} remapped, {dismissed} alt-order dismissed.")
 
 
+def _score_arr_vs_shoko_ep(arr_hint, shoko_aid, shoko_ep, shoko_tmdb_movies, mapping_idx):
+    """Score how well an *Arr slot matches the Shoko episode (>=50 = matches intended episode, <20 = wrong episode)."""
+    if not arr_hint or arr_hint.get("arr") == "path_tags":
+        return 0
+    if arr_hint.get("media_type") == "movie":
+        tm = arr_hint.get("tmdb_id")
+        if tm and shoko_tmdb_movies and int(tm) in shoko_tmdb_movies:
+            return 100
+        if mapping_idx.anidb_matches_external(shoko_aid, tmdb_id=tm, imdb_id=arr_hint.get("imdb_id")) is True:
+            return 90
+        return -60
+
+    arr_eps = arr_hint.get("episodes") or []
+    if not arr_eps or not shoko_ep:
+        return 0
+    aep = arr_eps[0]
+    s_arr, e_arr = int(aep.get("season") or 0), int(aep.get("episode") or 0)
+    sc = 0
+    # 1. Exact AniBridge coordinate match
+    ab_slots = []
+    for _, ab_s, ab_es in mapping_idx.resolve_anidb_to_tvdb(shoko_aid, shoko_ep.get("type"), shoko_ep.get("number"), tvdb_id=arr_hint.get("tvdb_id")):
+        for ae in ab_es:
+            ab_slots.append((ab_s, ae))
+    if (s_arr, e_arr) in ab_slots:
+        sc += 100
+
+    # 2. Title match vs explicit title conflict
+    arr_t, shoko_t = aep.get("title") or "", shoko_ep.get("title") or ""
+    if parser.norm_title(arr_t) and parser.norm_title(arr_t) == parser.norm_title(shoko_t):
+        sc += 80
+    elif parser.titles_genuinely_match(arr_t, shoko_t):
+        sc += 55
+    elif arr_t and shoko_t and parser.norm_title(arr_t) not in ("tba", "tbd") and not parser._RE_GENERIC_EP.match(parser.norm_title(shoko_t)):
+        sc -= 60
+
+    # 3. Air date proximity
+    arr_dt, shoko_dt = parser.parse_date(aep.get("air_date")), parser.parse_date(shoko_ep.get("air_date"))
+    if arr_dt and shoko_dt:
+        gap = abs((arr_dt - shoko_dt).days)
+        if gap <= 2:
+            sc += 40
+        elif gap > 30 and sc < 50:
+            sc -= 60
+
+    # 4. Episode number alignment
+    if shoko_ep.get("number") in (e_arr, aep.get("absolute"), aep.get("scene_episode"), aep.get("scene_absolute")):
+        sc += 20
+    return sc
+
+
+def _audit_duplicate_episode_groups(ep_groups, arr_idx, mapping_idx, cache, ignored_titles):
+    """Evaluate all Shoko episodes with 2+ files/locations (Duplicate Episodes + Duplicate Hashes)."""
+    hits = []
+    for (shoko_sid, shoko_eid), entries in ep_groups.items():
+        if len(entries) < 2:
+            continue
+        shoko_aid = entries[0]["anidb_id"]
+        shoko_tmdb_movies = entries[0]["tmdb_movies"]
+        shoko_ep, shoko_series_name = None, f"AniDB #{shoko_aid}"
+        try:
+            eps = clients.shoko_list_episodes(int(shoko_sid), cache=cache)
+            shoko_ep = next((e for e in eps if e["episode_id"] == int(shoko_eid)), None)
+            shoko_series_name = cache.get_or_set(("shoko_series_name", int(shoko_sid)), lambda: (http_pool.shoko_req("GET", f"/api/v3/Series/{int(shoko_sid)}", timeout=10).get("Name") or f"Series #{shoko_sid}"))
+        except Exception:
+            pass
+
+        scored = []
+        for ent in entries:
+            rp = ent["rel_path"]
+            fn = os.path.basename(rp.replace("\\", "/"))
+            ah = arr_idx.lookup(rp, fn, parser.extract_path_ids(rp))
+            if not ah or ah.get("arr") == "path_tags" or not ah.get("arr_file_id"):
+                continue
+            if (ah.get("title") or "").lower() in ignored_titles:
+                continue
+            sc = _score_arr_vs_shoko_ep(ah, shoko_aid, shoko_ep, shoko_tmdb_movies, mapping_idx)
+            atype = "radarr" if ah.get("media_type") == "movie" else "sonarr"
+            if atype == "radarr":
+                tlbl = f"{ah.get('title')} ({ah.get('year') or '?'}) — {fn}"
+            else:
+                aep = (ah.get("episodes") or [{}])[0]
+                tlbl = f"S{int(aep.get('season') or 0):02d}E{int(aep.get('episode') or 0):02d} - {aep.get('title') or 'TBA'} [{aep.get('air_date') or '?'}]"
+            scored.append({"ent": ent, "ah": ah, "atype": atype, "score": sc, "tlbl": tlbl, "fn": fn})
+
+        if len(scored) < 2:
+            continue
+        ep_lbl = f"{shoko_ep['type']} {shoko_ep['number']} - {shoko_ep['title']} [{shoko_ep['air_date']}]" if shoko_ep else f"Ep#{shoko_eid}"
+        good = [x for x in scored if x["score"] >= 45]
+        bad = [x for x in scored if x["score"] < 20]
+
+        # Case 1: Clear winner + wrong episode duplicate (e.g. BEASTARS S03E23 vs S03E22, Black Clover S01E61 vs S02E10)
+        if good and bad:
+            keeper = max(good, key=lambda x: x["score"])
+            for b in bad:
+                orig = b["ah"].get("original_file_path") or b["fn"]
+                hits.append({
+                    "audit_key": f"hash:{b['atype']}:{b['ah']['arr_file_id']}",
+                    "stage": "post_hash", "arr_type": b["atype"], "severity": "blatant",
+                    "title": b["ah"].get("title") or b["fn"],
+                    "target_label": b["tlbl"],
+                    "actual_label": f"Shoko ED2K: {shoko_series_name} (AniDB #{shoko_aid}) | {ep_lbl} || Pre-import: {orig}",
+                    "reason": f"Wrong Duplicate Episode! Valid copy already exists at {keeper['tlbl']} ({keeper['fn'][:55]}); this slot actually holds {ep_lbl}. Delete, Blocklist & Re-search this slot!",
+                    "arr_file_id": int(b["ah"]["arr_file_id"]), "shoko_file_id": b["ent"]["fid"],
+                })
+        # Case 2: Cross-App Valid Duplicate (e.g. Sonarr S00 movie vs Radarr movie)
+        elif len(good) >= 2 and {x["atype"] for x in good} == {"sonarr", "radarr"}:
+            s_copy = next(x for x in good if x["atype"] == "sonarr")
+            r_copy = next(x for x in good if x["atype"] == "radarr")
+            hits.append({
+                "audit_key": f"dupx:sonarr:{s_copy['ah']['arr_file_id']}",
+                "stage": "dup_cross_app", "arr_type": "sonarr", "severity": "warn",
+                "title": s_copy["ah"].get("title") or s_copy["fn"],
+                "target_label": s_copy["tlbl"],
+                "actual_label": f"Also in Radarr: {r_copy['fn']} || Shoko: {shoko_series_name} (AniDB #{shoko_aid}) | {ep_lbl}",
+                "reason": f"Cross-App Duplicate: both Sonarr ({s_copy['tlbl']}) and Radarr ({r_copy['fn'][:55]}) have valid copies of this movie/special. Use 'Delete & Unmonitor' on Sonarr S00 (or delete the Radarr copy manually).",
+                "arr_file_id": int(s_copy["ah"]["arr_file_id"]), "shoko_file_id": s_copy["ent"]["fid"],
+            })
+        # Case 3: Multiple valid copies inside the same app
+        elif len(good) >= 2:
+            good.sort(key=lambda x: x["ent"].get("size") or 0, reverse=True)
+            keeper = good[0]
+            for extra in good[1:]:
+                hits.append({
+                    "audit_key": f"dups:{extra['atype']}:{extra['ah']['arr_file_id']}",
+                    "stage": "dup_same", "arr_type": extra["atype"], "severity": "warn",
+                    "title": extra["ah"].get("title") or extra["fn"],
+                    "target_label": extra["tlbl"],
+                    "actual_label": f"Duplicate of: {keeper['fn']} || Shoko: {shoko_series_name} (AniDB #{shoko_aid}) | {ep_lbl}",
+                    "reason": f"Duplicate files linked to same Shoko episode ({ep_lbl}): keeping larger {keeper['fn'][:50]} or delete this extra copy.",
+                    "arr_file_id": int(extra["ah"]["arr_file_id"]), "shoko_file_id": extra["ent"]["fid"],
+                })
+    return hits
+
+
 def run_arr_audit(full_library=False, arr_idx=None, cache=None):
     if not config.audit_lock.acquire(blocking=False):
         return False, "Audit already running"
@@ -1278,6 +1423,7 @@ def run_arr_audit(full_library=False, arr_idx=None, cache=None):
 
         if full_library:
             page = 1
+            ep_groups = {}
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
                 while True:
                     qs = urllib.parse.urlencode([("include", "XRefs"), ("include", "AbsolutePaths"), ("pageSize", 100), ("page", page)])
@@ -1285,6 +1431,24 @@ def run_arr_audit(full_library=False, arr_idx=None, cache=None):
                     batch = data.get("List", []) if isinstance(data, dict) else (data or [])
                     if not batch:
                         break
+                    for f in batch:
+                        fid = int(f["ID"])
+                        fsize = int(f.get("Size") or 0)
+                        locs = f.get("Locations") or []
+                        for sblk in (f.get("SeriesIDs") or []):
+                            sm = sblk.get("SeriesID") or {}
+                            shoko_sid, shoko_aid = sm.get("ID"), sm.get("AniDB")
+                            tmov = [int(x) for x in ((sm.get("TMDB") or {}).get("Movie") or []) if str(x).isdigit()]
+                            if not shoko_sid:
+                                continue
+                            for ep in (sblk.get("EpisodeIDs") or []):
+                                if not ep.get("ID"):
+                                    continue
+                                gkey = (int(shoko_sid), int(ep["ID"]))
+                                for loc in locs:
+                                    rp = loc.get("RelativePath") or loc.get("AbsolutePath") or ""
+                                    if rp:
+                                        ep_groups.setdefault(gkey, []).append({"fid": fid, "rel_path": rp, "anidb_id": shoko_aid, "tmdb_movies": tmov, "size": fsize})
                     for res_list in pool.map(lambda f: _audit_single_shoko_file_vs_arr(f, arr_idx, mapping_idx, cache, ignored_titles), batch):
                         checked += 1
                         for res in res_list:
@@ -1298,8 +1462,15 @@ def run_arr_audit(full_library=False, arr_idx=None, cache=None):
                     if page % 5 == 0:
                         gc.collect()
                     page += 1
+            # Evaluate Duplicate Episodes & Duplicate Hashes across entire library
+            dup_hits = _audit_duplicate_episode_groups(ep_groups, arr_idx, mapping_idx, cache, ignored_titles)
+            del ep_groups
+            for d in dup_hits:
+                seen_hash_keys.add(d["audit_key"])
+                if upsert_arr_audit(**d):
+                    found += 1
             with db.db_conn() as c:
-                open_h = c.execute("SELECT audit_key FROM arr_audits WHERE stage='post_hash' AND status='open'").fetchall()
+                open_h = c.execute("SELECT audit_key FROM arr_audits WHERE stage IN ('post_hash','dup_cross_app','dup_same') AND status='open'").fetchall()
                 stale = [(r["audit_key"],) for r in open_h if r["audit_key"] not in seen_hash_keys]
                 if stale:
                     c.executemany("DELETE FROM arr_audits WHERE audit_key=?", stale)

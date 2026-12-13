@@ -1,7 +1,7 @@
-"""Shoko Web UI-inspired dark theme interface for Shoko AI Matcher v7.1."""
+"""Shoko Web UI-inspired dark theme interface for Shoko AI Matcher v7.2."""
 
 UI_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Shoko AI Matcher v7.1</title>
+<title>Shoko AI Matcher v7.2</title>
 <style>
 :root{
   --bg:#17181F; --surface:#20222E; --surface2:#262938; --input:#14161D;
@@ -82,7 +82,7 @@ tr.subrow td{background:var(--input)}
 </style></head><body>
 
 <div class="topbar">
-  <div class="brand"><div class="logo">S</div><span>Shoko AI Matcher <small class="dim" style="font-weight:500">v7.1</small></span></div>
+  <div class="brand"><div class="logo">S</div><span>Shoko AI Matcher <small class="dim" style="font-weight:500">v7.2</small></span></div>
   <span class="dim" style="font-size:12px" id="st-status">Loading...</span>
   <div class="pills">
     <span class="pill" id="st-sr">SignalR: --</span>
@@ -432,7 +432,7 @@ function renderTable(){
       const remapCnt=g.items.filter(x=>(x.reason||'').includes('Actually belongs in Sonarr S')).length;
       const blatantCnt=g.items.filter(x=>x.severity==='blatant').length;
       const isSwapped=(g.stage==='post_hash' && g.arr_type==='sonarr' && remapCnt>=1);
-      const badge=g.stage==='stuck_queue'?'<span class="b md">Stuck Queue</span>':(g.stage==='pre_rename'?'<span class="b newb">Pre-Rename Grab</span>':(isSwapped?'<span class="b newb">Swapped Pack</span>':'<span class="b lo">Wrong / Duplicate</span>'));
+      const badge=g.stage==='stuck_queue'?'<span class="b md">Stuck Queue</span>':(g.stage==='dup_cross_app'?'<span class="b md">Cross-App Duplicate</span>':(g.stage==='dup_same'?'<span class="b md">Duplicate Copy</span>':(g.stage==='pre_rename'?'<span class="b newb">Pre-Rename Grab</span>':(isSwapped?'<span class="b newb">Swapped Pack</span>':'<span class="b lo">Wrong / Duplicate</span>'))));
       const sevB=blatantCnt?`<span class="b lo" style="margin-left:4px">${blatantCnt} Blatant</span>`:`<span class="b md" style="margin-left:4px">${cnt} Warn</span>`;
       const sumText=g.stage==='stuck_queue'?`<b>${cnt} stuck download(s)</b> waiting for Manual Import`:(isSwapped?`<b>${cnt} episode(s)</b> mismatched (${remapCnt} exact slots — lossless remap)`:`<b>${cnt} file(s)</b> flagged`);
       const tk=g.arr_type+'|'+g.title, task=(lastData.ai_tasks||{})[tk], exp=expandedAudit.has(g.key);
@@ -449,6 +449,8 @@ function renderTable(){
         else if(task.action==='blocklist_queue') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Blocklist</button>`;
       }
       if(g.stage==='stuck_queue') acts+=`<button class="ok" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_rescue_queue',this)">Smart Import</button>`;
+      else if(g.stage==='dup_cross_app' && cnt===1 && s0.arr_file_id) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" title="Delete Sonarr S00 duplicate & unmonitor so it never re-downloads (keeps Radarr copy)" onclick="auditAct('/audit_delete_unmonitor',this)">Delete &amp; Unmonitor S00</button>`;
+      else if(g.stage==='dup_same' && cnt===1 && s0.arr_file_id) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" title="Delete extra duplicate copy only (no re-search)" onclick="auditAct('/audit_delete_file',this)">Delete Extra Copy</button>`;
       else if(isSwapped) acts+=`<button class="imp" data-title="${esc(g.title)}" onclick="openRemapModal(this.dataset.title)">Preview Remap</button>`;
       else if(!task && cnt===1 && g.stage==='pre_rename') acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_blocklist',this)">Blocklist &amp; Remove</button>`;
       else if(!task && cnt===1 && s0.arr_file_id) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_delete_search',this)">Delete, Blocklist &amp; Search</button>`;

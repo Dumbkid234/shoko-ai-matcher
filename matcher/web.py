@@ -303,6 +303,13 @@ class WebHandler(BaseHTTPRequestHandler):
                 if not r:
                     raise RuntimeError("Audit entry not found")
                 msg = audit.delete_arr_bad_file(r["arr_type"], r["arr_file_id"], audit_key=akey, trigger_search=False, blocklist=True)
+            elif self.path == "/audit_delete_unmonitor":
+                akey = (form.get("audit_key") or [""])[0]
+                with db.db_conn() as c:
+                    r = c.execute("SELECT * FROM arr_audits WHERE audit_key=?", (akey,)).fetchone()
+                if not r:
+                    raise RuntimeError("Audit entry not found")
+                msg = audit.delete_arr_bad_file(r["arr_type"], r["arr_file_id"], audit_key=akey, trigger_search=False, blocklist=False, unmonitor=True)
             elif self.path == "/audit_delete_search":
                 akey = (form.get("audit_key") or [""])[0]
                 with db.db_conn() as c:
