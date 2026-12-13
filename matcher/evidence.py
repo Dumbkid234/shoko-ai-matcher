@@ -1,0 +1,284 @@
+"""Deterministic evidence for Arr Guard decisions.
+
+Before v8.7 the AI picked the action and also wrote the explanation, and the explanation was
+sometimes invented (Re:ZERO "2018 episode", xxxHOLiC "DVD is higher quality"). Here every
+decision is backed by checks the app can run itself:
+
+  1. Runtime     - real file length (Shoko MediaInfo) vs the Shoko episode it is linked to
+                   and vs what the Sonarr/Radarr slot expects.
+  2. Release     - the original release name from Sonarr/Radarr history (SxxEyy or "- 13").
+  3. Target slot - where the file really belongs: already holding that episode, empty, or
+                   holding something else.
+
+`gather()` collects the facts for one audit row, `signals()` turns them into independent
+"this file is wrong here" signals, and `decide()` applies fixed rules. Destructive actions
+need at least two independent signals (see `delete_allowed()`).
+"""
+import datetime
+import os
+import re
+import urllib.parse
+
+from . import clients, db, http_pool
+
+_RE_SLOT = re.compile(r"^S(\d{1,2})E(\d{1,4})", re.I)
+_RE_BELONGS = re.compile(r"Actually belongs in Sonarr S(\d{1,2})E(\d{1,4})", re.I)
+_RE_VALID_COPY = re.compile(r"Valid copy already exists at S(\d{1,2})E(\d{1,4})", re.I)
+_RE_SHOKO_EP = re.compile(r"\|\s*(Episode|Special|Credits|Trailer|Parody|Other)\s+(\d+)\s*-", re.I)
+_RE_PREIMPORT = re.compile(r"Pre-import:\s*(.+)$", re.I)
+_RE_REL_SE = re.compile(r"S(\d{1,2})E(\d{1,4})", re.I)
+_RE_REL_ABS = re.compile(r"(?:^|[\s_\]])-\s*(\d{1,4})(?:v\d)?(?=[\s_\[(.]|$)")
+_DATE_ONLY_PREFIXES = ("Shoko ED2K aired", "Shoko ED2K (")
+_QUALITY_SRC = (("remux", 7), ("bluray", 6), ("bdrip", 6), ("webdl", 5), ("web-dl", 5), ("webrip", 5), ("hdtv", 4), ("dvd", 3), ("sdtv", 2))
+
+
+def _mismatch(a, b, rel=0.4, abs_min=6.0):
+    """True when two runtimes (minutes) clearly describe different content."""
+    if not a or not b:
+        return False
+    return abs(a - b) >= abs_min and abs(a - b) / max(a, b) >= rel
+
+
+def quality_rank(name):
+    """(resolution, source) from a filename's quality tags, e.g. [Bluray-576p] -> (576, 6)."""
+    n = (name or "").lower()
+    m = re.search(r"(2160|1080|720|576|480)p", n)
+    res = int(m.group(1)) if m else (480 if "sdtv" in n or "dvd" in n else 0)
+    src = next((v for k, v in _QUALITY_SRC if k in n), 0)
+    return res, src
+
+
+def _shoko_file(fid):
+    try:
+        return http_pool.shoko_req("GET", f"/api/v3/File/{int(fid)}?include=XRefs", timeout=10) or {}
+    except Exception:
+        return {}
+
+
+def _linked_episode(fobj, cache):
+    """(series_id, episode dict) of the first Shoko episode this file is linked to."""
+    for blk in (fobj.get("SeriesIDs") or []):
+        sid = (blk.get("SeriesID") or {}).get("ID")
+        for ep in (blk.get("EpisodeIDs") or []):
+            eid = ep.get("ID")
+            if sid and eid:
+                for e in clients.shoko_list_episodes(int(sid), cache=cache):
+                    if int(e["episode_id"]) == int(eid):
+                        return int(sid), e
+    return None, None
+
+
+def _link_source(fid):
+    """'manual' when this app linked the file (hash unknown to AniDB), else 'anidb_hash'."""
+    try:
+        with db.db_conn() as c:
+            r = c.execute("SELECT status FROM proposals WHERE file_id=?", (int(fid),)).fetchone()
+        return "manual" if r and r["status"] == "approved" else "anidb_hash"
+    except Exception:
+        return "anidb_hash"
+
+
+def _release(row):
+    m = _RE_PREIMPORT.search(row.get("actual_label") or "")
+    name = (m.group(1).strip() if m else "")[:160]
+    bn = os.path.basename(name.replace("\\", "/")) or name
+    se = _RE_REL_SE.search(bn)
+    if se:
+        return {"name": bn, "season": int(se.group(1)), "episode": int(se.group(2)), "absolute_numbered": False}
+    ab = _RE_REL_ABS.search(bn)
+    return {"name": bn, "season": None, "episode": int(ab.group(1)) if ab else None, "absolute_numbered": bool(ab)}
+
+
+def _sonarr_slot_state(series_title, season, episode, shoko_eid, cache):
+    """'same_episode' | 'other_file' | 'empty' | 'unknown' for a Sonarr slot."""
+    s = next((x for x in clients.sonarr_series_list() if x.get("title") == series_title), None)
+    if not s:
+        return "unknown"
+    eps = cache.get_or_set(("ev_eps", int(s["id"])), lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}", timeout=20) or [])
+    ep = next((e for e in eps if int(e.get("seasonNumber") or 0) == season and int(e.get("episodeNumber") or 0) == episode), None)
+    if not ep:
+        return "unknown"
+    if not ep.get("hasFile") or not ep.get("episodeFileId"):
+        return "empty"
+    try:
+        ef = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(ep['episodeFileId'])}", timeout=15) or {}
+        bn = os.path.basename(str(ef.get("relativePath") or ef.get("path") or "").replace("\\", "/"))
+        data = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(bn, safe='')}", timeout=10)
+        items = data.get("List", []) if isinstance(data, dict) else (data or [])
+        if items and shoko_eid:
+            other = _shoko_file(items[0]["ID"])
+            eids = {int(e.get("ID")) for b in (other.get("SeriesIDs") or []) for e in (b.get("EpisodeIDs") or []) if e.get("ID")}
+            return "same_episode" if int(shoko_eid) in eids else "other_file"
+    except Exception:
+        pass
+    return "other_file"
+
+
+def gather(row, cache=None):
+    """Facts for one audit row. Every field may be None when the data isn't available."""
+    cache = cache or clients.ScanCache()
+    ev = {"audit_key": row.get("audit_key"), "slot": None, "file_min": None, "shoko_ep_min": None, "slot_min": None,
+          "slot_min_reliable": False, "link_source": None, "shoko_ep_type": None, "shoko_ep_number": None,
+          "release": _release(row), "target_slot": None, "target_state": None, "repeat": False, "s00_count": None}
+    m = _RE_SLOT.match((row.get("target_label") or "").strip())
+    if m:
+        ev["slot"] = (int(m.group(1)), int(m.group(2)))
+    m = _RE_SHOKO_EP.search(row.get("actual_label") or "")
+    if m:
+        ev["shoko_ep_type"], ev["shoko_ep_number"] = m.group(1).title(), int(m.group(2))
+
+    fid, shoko_eid = row.get("shoko_file_id"), None
+    if fid:
+        mi = clients.shoko_mediainfo(int(fid), cache=cache) or {}
+        ev["file_min"] = mi.get("duration_min")
+        ev["link_source"] = _link_source(fid)
+        _, ep = _linked_episode(_shoko_file(fid), cache)
+        if ep:
+            shoko_eid = ep["episode_id"]
+            ev["shoko_ep_min"] = ep.get("duration_min")
+            ev["shoko_ep_type"] = ev["shoko_ep_type"] or ep.get("type")
+            ev["shoko_ep_number"] = ev["shoko_ep_number"] or ep.get("number")
+
+    try:
+        if row.get("arr_type") == "radarr":
+            mv = next((x for x in clients.radarr_movie_list() if x.get("title") == row.get("title")), None)
+            if mv and mv.get("runtime"):
+                ev["slot_min"], ev["slot_min_reliable"] = float(mv["runtime"]), True
+        else:
+            s = next((x for x in clients.sonarr_series_list() if x.get("title") == row.get("title")), None)
+            ep_rt = None
+            if s and ev["slot"]:
+                eps = cache.get_or_set(("ev_eps", int(s["id"])), lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}", timeout=20) or [])
+                ep = next((e for e in eps if (int(e.get("seasonNumber") or 0), int(e.get("episodeNumber") or 0)) == ev["slot"]), None)
+                ep_rt = (ep or {}).get("runtime")   # Sonarr v4: per-episode runtime from TVDB, 0 when unknown
+                if ev["slot"][0] == 0:
+                    ev["s00_count"] = sum(1 for e in eps if int(e.get("seasonNumber") or 0) == 0)
+            if ep_rt:
+                ev["slot_min"], ev["slot_min_reliable"] = float(ep_rt), True
+            elif s and s.get("runtime"):
+                # Shown for context only: the series average says nothing about a season of movies
+                # (Tamayura) or a special/music video, so it never counts as a signal
+                ev["slot_min"], ev["slot_min_reliable"] = float(s["runtime"]), False
+    except Exception:
+        pass
+
+    rsn = row.get("reason") or ""
+    vc, bl = _RE_VALID_COPY.search(rsn), _RE_BELONGS.search(rsn)
+    if vc:
+        ev["target_slot"], ev["target_state"] = f"S{int(vc.group(1)):02d}E{int(vc.group(2)):02d}", "same_episode"
+    elif bl and row.get("arr_type") == "sonarr":
+        ts, te = int(bl.group(1)), int(bl.group(2))
+        ev["target_slot"] = f"S{ts:02d}E{te:02d}"
+        try:
+            ev["target_state"] = _sonarr_slot_state(row.get("title"), ts, te, shoko_eid, cache)
+        except Exception:
+            ev["target_state"] = "unknown"
+    return ev
+
+
+def signals(ev, row):
+    """Independent reasons to believe the file does NOT belong in its slot, plus warnings."""
+    wrong, warn = [], []
+    if ev.get("link_source") == "anidb_hash":
+        wrong.append("hash: AniDB identifies the file by its hash as a different episode")
+    elif ev.get("link_source") == "manual":
+        warn.append("Shoko's link was made by this app, not by AniDB's hash, so it is only as good as that match")
+    fm, sm = ev.get("file_min"), ev.get("slot_min")
+    if fm and sm and ev.get("slot_min_reliable") and _mismatch(fm, sm):
+        wrong.append(f"runtime: file is {fm:.0f} min, the slot expects about {sm:.0f} min")
+    if ev.get("target_state") == "same_episode":
+        wrong.append(f"duplicate: {ev.get('target_slot')} already holds this episode")
+    rel, slot = ev.get("release") or {}, ev.get("slot")
+    if rel.get("episode") is not None and slot and ev.get("shoko_ep_number") is not None:
+        if rel["episode"] == ev["shoko_ep_number"] and rel["episode"] != slot[1] and not rel.get("absolute_numbered"):
+            wrong.append(f"release: the release itself is labelled episode {rel['episode']}, not E{slot[1]:02d}")
+    if ev.get("repeat"):
+        wrong.append("repeat: this slot was already deleted and re-searched, and the same wrong episode came back")
+    if fm and ev.get("shoko_ep_min") and _mismatch(fm, ev["shoko_ep_min"]):
+        warn.append(f"link_suspect: file is {fm:.0f} min but the Shoko episode it is linked to is {ev['shoko_ep_min']:.0f} min")
+    if rel.get("absolute_numbered") and rel.get("episode") is not None and rel["episode"] == ev.get("shoko_ep_number") and slot and rel["episode"] != slot[1]:
+        warn.append(f"numbering: '{rel['name'][:60]}' uses absolute/AniDB numbering ({rel['episode']}); Sonarr maps that number to {row.get('target_label', '')[:6]}, so searching again grabs the same file")
+    return wrong, warn
+
+
+def delete_allowed(wrong):
+    return len(wrong) >= 2
+
+
+def is_date_only(row, ev):
+    """Only the air date disagrees: same episode number (or the show's only special), no move suggested."""
+    rsn = row.get("reason") or ""
+    if not rsn.startswith(_DATE_ONLY_PREFIXES) or "Actually belongs" in rsn or "Wrong Duplicate" in rsn or "NOT " in rsn:
+        return False
+    slot, num = ev.get("slot"), ev.get("shoko_ep_number")
+    if not slot or num is None or num != slot[1]:
+        return False
+    fm, sm, reliable = ev.get("file_min"), ev.get("slot_min"), ev.get("slot_min_reliable")
+    if fm and sm and reliable and _mismatch(fm, sm):
+        return False
+    if slot[0] == 0:
+        # "Special 1" vs S00E01 only means something when there is one special, or the runtime confirms it;
+        # OVA release dates can be years apart (Masamune-kun: 495 days), so no date limit here
+        return ev.get("s00_count") == 1 or bool(fm and sm and reliable)
+    dates = re.findall(r"(\d{4}-\d{2}-\d{2})", rsn)
+    if len(dates) >= 2:
+        d1, d2 = datetime.date.fromisoformat(dates[0]), datetime.date.fromisoformat(dates[1])
+        if abs((d1 - d2).days) > 120:   # months apart in a regular season: more likely a different episode
+            return False
+    return True
+
+
+def decide(rows_ev):
+    """Fixed rules over [(row, ev, wrong, warn)] for one show. Returns (action, conf, summary, extra) or None
+    when the rules don't settle it (then the AI plans, and its delete choices still go through delete_allowed)."""
+    post = [x for x in rows_ev if x[0].get("stage") == "post_hash"]
+    if not post or len(post) != len(rows_ev):
+        return None
+    if any(any(w.startswith("link_suspect") for w in x[3]) for x in post):
+        x = next(x for x in post if any(w.startswith("link_suspect") for w in x[3]))
+        w = next(w for w in x[3] if w.startswith("link_suspect"))
+        return ("manual_review", 50, f"[Evidence] Don't delete: {w.split(': ', 1)[1]}. Shoko's link for this file looks wrong; fix the link in Shoko first.", {})
+    if all(is_date_only(r, ev) for r, ev, _, _ in post):
+        return ("dismiss_alt_order", 92, "[Evidence] Only the air date differs: the episode number matches and the runtime fits, so the file is in the right slot.", {})
+    targets = [x for x in post if x[0].get("arr_file_id")]
+    if 1 <= len(targets) <= 3 and all(delete_allowed(x[2]) for x in targets):
+        numbering = [w for x in targets for w in x[3] if w.startswith("numbering")]
+        repeat = any(x[1].get("repeat") for x in targets)
+        lbl = targets[0][0].get("target_label", "")[:70]
+        sig = "; ".join(targets[0][2])
+        if (numbering or repeat) and targets[0][0].get("arr_type") == "sonarr":
+            why = numbering[0].split(": ", 1)[1] if numbering else "the same wrong episode came back after the last search"
+            return ("delete_unmonitor", 88, f"[Evidence: {sig}] Delete, blocklist and unmonitor {lbl}: {why}. Grab this episode by hand (pick a release named SxxEyy) and turn monitoring back on.",
+                    {"blocklist": True})
+        if targets[0][0].get("arr_type") == "radarr" and repeat:
+            return ("manual_review", 60, f"[Evidence: {sig}] Radarr downloaded the wrong movie again. Delete it, then use Interactive Search (or Manual Import for a pack) to pick the right one.", {})
+        return ("delete_blocklist_search", 90, f"[Evidence: {sig}] Delete, blocklist and re-search {lbl}.", {})
+    empty_moves = [x for x in post if x[1].get("target_state") == "empty"]
+    if empty_moves and len(empty_moves) == len(post):
+        return ("manual_review", 70, f"[Evidence] {empty_moves[0][1]['target_slot']} is empty, so this file should be moved there, not deleted: use Preview Remap.", {})
+    return None
+
+
+def as_lines(ev, wrong, warn, row):
+    """Short human-readable evidence lines for the UI and the Debug Report."""
+    out = [f"{(row.get('target_label') or '')[:60]}"]
+    fm, em, sm = ev.get("file_min"), ev.get("shoko_ep_min"), ev.get("slot_min")
+    if fm:
+        parts = [f"file {fm:.0f} min"]
+        if em:
+            parts.append(f"Shoko episode {em:.0f} min")
+        if sm:
+            parts.append(f"slot ~{sm:.0f} min" + ("" if ev.get("slot_min_reliable") else " (series average)"))
+        out.append("Runtime: " + ", ".join(parts))
+    if ev.get("link_source"):
+        out.append("Shoko link: " + ("AniDB hash" if ev["link_source"] == "anidb_hash" else "made by this app (no AniDB hash)"))
+    rel = ev.get("release") or {}
+    if rel.get("name"):
+        num = f" (S{rel['season']:02d}E{rel['episode']:02d})" if rel.get("season") is not None else (f" (absolute {rel['episode']})" if rel.get("episode") is not None else "")
+        out.append(f"Release: {rel['name'][:80]}{num}")
+    if ev.get("target_slot"):
+        st = {"same_episode": "already holds this episode", "empty": "is empty", "other_file": "holds a different file", "unknown": "unknown"}.get(ev.get("target_state"), "?")
+        out.append(f"Target {ev['target_slot']}: {st}")
+    out.append(f"Wrong-file signals: {len(wrong)}" + (" (" + "; ".join(w.split(':', 1)[0] for w in wrong) + ")" if wrong else "") + (" - enough to delete" if delete_allowed(wrong) else " - not enough to delete"))
+    out += [f"Warning: {w.split(': ', 1)[1]}" for w in warn]
+    return out

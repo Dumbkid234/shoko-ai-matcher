@@ -73,6 +73,7 @@ tr.subrow td{background:var(--input)}
 .mono{font-family:ui-monospace,monospace;word-break:break-word;max-width:460px}
 .dim{color:var(--muted)} .acts{white-space:nowrap} .acts button{margin:0 4px 4px 0;padding:5px 10px;font-size:12px}
 .b{padding:2px 8px;border-radius:999px;font-weight:600;font-size:11px;display:inline-block}
+.evd{margin-top:6px;font-size:12px}.evd summary{cursor:pointer;color:var(--accent,#4F8BFF)}.evd ul{margin:4px 0 6px;padding-left:18px}.evd li{color:var(--muted)}.evd li.evh{color:var(--text);font-weight:600;list-style:none;margin-left:-14px}.evd li.evw{color:var(--warn)}.evd li.evok{color:#86EFAC}
 .hi{background:var(--ok-bg);color:#86EFAC} .md{background:var(--warn-bg);color:#FDE047} .lo{background:var(--err-bg);color:#FCA5A5}
 .av{background:var(--accent-bg);color:#93C5FD;margin-left:4px}
 .newb{background:var(--vio-bg);color:#DDD6FE;margin-left:4px}
@@ -460,9 +461,13 @@ function renderTable(){
 
       let aiHtml='', acts='';
       if(task){
-        const aLbl={remap_show:'Remap Show',cross_series_move:'Move to Correct Show',delete_blocklist_search:'Delete, Blocklist & Search',delete_unmonitor:'Delete & Unmonitor S00',delete_extra_dup:'Delete Inferior Copy',propose_override:'Save Permanent Override',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',manual_review:'Manual Review'}[task.action]||task.action;
+        const aLbl={remap_show:'Remap Show',cross_series_move:'Move to Correct Show',delete_blocklist_search:'Delete, Blocklist & Search',delete_unmonitor:'Delete & Unmonitor',delete_extra_dup:'Delete Inferior Copy',propose_override:'Save Permanent Override',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',manual_review:'Manual Review'}[task.action]||task.action;
         const aCls=(task.action==='delete_blocklist_search'||task.action==='delete_unmonitor'||task.action==='delete_extra_dup'||task.action==='blocklist_queue')?'lo':(task.action==='dismiss_alt_order'||task.action==='rescue_queue'?'hi':((task.action==='remap_show'||task.action==='cross_series_move')?'newb':'md'));
-        aiHtml=`<div class="aibox"><span class="b ${aCls}">AI Plan: ${esc(aLbl)} (${task.confidence}%)</span><br><small>${esc(task.summary)}</small></div>`;
+        let evHtml='';
+        try{const ev=(JSON.parse(task.payload_json||'{}').evidence)||[];
+          if(ev.length) evHtml=`<details class="evd"><summary title="What the app checked itself: runtime, release name, Shoko link and the target slot. Deletes need at least 2 independent wrong-file signals">Evidence (${ev.length} file${ev.length===1?'':'s'})</summary>`+ev.map(lines=>`<ul>${lines.map((l,i)=>`<li class="${i===0?'evh':(/^Warning/.test(l)?'evw':(/enough to delete$/.test(l)&&!/not enough/.test(l)?'evok':''))}">${esc(l)}</li>`).join('')}</ul>`).join('')+`</details>`;
+        }catch(e){}
+        aiHtml=`<div class="aibox"><span class="b ${aCls}">AI Plan: ${esc(aLbl)} (${task.confidence}%)</span><br><small>${esc(task.summary)}</small>${evHtml}</div>`;
         if(task.action==='remap_show') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Atomically rename shifted files in place, sync Sonarr & retry search for monitored vacated slots">Approve Remap</button>`;
         else if(task.action==='dismiss_alt_order') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Leave files untouched and mark all open alerts for this show as intentional alt-ordering">Approve Dismiss</button>`;
         else if(task.action==='rescue_queue') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Smart-import this stuck download into Sonarr/Radarr">Approve Smart Import</button>`;

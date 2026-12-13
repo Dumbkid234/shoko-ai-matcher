@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.parse
 
-from . import llm_agent, clients, config, db, http_pool, jobs, mappings, parser
+from . import llm_agent, clients, config, db, evidence, http_pool, jobs, mappings, parser
 
 _RE_TARGET_SLOT = re.compile(r"Actually belongs in Sonarr S(\d+)E(\d+)", re.I)
 _RE_SHOKO_ED2K_LBL = re.compile(r"Shoko ED2K:\s*.+?\|\s*(Episode|Special|Credits|Trailer|Parody|Other)\s+(\d+)\s*-\s*(.*?)\s*\[([0-9-]*)\]\s*\|\|", re.I)
@@ -1582,6 +1582,19 @@ def run_ai_task_planner(only_title=None):
                     seadex_groups = clients.seadex_lookup(al_id, cache=cache)
 
             sample_rsns = " ".join(x.get("reason") or "" for x in items[:5])
+            rows_ev = []
+            for x in [i for i in items if i["stage"] in ("post_hash", "dup_same")][:6]:
+                try:
+                    ev = evidence.gather(x, cache)
+                    ev["repeat"] = bool(x.get("arr_file_id")) and bool(_previously_deleted_slots(atype, title, [x]))
+                    w_sig, w_warn = evidence.signals(ev, x)
+                    rows_ev.append((x, ev, w_sig, w_warn))
+                except Exception as eex:
+                    print(f"[WARN] Evidence for {title} failed: {eex}")
+            ev_by_key = {x["audit_key"]: (ev, w_sig, w_warn) for x, ev, w_sig, w_warn in rows_ev}
+            for x, ev, w_sig, w_warn in rows_ev:
+                x["_evidence"] = evidence.as_lines(ev, w_sig, w_warn, x)[1:]
+            ev_lines = [evidence.as_lines(ev, w_sig, w_warn, x) for x, ev, w_sig, w_warn in rows_ev]
             fast_res = None
             if post_items and len(post_items) == len(items) and all("Possible S00 Alternate Cut / Special:" in (x.get("reason") or "") for x in post_items):
                 fast_res = ("dismiss_alt_order", 90, "S00 alternate cut/special intentionally shares an AniDB episode with the main episode — dismiss to keep both.", {"audit_keys": [x["audit_key"] for x in items]})
@@ -1609,8 +1622,18 @@ def run_ai_task_planner(only_title=None):
                             fast_res = ("delete_blocklist_search", 95, f"Cross-series duplicate! Files belong to '{dst_n}' ({ah_lbl}), which ALREADY has them — delete, blocklist & re-search '{title}'.", {"audit_keys": [x["audit_key"] for x in items], "targets": [{"audit_key": a["audit_key"], "arr_file_id": a["arr_file_id"]} for a in csp["already_have"]]})
                 except Exception as cex:
                     print(f"[WARN] Cross-series check failed ({title}): {cex}")
+            if not fast_res and rows_ev:
+                rule = evidence.decide(rows_ev)
+                if rule:
+                    r_act, r_conf, r_sum, r_extra = rule
+                    r_pl = {"audit_keys": [x["audit_key"] for x in items]}
+                    r_pl.update(r_extra)
+                    if r_act in ("delete_blocklist_search", "delete_unmonitor"):
+                        r_pl["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in post_items if x.get("arr_file_id")]
+                    fast_res = (r_act, r_conf, r_sum, r_pl)
             if fast_res:
                 action, conf, summary, payload = fast_res
+                payload["evidence"] = ev_lines
                 tkey = f"{atype}|{title}"
                 with db.db_conn() as c:
                     c.execute(
@@ -1627,7 +1650,7 @@ def run_ai_task_planner(only_title=None):
             if post_items and "Exact ED2K duplicate" not in sample_rsns and "Wrong Duplicate Episode!" not in sample_rsns:
                 web_hits = clients.searxng_search(f'"{title}" TVDB AniDB episode order DVD broadcast', mappings.MAPPINGS, cache=cache)[:3]
 
-            samples = [{"stage": x["stage"], "severity": x["severity"], "arr_thinks": x["target_label"], "shoko_truth": x["actual_label"][:220], "reason": (x["reason"] or "")[:280]} for x in items[:5]]
+            samples = [{"stage": x["stage"], "severity": x["severity"], "arr_thinks": x["target_label"], "shoko_truth": x["actual_label"][:220], "reason": (x["reason"] or "")[:280], "measured_evidence": x.get("_evidence") or []} for x in items[:5]]
             clients.wait_for_vram_budget()
             used_llm = True
             prompt = (
@@ -1773,6 +1796,23 @@ def run_ai_task_planner(only_title=None):
                     action, conf = "manual_review", min(conf, 50)
                 else:
                     payload["audit_keys"] = [x["audit_key"] for x in stuck_items]
+
+            # Evidence gate: a delete needs two independent wrong-file signals, whatever the AI said
+            if action in ("delete_blocklist_search", "delete_unmonitor") and payload.get("targets"):
+                weak = [t for t in payload["targets"] if t["audit_key"] in ev_by_key and not evidence.delete_allowed(ev_by_key[t["audit_key"]][1])]
+                if weak:
+                    n_sig = len(ev_by_key[weak[0]["audit_key"]][1])
+                    action, conf = "manual_review", min(conf, 55)
+                    payload.pop("targets", None)
+                    summary = f"[Evidence: only {n_sig} wrong-file signal(s), deleting needs 2: check the evidence below] {summary}"
+            elif action == "delete_extra_dup" and payload.get("targets"):
+                e = ev_by_key.get(payload["targets"][0]["audit_key"])
+                sus = [w for w in (e[2] if e else []) if w.startswith("link_suspect")]
+                if sus:
+                    action, conf = "manual_review", min(conf, 50)
+                    payload.pop("targets", None)
+                    summary = f"[Evidence] Don't delete: {sus[0].split(': ', 1)[1]}. This is probably a different video that Shoko linked to the same episode; fix the link in Shoko instead."
+            payload["evidence"] = ev_lines
 
             tkey = f"{atype}|{title}"
             with db.db_conn() as c:
@@ -2055,11 +2095,11 @@ def _audit_duplicate_episode_groups(ep_groups, arr_idx, mapping_idx, cache, igno
                     is_complete_movie_split = True
             if not is_complete_movie_split:
                 # Best slot match first (Violet Evergarden: S01E13 must beat a bigger S00 movie file), then size
-                good.sort(key=lambda x: (x["score"], x["ent"].get("size") or 0), reverse=True)
+                good.sort(key=lambda x: (x["score"], evidence.quality_rank(x["fn"]), x["ent"].get("size") or 0), reverse=True)
                 keeper = good[0]
                 for extra in good[1:]:
                     same_slot = extra["tlbl"].split(" - ")[0] == keeper["tlbl"].split(" - ")[0]
-                    why = (f"Duplicate files linked to same Shoko episode ({ep_lbl}): keeping {keeper['fn'][:80]}; this extra copy can be deleted."
+                    why = (f"Duplicate files linked to same Shoko episode ({ep_lbl}): keeping the better copy {keeper['fn'][:80]}; this copy ({extra['fn'][:60]}) can be deleted."
                            if same_slot else
                            f"Two different slots hold {ep_lbl}: {keeper['tlbl']} matches it best (score {keeper['score']} vs {extra['score']}). This slot ({extra['tlbl']}) likely holds the wrong file; verify before deleting.")
                     hits.append({

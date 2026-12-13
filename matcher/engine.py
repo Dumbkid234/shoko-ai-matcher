@@ -1137,7 +1137,16 @@ def build_debug_report(max_traces=15):
             "1-69": c.execute("SELECT count(*) FROM proposals WHERE confidence BETWEEN 1 AND 69").fetchone()[0],
             "0": c.execute("SELECT count(*) FROM proposals WHERE confidence = 0").fetchone()[0],
         }
-        audit_tasks = [dict(r) for r in c.execute("SELECT arr_type, title, action, confidence, status, summary, updated_at FROM ai_tasks ORDER BY status, action, title").fetchall()]
+        audit_tasks = []
+        for r in c.execute("SELECT arr_type, title, action, confidence, status, summary, updated_at, payload_json FROM ai_tasks ORDER BY status, action, title").fetchall():
+            t = dict(r)
+            pj = t.pop("payload_json", None)
+            if t["status"] == "proposed":
+                try:
+                    t["evidence"] = (json.loads(pj or "{}").get("evidence") or [])[:6]
+                except Exception:
+                    pass
+            audit_tasks.append(t)
         scans = [dict(r) for r in c.execute("SELECT started_at, mode, total_files, det_count, ai_count, auto_linked, elapsed_s, cache_hits, cache_misses, stats_json FROM scan_runs ORDER BY id DESC LIMIT 15").fetchall()]
         for s in scans:
             try:

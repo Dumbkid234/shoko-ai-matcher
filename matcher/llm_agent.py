@@ -165,7 +165,7 @@ def _tool_inspect_history(atype, arr_file_id):
 
 def investigate_arr_show(atype, title, items, remap_info, seadex_groups, cache=None):
     # Multi-turn tool-calling research agent for ambiguous Arr Guard shows (Radarr, dup_same, S00, etc.)
-    samples = [{"stage": x["stage"], "severity": x["severity"], "arr_file_id": x.get("arr_file_id"), "shoko_file_id": x.get("shoko_file_id"), "arr_thinks": x["target_label"], "shoko_truth": (x["actual_label"] or "")[:240], "reason": (x["reason"] or "")[:300]} for x in items[:6]]
+    samples = [{"stage": x["stage"], "severity": x["severity"], "arr_file_id": x.get("arr_file_id"), "shoko_file_id": x.get("shoko_file_id"), "arr_thinks": x["target_label"], "shoko_truth": (x["actual_label"] or "")[:240], "reason": (x["reason"] or "")[:300], "measured_evidence": x.get("_evidence") or []} for x in items[:6]]
     sys_p = (
         "You are an expert anime library investigator with live read-only tools. Research BEFORE deciding.\n"
         "RULES:\n"
@@ -175,7 +175,7 @@ def investigate_arr_show(atype, title, items, remap_info, seadex_groups, cache=N
         "- S00/post_hash mismatches: use inspect_arr_details(season=0) or inspect_arr_history to distinguish a wrong grab from an intentional special/alt-ordering.\n"
         "- Always finish by calling submit_plan with specific facts you verified."
     )
-    user_p = f"SHOW: {title} ({atype}) | OPEN ALERTS: {len(items)}\nREMAP INFO: {json.dumps(remap_info, ensure_ascii=False)}\nSEADEX: {json.dumps(seadex_groups, ensure_ascii=False)}\nALERTS: {json.dumps(samples, ensure_ascii=False)}\nUse tools to verify facts, then call submit_plan."
+    user_p = f"SHOW: {title} ({atype}) | OPEN ALERTS: {len(items)}\nREMAP INFO: {json.dumps(remap_info, ensure_ascii=False)}\nSEADEX: {json.dumps(seadex_groups, ensure_ascii=False)}\nALERTS: {json.dumps(samples, ensure_ascii=False)}\nmeasured_evidence lists facts the app checked itself (runtimes, release name, Shoko link, target slot); trust them over guesses, and never propose a delete when it says 'not enough to delete'. Use tools to verify facts, then call submit_plan."
     msgs = [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}]
     result = None
     for turn in range(4):
