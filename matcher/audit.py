@@ -620,7 +620,9 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
                 arr_dt = parser.parse_date(aep.get("air_date"))
                 shoko_dt = parser.parse_date(shoko_ep.get("air_date"))
                 today = datetime.date.today()
-                title_same = parser.titles_genuinely_match(aep.get("title"), shoko_ep.get("title"))
+                _sh_t_norm = parser.norm_title(shoko_ep.get("title"))
+                _s00_standalone = (s_arr == 0 and (_sh_t_norm in ("music video", "complete movie", "ova", "oad", "tv special", "movie", "special", "episode 1", "episode s1") or bool(re.match(r"^(ova|oad|movie|special|episode|music\s+video)\s*\d*$", _sh_t_norm))))
+                title_same = parser.titles_genuinely_match(aep.get("title"), shoko_ep.get("title")) or (_s00_standalone and parser.titles_genuinely_match(aep.get("title"), shoko_series_name))
                 ep_num_same = shoko_ep.get("number") in (e_arr, aep.get("absolute"), aep.get("scene_episode"), aep.get("scene_absolute"))
                 if shoko_dt and arr_dt:
                     gap = abs((arr_dt - shoko_dt).days)
@@ -1198,6 +1200,126 @@ def execute_all_sonarr_remaps():
 # LLM SAFE TASK PLANNER (WITH SEADEX + ANIBRIDGE + SEARXNG)
 # ==============================================================================
 
+def build_cross_series_plan(source_title, items):
+    mappings.MAPPINGS.refresh_if_needed()
+    sers = http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=20) or []
+    src_ser = next((s for s in sers if s.get("title") == source_title), None)
+    if not src_ser:
+        return None
+    src_sid, src_tvdb, src_path = int(src_ser["id"]), int(src_ser.get("tvdbId") or 0), src_ser.get("path") or ""
+    ser_by_tvdb = {int(s["tvdbId"]): s for s in sers if s.get("tvdbId")}
+    src_efiles = {int(ef["id"]): ef for ef in (http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={src_sid}", timeout=15) or [])}
+    src_eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={src_sid}", timeout=15) or []
+    src_ep_by_ef = {int(e["episodeFileId"]): e for e in src_eps if e.get("episodeFileId")}
+    dst_eps_cache, seen_dst = {}, set()
+    moves, already_have, dst_titles = [], [], set()
+
+    for it in items:
+        if it["stage"] != "post_hash" or not it.get("arr_file_id"):
+            continue
+        ef_id = int(it["arr_file_id"])
+        ef = src_efiles.get(ef_id)
+        if not ef:
+            continue
+        m_aid = re.search(r"AniDB #(\d+)", it.get("actual_label") or "")
+        ms = _RE_SHOKO_ED2K_LBL.search(it.get("actual_label") or "")
+        if not m_aid or not ms:
+            continue
+        aid, ep_t, ep_n = int(m_aid.group(1)), ms.group(1), int(ms.group(2))
+        ab_all = mappings.MAPPINGS.resolve_anidb_to_tvdb(aid, ep_t, ep_n)
+        other = [(tid, s_n, es) for tid, s_n, es in ab_all if int(tid) != src_tvdb and int(tid) in ser_by_tvdb and es]
+        if not other:
+            continue
+        tid, ds, des = other[0]
+        de = int(des[0])
+        dst_ser = ser_by_tvdb[int(tid)]
+        dst_sid, dst_title, dst_root = int(dst_ser["id"]), dst_ser["title"], dst_ser.get("path") or ""
+        if dst_sid not in dst_eps_cache:
+            dst_eps_cache[dst_sid] = {(int(e.get("seasonNumber") or 0), int(e.get("episodeNumber") or 0)): e for e in (http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={dst_sid}", timeout=15) or [])}
+        dst_ep = dst_eps_cache[dst_sid].get((int(ds), de))
+        if not dst_ep:
+            continue
+        dst_titles.add(dst_title)
+        src_ep = src_ep_by_ef.get(ef_id)
+        src_slot = f"S{int(src_ep.get('seasonNumber') or 0):02d}E{int(src_ep.get('episodeNumber') or 0):02d}" if src_ep else it["target_label"][:6]
+        if dst_ep.get("hasFile"):
+            already_have.append({"audit_key": it["audit_key"], "arr_file_id": ef_id, "src_slot": src_slot, "dst_title": dst_title, "dst_slot": f"S{int(ds):02d}E{de:02d}"})
+        else:
+            dkey = (dst_sid, int(ds), de)
+            if dkey in seen_dst:
+                continue
+            seen_dst.add(dkey)
+            src_f = ef.get("path") or os.path.join(src_path, ef.get("relativePath") or "")
+            cands = [os.path.join(dst_root, "Specials"), os.path.join(dst_root, "Season 00")] if int(ds) == 0 else [os.path.join(dst_root, f"Season {int(ds):02d}"), os.path.join(dst_root, f"Season {int(ds)}")]
+            dst_dir = next((d for d in cands if os.path.isdir(d)), dst_root)
+            dst_name = _remap_build_name(os.path.basename(src_f), dst_title, int(ds), de)
+            moves.append({
+                "audit_key": it["audit_key"], "arr_file_id": ef_id, "src_sid": src_sid, "dst_sid": dst_sid,
+                "src_slot": src_slot, "src_ep_id": int(src_ep["id"]) if src_ep and src_ep.get("id") else None,
+                "src_monitored": bool(src_ep.get("monitored")) if src_ep else False,
+                "dst_title": dst_title, "dst_slot": f"S{int(ds):02d}E{de:02d}",
+                "src_path": src_f, "dst_path": os.path.join(dst_dir, dst_name),
+            })
+    if not moves and not already_have:
+        return None
+    mount_ok = all(os.path.exists(m["src_path"]) and os.path.isdir(os.path.dirname(m["dst_path"]) or "/") for m in moves) if moves else True
+    return {"src_sid": src_sid, "moves": moves, "already_have": already_have, "dst_titles": sorted(dst_titles), "mount_ok": mount_ok}
+
+
+def execute_cross_series_move(source_title, payload):
+    if not config.audit_lock.acquire(blocking=False):
+        raise RuntimeError("Another audit/remap job is already running")
+    try:
+        moves = payload.get("moves") or []
+        if not moves or len(moves) > 10:
+            raise RuntimeError("Invalid cross-series move count (1-10 allowed)")
+        src_sid = int(moves[0]["src_sid"])
+        dst_sids = sorted({int(m["dst_sid"]) for m in moves})
+        moved_keys, retry_eps = [], []
+        for m in moves:
+            if not os.path.exists(m["src_path"]):
+                raise RuntimeError(f"Source missing on disk: {m['src_path']}")
+            if os.path.exists(m["dst_path"]):
+                raise RuntimeError(f"Destination already exists: {m['dst_path']}")
+            os.makedirs(os.path.dirname(m["dst_path"]), exist_ok=True)
+            sidecars = _remap_find_sidecars(m["src_path"])
+            os.rename(m["src_path"], m["dst_path"])
+            for sc_src, suf in sidecars:
+                os.rename(sc_src, os.path.splitext(m["dst_path"])[0] + suf)
+            moved_keys.append((m["audit_key"],))
+            if m.get("src_ep_id") and m.get("src_monitored"):
+                retry_eps.append((int(m["src_ep_id"]), m["src_slot"]))
+        for sid_x in [src_sid] + dst_sids:
+            c1 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RescanSeries", "seriesId": sid_x}, timeout=20)
+            _wait_sonarr_cmd(c1["id"])
+            c2 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RenameSeries", "seriesIds": [sid_x]}, timeout=20)
+            _wait_sonarr_cmd(c2["id"])
+        try:
+            http_pool.shoko_req("GET", "/api/v3/Action/RemoveMissingFiles/true", timeout=30)
+        except Exception:
+            pass
+        retry_slots = []
+        if retry_eps:
+            try:
+                eps_after = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={src_sid}", timeout=20) or []
+                by_id = {int(e["id"]): e for e in eps_after if e.get("id")}
+                rids = [eid for eid, sl in retry_eps if by_id.get(eid) and not by_id[eid].get("hasFile") and by_id[eid].get("monitored")]
+                retry_slots = [sl for eid, sl in retry_eps if eid in rids]
+                if rids:
+                    http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": rids}, timeout=20)
+            except Exception:
+                pass
+        with db.db_conn() as c:
+            c.executemany("UPDATE arr_audits SET status='remapped', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", moved_keys)
+        dst_lbl = ", ".join(sorted({m["dst_title"] for m in moves}))
+        r_str = f" + retrying {source_title} ({', '.join(retry_slots[:5])})" if retry_slots else ""
+        msg = f"Moved {len(moves)} file(s) from {source_title} -> {dst_lbl}, synced both Sonarr shows{r_str}!"
+        config.diag_log("REMAP", msg)
+        return msg
+    finally:
+        config.audit_lock.release()
+
+
 def run_ai_task_planner(only_title=None):
     if not config.audit_lock.acquire(blocking=False):
         return False, "Another audit/remap/planner job is already running"
@@ -1310,6 +1432,47 @@ def run_ai_task_planner(only_title=None):
                     seadex_groups = clients.seadex_lookup(al_id, cache=cache)
 
             sample_rsns = " ".join(x.get("reason") or "" for x in items[:5])
+            fast_res = None
+            if post_items and len(post_items) == len(items) and all("Possible S00 Alternate Cut / Special:" in (x.get("reason") or "") for x in post_items):
+                fast_res = ("dismiss_alt_order", 90, "S00 alternate cut/special intentionally shares an AniDB episode with the main episode — dismiss to keep both.", {"audit_keys": [x["audit_key"] for x in items]})
+            elif atype == "sonarr" and post_items and len(post_items) == len(items) and remap_info["safe"] == 0:
+                is_comp = True
+                for x in post_items:
+                    r_txt = x.get("reason") or ""
+                    m_se = re.match(r"S(\d+)E(\d+)", x.get("target_label") or "")
+                    ms_e = _RE_SHOKO_ED2K_LBL.search(x.get("actual_label") or "")
+                    if not (m_se and ms_e and int(m_se.group(1)) > 0 and int(ms_e.group(2)) > 2 * int(m_se.group(2)) and (" + " in r_txt or r_txt.count(" / ") >= 2)):
+                        is_comp = False
+                        break
+                if is_comp:
+                    fast_res = ("dismiss_alt_order", 90, "Multi-short TVDB compilation (multiple short AniDB episodes bundled per TVDB episode) — dismiss as alt-ordering.", {"audit_keys": [x["audit_key"] for x in items]})
+            if not fast_res and atype == "sonarr" and post_items and len(post_items) == len(items) and remap_info["safe"] == 0 and "Wrong Duplicate Episode!" not in sample_rsns:
+                try:
+                    csp = build_cross_series_plan(title, post_items)
+                    if csp:
+                        dst_n = ", ".join(csp["dst_titles"])
+                        if csp["moves"] and not csp["already_have"] and csp["mount_ok"] and len(csp["moves"]) <= 10:
+                            mv_lbl = ", ".join(f"{m['src_slot']}->{m['dst_slot']}" for m in csp["moves"][:4])
+                            fast_res = ("cross_series_move", 95, f"Wrong Sonarr show! {len(csp['moves'])} file(s) belong to '{dst_n}' ({mv_lbl}), which is missing them — move losslessly & retry vacated slots in '{title}'.", {"audit_keys": [x["audit_key"] for x in items], "moves": csp["moves"]})
+                        elif csp["already_have"] and not csp["moves"] and len(csp["already_have"]) <= 3:
+                            ah_lbl = ", ".join(f"{a['src_slot']}={a['dst_slot']}" for a in csp["already_have"][:4])
+                            fast_res = ("delete_blocklist_search", 95, f"Cross-series duplicate! Files belong to '{dst_n}' ({ah_lbl}), which ALREADY has them — delete, blocklist & re-search '{title}'.", {"audit_keys": [x["audit_key"] for x in items], "targets": [{"audit_key": a["audit_key"], "arr_file_id": a["arr_file_id"]} for a in csp["already_have"]]})
+                except Exception as cex:
+                    print(f"[WARN] Cross-series check failed ({title}): {cex}")
+            if fast_res:
+                action, conf, summary, payload = fast_res
+                tkey = f"{atype}|{title}"
+                with db.db_conn() as c:
+                    c.execute(
+                        "INSERT INTO ai_tasks (task_key, arr_type, title, action, confidence, summary, payload_json, status, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, 'proposed', CURRENT_TIMESTAMP) "
+                        "ON CONFLICT(task_key) DO UPDATE SET action=excluded.action, confidence=excluded.confidence, "
+                        "summary=excluded.summary, payload_json=excluded.payload_json, status='proposed', updated_at=CURRENT_TIMESTAMP",
+                        (tkey, atype, title, action, conf, summary, json.dumps(payload, ensure_ascii=False))
+                    )
+                planned += 1
+                continue
+
             web_hits = []
             if post_items and "Exact ED2K duplicate" not in sample_rsns and "Wrong Duplicate Episode!" not in sample_rsns:
                 web_hits = clients.searxng_search(f'"{title}" TVDB AniDB episode order DVD broadcast', mappings.MAPPINGS, cache=cache)[:3]
@@ -1420,11 +1583,22 @@ def run_ai_task_planner(only_title=None):
                 else:
                     payload["targets"] = [{"audit_key": chosen["audit_key"], "arr_file_id": int(chosen["arr_file_id"])}]
             elif action == "propose_override":
-                ov = inv_extra.get("override_rule") if isinstance(inv_extra.get("override_rule"), dict) else {}
-                rt = str(ov.get("rule_type") or "ignore_audit")
-                if rt not in ("ignore_audit", "map_series"):
-                    rt = "ignore_audit"
-                payload["override_rule"] = {"rule_type": rt, "title": str(ov.get("title") or title), "tvdb_id": ov.get("tvdb_id"), "season": ov.get("season"), "anidb_id": ov.get("anidb_id"), "ep_offset": int(ov.get("ep_offset") or 0), "note": str(ov.get("note") or summary)[:200]}
+                radarr_yr_conflict = False
+                if atype == "radarr" and post_items:
+                    m_ry = re.search(r"\((\d{4})\)", post_items[0].get("target_label") or "")
+                    m_sy = re.search(r"\((\d{4})\)", post_items[0].get("actual_label") or "")
+                    if m_ry and m_sy and abs(int(m_ry.group(1)) - int(m_sy.group(1))) >= 1:
+                        radarr_yr_conflict = True
+                if radarr_yr_conflict and len(post_items) <= 3 and all(x.get("arr_file_id") for x in post_items):
+                    action, conf = "delete_blocklist_search", 95
+                    summary = f"[Guardrail: Shoko ED2K cryptographic match year ({m_sy.group(1)}) != Radarr movie year ({m_ry.group(1)}) — confirmed different movie!] Delete, blocklist & re-search."
+                    payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in post_items]
+                else:
+                    ov = inv_extra.get("override_rule") if isinstance(inv_extra.get("override_rule"), dict) else {}
+                    rt = str(ov.get("rule_type") or "ignore_audit")
+                    if rt not in ("ignore_audit", "map_series"):
+                        rt = "ignore_audit"
+                    payload["override_rule"] = {"rule_type": rt, "title": str(ov.get("title") or title), "tvdb_id": ov.get("tvdb_id"), "season": ov.get("season"), "anidb_id": ov.get("anidb_id"), "ep_offset": int(ov.get("ep_offset") or 0), "note": str(ov.get("note") or summary)[:200]}
             elif action == "rescue_queue":
                 if not stuck_items:
                     action, conf = "manual_review", min(conf, 50)
@@ -1522,6 +1696,11 @@ def execute_approved_ai_task(task_key):
         with db.db_conn() as c:
             c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
         return " | ".join(msgs)
+    if act == "cross_series_move":
+        msg = execute_cross_series_move(title, payload)
+        with db.db_conn() as c:
+            c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
+        return msg
     if act == "propose_override":
         ov = payload.get("override_rule") or {}
         rt = ov.get("rule_type") or "ignore_audit"

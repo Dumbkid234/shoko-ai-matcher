@@ -445,8 +445,8 @@ function renderTable(){
 
       let aiHtml='', acts='';
       if(task){
-        const aLbl={remap_show:'Remap Show',delete_blocklist_search:'Delete, Blocklist & Search',delete_unmonitor:'Delete & Unmonitor S00',delete_extra_dup:'Delete Inferior Copy',propose_override:'Save Permanent Override',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',manual_review:'Manual Review'}[task.action]||task.action;
-        const aCls=(task.action==='delete_blocklist_search'||task.action==='delete_unmonitor'||task.action==='delete_extra_dup'||task.action==='blocklist_queue')?'lo':(task.action==='dismiss_alt_order'||task.action==='rescue_queue'?'hi':(task.action==='remap_show'?'newb':'md'));
+        const aLbl={remap_show:'Remap Show',cross_series_move:'Move to Correct Show',delete_blocklist_search:'Delete, Blocklist & Search',delete_unmonitor:'Delete & Unmonitor S00',delete_extra_dup:'Delete Inferior Copy',propose_override:'Save Permanent Override',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',manual_review:'Manual Review'}[task.action]||task.action;
+        const aCls=(task.action==='delete_blocklist_search'||task.action==='delete_unmonitor'||task.action==='delete_extra_dup'||task.action==='blocklist_queue')?'lo':(task.action==='dismiss_alt_order'||task.action==='rescue_queue'?'hi':((task.action==='remap_show'||task.action==='cross_series_move')?'newb':'md'));
         aiHtml=`<div class="aibox"><span class="b ${aCls}">AI Plan: ${esc(aLbl)} (${task.confidence}%)</span><br><small>${esc(task.summary)}</small></div>`;
         if(task.action==='remap_show') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Atomically rename shifted files in place, sync Sonarr & retry search for monitored vacated slots">Approve Remap</button>`;
         else if(task.action==='dismiss_alt_order') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Leave files untouched and mark all open alerts for this show as intentional alt-ordering">Approve Dismiss</button>`;
@@ -454,6 +454,7 @@ function renderTable(){
         else if(task.action==='delete_blocklist_search') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Delete confirmed wrong/duplicate file(s), blocklist the release & trigger replacement search">Approve Delete+Blocklist</button>`;
         else if(task.action==='delete_unmonitor') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Delete Sonarr S00 duplicate & unmonitor so it never re-downloads (keeps Radarr copy)">Approve Delete &amp; Unmonitor</button>`;
         else if(task.action==='delete_extra_dup') acts+=`<button class="warn" title="Delete the lower-quality duplicate file identified by MediaInfo & SeaDex (no re-search)" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Delete Inferior</button>`;
+        else if(task.action==='cross_series_move') acts+=`<button class="ok" title="Atomically move misplaced file(s) into the correct Sonarr series, rescan both shows & retry vacated slots" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Move to Show</button>`;
         else if(task.action==='propose_override') acts+=`<button class="ok" title="Save this AI-recommended permanent rule into Overrides" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Override</button>`;
         else if(task.action==='blocklist_queue') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Cancel bad queued download, blocklist release & search for another">Approve Blocklist</button>`;
       }

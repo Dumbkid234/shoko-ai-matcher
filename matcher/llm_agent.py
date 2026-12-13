@@ -24,17 +24,24 @@ def inspect_shoko_file_quality(shoko_file_id, cache=None):
         vids = mi.get("Video") or []
         auds = mi.get("Audio") or []
         subs = mi.get("Text") or []
+        def _fmt_name(obj):
+            if isinstance(obj, dict):
+                return str(obj.get("Name") or obj.get("Profile") or "")
+            return str(obj or "")
         v0 = vids[0] if vids else {}
-        h = int(v0.get("Height") or 0)
-        res = "2160p" if h >= 2000 else ("1080p" if h >= 1000 else ("720p" if h >= 680 else (f"{h}p" if h else "?")))
-        vcodec = str(v0.get("Format") or v0.get("CodecID") or "")[:16]
+        w, h = int(v0.get("Width") or 0), int(v0.get("Height") or 0)
+        res = str(v0.get("Resolution") or "") or ("2160p" if (w >= 3600 or h >= 2000) else ("1080p" if (w >= 1800 or h >= 1000) else ("720p" if (w >= 1200 or h >= 680) else (f"{h}p" if h else "?"))))
+        if w >= 1800 and res not in ("2160p", "1080p"):
+            res = "2160p" if w >= 3600 else "1080p"
+        vcodec = (_fmt_name(v0.get("Format")) or _fmt_name(v0.get("Codec")) or str(v0.get("CodecID") or "")).upper()[:12]
         bit_depth = int(v0.get("BitDepth") or 8)
         alangs = sorted({str(a.get("LanguageCode") or a.get("Language") or "").lower()[:3] for a in auds if a.get("LanguageCode") or a.get("Language")})
-        acodecs = sorted({str(a.get("Format") or "").upper()[:10] for a in auds if a.get("Format")})
+        acodecs = sorted({(_fmt_name(a.get("Format")) or _fmt_name(a.get("Codec")) or str(a.get("Title") or "").split()[0]).upper()[:10] for a in auds if a.get("Format") or a.get("Codec") or a.get("Title")})
+        lossless_a = any(str(a.get("CompressionMode") or "").lower() == "lossless" for a in auds)
         slangs = sorted({str(s.get("LanguageCode") or s.get("Language") or "").lower()[:3] for s in subs if s.get("LanguageCode") or s.get("Language")})
         dual = any(x.startswith("en") for x in alangs) and any(x.startswith("ja") or x.startswith("jp") for x in alangs)
         pfn = parser.parse_anime_filename(fn)
-        grp = pfn.get("release_group") or ""
+        grp = pfn.get("group") or pfn.get("release_group") or ""
         fn_l = fn.lower()
         src = "Remux" if "remux" in fn_l else ("BluRay" if any(k in fn_l for k in ("bluray", "bdrip", "bdmv")) else ("WEBDL" if "web" in fn_l else ("DVD" if "dvd" in fn_l else "TV")))
         is_v2 = bool(re.search(r"\b(v[2-9]|proper|repack)\b", fn_l))
@@ -64,7 +71,7 @@ def inspect_shoko_file_quality(shoko_file_id, cache=None):
         if dual: sc += 22
         sc += {"Remux": 20, "BluRay": 14, "WEBDL": 8, "DVD": 2, "TV": 0}.get(src, 0)
         sc += {"2160p": 12, "1080p": 10, "720p": 4}.get(res, 0)
-        if any(c in ("FLAC", "TRUEHD", "DTS", "MLP", "OPUS") for c in acodecs): sc += 10
+        if lossless_a or any(any(k in c for k in ("FLAC", "TRUEHD", "DTS", "MLP", "OPUS")) for c in acodecs): sc += 10
         if bit_depth >= 10: sc += 4
         if is_v2: sc += 5
         return {
@@ -163,7 +170,7 @@ def investigate_arr_show(atype, title, items, remap_info, seadex_groups, cache=N
         "You are an expert anime library investigator with live read-only tools. Research BEFORE deciding.\n"
         "RULES:\n"
         "- NEVER guess or call something an 'ED2K duplicate' unless two copies of the same file actually exist.\n"
-        "- RADARR mismatches: call inspect_arr_details + search_anilist/search_web to check whether Shoko matched a DIFFERENT movie (choose 'delete_blocklist_search') OR a duplicate TMDB entry for the SAME movie (choose 'propose_override' with rule_type='ignore_audit'). NEVER choose 'dismiss_alt_order' for radarr.\n"
+        "- RADARR mismatches: Shoko ED2K is a CRYPTOGRAPHIC FILE HASH — Shoko NEVER mis-identifies a file by title! If Shoko's matched movie has a DIFFERENT release year or different subtitle (e.g. 2018 Memory Snow vs 2019 Frozen Bond), the file on disk IS the wrong movie -> choose 'delete_blocklist_search'. Choose 'propose_override' ONLY when Radarr and Shoko refer to the EXACT SAME movie/year with a duplicate TMDB ID (e.g. Gunbuster 2006). NEVER choose 'dismiss_alt_order' for radarr.\n"
         "- dup_same: call inspect_shoko_files on the Shoko file IDs to compare resolution, codec, dual_audio, SeaDex & quality_score. If one copy is clearly inferior, choose 'delete_extra_dup' with delete_arr_file_id.\n"
         "- S00/post_hash mismatches: use inspect_arr_details(season=0) or inspect_arr_history to distinguish a wrong grab from an intentional special/alt-ordering.\n"
         "- Always finish by calling submit_plan with specific facts you verified."
