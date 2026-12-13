@@ -49,7 +49,7 @@ button.tog-danger{background:var(--err-bg);border-color:var(--err);color:#FCA5A5
 input[type=search],input[type=text],input[type=number],select{background:var(--input);color:var(--text);border:1px solid var(--border);padding:7px 11px;border-radius:8px;font-size:13px;outline:none}
 input:focus,select:focus{border-color:var(--accent)}
 .panel{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px}
-#tools-bar,#audit-bar,#ov-bar,#col-bar,#grp-bar{display:none;gap:8px;flex-wrap:wrap;align-items:center}
+#tools-bar,#audit-bar,#ov-bar,#grp-bar{display:none;gap:8px;flex-wrap:wrap;align-items:center}
 #prog-card{display:none}
 #prog-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;font-size:13px}
 #prog-stage{padding:2px 9px;border-radius:999px;font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
@@ -124,7 +124,6 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
       <button id="t-manual" onclick="switchTab('manual')" title="All manually linked files currently in Shoko Server">Manual Links</button>
       <button id="t-ignored" onclick="switchTab('ignored')" title="Files you chose to ignore from matching">Ignored (0)</button>
       <button id="t-groups" onclick="switchTab('groups')" title="Sanity-check Shoko groups (your Jellyfin collections via Shokofin): new entries left on their own, strays, and which series represents each collection">Shoko Groups</button>
-      <button id="t-collection" onclick="switchTab('collection')" title="Every part of every franchise you own (sequels, films, OVAs, specials), what's missing, and whether it belongs in Sonarr or Radarr">Collection</button>
     </div>
     <div class="ctrl">
       <button class="pri" onclick="doAction('/scan',null,null,this)" title="Scan newly unrecognized Shoko files (Pass 1 + Pass 2 AI) & run quick Arr Audit">Scan Now</button>
@@ -167,14 +166,6 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
       <textarea id="grp-pref-txt" rows="3" oninput="this.dataset.dirty=1" style="width:100%;margin-top:6px;background:#17181F;color:inherit;border:1px solid #2c2f3d;border-radius:6px;padding:6px;font:inherit;font-size:12px"></textarea>
       <button onclick="saveGroupPrefs(this)" title="Save these preferences. The next AI Review re-asks every case with them">Save Preferences</button>
     </details>
-  </div>
-
-  <div id="col-bar" class="panel">
-    <span style="font-size:13px"><b>Collection:</b> films with a TMDB movie go to Radarr; OVAs, specials and recaps that TVDB lists as S00 go to Sonarr.</span>
-    <button class="pri" onclick="doAction('/collection_build',null,null,this)" title="Walk AniList relations from every series in Shoko (cached 7 days), map each entry to TVDB/TMDB and find gaps. First run takes a few minutes">Build Collection Plan</button>
-    <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer"><input type="checkbox" id="colAll" onchange="renderTable()"> Show complete franchises</label>
-    <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer"><input type="checkbox" id="colMusic" onchange="renderTable()"> Include music videos</label>
-    <span id="col-sum" class="dim" style="font-size:12px"></span>
   </div>
 
   <div id="ov-bar" class="panel">
@@ -449,7 +440,6 @@ function renderTable(){
   const onlyFlag=document.getElementById('onlyFlag').checked;
   document.getElementById('audit-bar').style.display=(curTab==='audit'?'flex':'none');
   document.getElementById('ov-bar').style.display=(curTab==='overrides'?'flex':'none');
-  document.getElementById('col-bar').style.display=(curTab==='collection'?'flex':'none');
   document.getElementById('grp-bar').style.display=(curTab==='groups'?'flex':'none');
   const th=document.getElementById('th-row'), tb=document.getElementById('tb');
 
@@ -468,30 +458,6 @@ function renderTable(){
         acts+=`<button data-k="${esc(r.fix_key)}" onclick="doAction('/groups_dismiss',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Keep it as it is and stop suggesting this">Dismiss</button>`;}
       const ai=d.ai?`<br><span class="b ${d.ai.action!=='keep'?'newb':'md'}" title="AI verdict (confidence)">AI ${d.ai.confidence}%: ${d.ai.action==='move'?'move':(d.ai.action==='own'?'separate':'keep')}</span> <small>${esc(d.ai.reason||'')}</small>`:'';
       return `<tr><td><b>${esc(r.title)}</b><br><span class="b ${r.safe?'hi':'md'}">${r.safe?'Safe':'Review'}</span> <span class="b newb">${esc(kLbl[r.kind]||r.kind)}</span></td><td>${sugg}</td><td><small>${esc(r.reason)}</small>${ai}</td><td class="acts">${acts}</td></tr>`;}).join('');
-    return;
-  }
-
-  if(curTab==='collection'){
-    document.getElementById('col-sum').textContent=lastData.collection_summary||'';
-    th.innerHTML='<tr><th>Franchise</th><th>Have</th><th>Missing</th><th>Entries</th></tr>';
-    const showAll=document.getElementById('colAll').checked, music=document.getElementById('colMusic').checked;
-    const stCls={complete:'hi',partial:'md',missing:'lo',upcoming:'newb',in_shoko_no_files:'md',arr_unmatched:'md'};
-    const stLbl={complete:'Have',partial:'Partial',missing:'Missing',upcoming:'Upcoming',in_shoko_no_files:'No files',arr_unmatched:'In Radarr, not in Shoko yet'};
-    const fr=(lastData.rows||[]).map(f=>({...f,items:(f.nodes||[]).filter(i=>music||!i.music)})).filter(f=>(showAll||f.items.some(i=>i.status==='missing'||i.status==='partial'))&&(!q||(f.title+' '+f.items.map(i=>i.title).join(' ')).toLowerCase().includes(q)));
-    if(!fr.length){tb.innerHTML=`<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">${(lastData.rows||[]).length?'No gaps found with these filters.':'No plan yet: click Build Collection Plan.'}</td></tr>`;return;}
-    const where=i=>i.target==='radarr'?`Radarr <small class="dim">TMDB #${i.detail.tmdb_id}</small>`:(i.target==='sonarr'?`Sonarr ${(i.detail.slots||[]).length?esc(i.detail.slots[0]+((i.detail.slots.length>1)?'–'+i.detail.slots[i.detail.slots.length-1].slice(3):'')):(i.detail.season!=null&&i.detail.season>=0?'Season '+i.detail.season:'')} <small class="dim">TVDB #${i.detail.tvdb_id}</small>`:'<span class="dim">Not on TVDB/TMDB</span>');
-    const act=i=>{
-      if(!(i.status==='missing'||i.status==='partial')) return '';
-      if(i.target==='radarr'&&!/has file|monitored/.test(i.tracked||'')) return `<button class="ok" data-p="tmdb_id=${i.detail.tmdb_id}" onclick="confirmClick(this,'/collection_radarr')" title="Add this film to Radarr with your most-used profile and root folder, then search. Click twice to confirm">Add to Radarr</button>`;
-      if(i.target==='sonarr'&&(i.detail.slots||[]).length) return `<button class="ok" data-p="tvdb_id=${i.detail.tvdb_id}&slots=${encodeURIComponent(i.detail.slots.join(','))}" onclick="confirmClick(this,'/collection_sonarr')" title="Monitor and search ${esc(i.detail.slots.join(', ').slice(0,120))} in Sonarr (adds the series unmonitored first if needed). Click twice to confirm">Monitor in Sonarr</button>`;
-      return '';
-    };
-    tb.innerHTML=fr.slice(0,400).map(f=>{
-      const miss=f.items.filter(i=>i.status==='missing'||i.status==='partial').length;
-      const list=f.items.map(i=>`<tr><td><small>${i.year||'?'}</small></td><td>${esc(i.title)}<br><small class="dim">${esc(i.format)}${i.episodes?' · '+i.episodes+' ep':''} · ${esc((i.relation||'').toLowerCase().replace('_',' '))}${i.anidb_id?' · AniDB #'+i.anidb_id:''}${i.collection?' · <span title="Shoko collection it is in, or would join (nearest owned relative)">'+esc(i.collection)+'</span>':''}</small></td><td><span class="b ${stCls[i.status]||''}">${stLbl[i.status]||esc(i.status)}</span>${i.have?' <small class="dim">'+esc(i.have)+'</small>':''}</td><td title="${esc(i.why)}">${where(i)}${i.tracked?'<br><small class="dim">'+esc(i.tracked)+'</small>':''}</td><td class="acts">${act(i)}</td></tr>`).join('');
-      const have=f.items.filter(i=>i.status==='complete'||i.status==='partial'||i.status==='arr_unmatched').length;
-      return `<tr><td><b>${esc(f.title)}</b></td><td>${have}</td><td>${miss?'<span class="b lo">'+miss+'</span>':'0'}</td><td><details><summary class="dim" style="cursor:pointer" title="List every entry in this franchise with where it belongs">${f.items.length} entr${f.items.length===1?'y':'ies'}</summary><table class="sub">${list}</table></details></td></tr>`;
-    }).join('');
     return;
   }
 
@@ -691,7 +657,7 @@ async function poll(){
     document.getElementById('t-anidb_upgraded').textContent=`AniDB Upgraded (${c.anidb_upgraded||0})`;
     document.getElementById('t-ignored').textContent=`Ignored (${c.ignored||0})`;
     document.getElementById('lbl-flag').textContent=`Flagged (${c.flagged||0})`;
-    ['pending','audit','overrides','approved','anidb_upgraded','manual','ignored','groups','collection'].forEach(t=>{
+    ['pending','audit','overrides','approved','anidb_upgraded','manual','ignored','groups'].forEach(t=>{
       document.getElementById('t-'+t).className=(t===curTab?'on':(t==='audit'&&(c.audit||0)>0?'alert-tab':''));
     });
 

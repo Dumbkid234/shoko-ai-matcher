@@ -26,7 +26,7 @@ import re
 import time
 
 from . import config, db, http_pool
-from .collection import shoko_list_all
+from .anidata import shoko_list_all
 
 STRONG = {"prequel", "sequel", "parentstory", "fullstory", "sidestory", "summary"}
 # API relation names -> the names Shoko's grouping settings use
@@ -89,6 +89,7 @@ def _ensure_tables():
         c.execute("CREATE TABLE IF NOT EXISTS group_fixes (fix_key TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT, reason TEXT, "
                   "detail_json TEXT NOT NULL, safe INTEGER DEFAULT 0, status TEXT DEFAULT 'proposed', undo_json TEXT, "
                   "updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        c.execute("DROP TABLE IF EXISTS collection_plan")   # left over from the removed Collection Planner
         c.execute("CREATE TABLE IF NOT EXISTS group_feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, decision TEXT NOT NULL, note TEXT NOT NULL, "
                   "at TEXT DEFAULT CURRENT_TIMESTAMP)")
         c.execute("CREATE TABLE IF NOT EXISTS group_layout (id INTEGER PRIMARY KEY, layout_json TEXT NOT NULL)")
@@ -367,8 +368,8 @@ def _ai_candidates(series, groups, anime, edges, fixes):
                 out[sid] = ("split", elsewhere, f"Shares '{(groups.get(s['group']) or {}).get('name')}' only through {rels(sid, mates)} "
                             f"with {', '.join(series[y]['name'] for y in mates[:3])} (e.g. a remake grouped with its original)", True)
     try:
-        from .collection import _kometa_index
-        kom = _kometa_index()["by_aid"]
+        from .anidata import kometa_index
+        kom = kometa_index()["by_aid"]
         by_tvdb = collections.defaultdict(set)
         for sid, s in series.items():
             tv = (kom.get(s["aid"]) or {}).get("tvdb_id")
@@ -418,12 +419,12 @@ def _research(sid, series, groups, anime, edges, cache):
     out = {}
     s = series[sid]
     try:
-        from .collection import _kometa_index, _anilist_fetch, _title
-        kom = _kometa_index()
+        from .anidata import kometa_index, anilist_fetch, anilist_title
+        kom = kometa_index()
         al = (kom["by_aid"].get(s["aid"]) or {}).get("anilist_id")
         if al:
-            m = _anilist_fetch([al]).get(al) or {}
-            out["anilist"] = {"title": _title(m), "format": m.get("format"), "genres": m.get("genres"),
+            m = anilist_fetch([al]).get(al) or {}
+            out["anilist"] = {"title": anilist_title(m), "format": m.get("format"), "genres": m.get("genres"),
                               "about": re.sub(r"<[^>]+>|\s+", " ", m.get("description") or "")[:420]}
             by_aid = {v["aid"]: k for k, v in series.items()}
             lst = []

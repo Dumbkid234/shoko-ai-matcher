@@ -768,16 +768,6 @@ def _groups_summary():
         return {"error": str(e)[:120]}
 
 
-def _collection_summary():
-    from . import collection
-    try:
-        rows = collection.plan_rows(only_gaps=True, limit=30)
-        return {"last": collection.last_result(), "top_gaps": [{"franchise": r["title"], "missing": r["missing"],
-                "missing_items": [f"{i['title']} ({i['format']}, {i['year']}) -> {i['target']}" for i in r["nodes"] if i["status"] in ("missing", "partial")][:6]} for r in rows[:15]]}
-    except Exception as e:
-        return {"error": str(e)[:120]}
-
-
 def _anidb_corrections(limit=40):
     """Links this app made that AniDB later contradicted: the matcher's real error rate."""
     try:
@@ -1296,7 +1286,6 @@ def build_debug_report(max_traces=15):
         "arr_audit": {"counts": audit_counts, "by_show": audit_by_show, "dismissed_false_positives": audit_dismissed, "ai_tasks": audit_tasks},
         "suspect_links": _suspect_generic_links(),
         "anidb_corrections": _anidb_corrections(),
-        "collection": _collection_summary(),
         "shoko_groups": _groups_summary(),
         "sonarr_api": {"v5_series_orders": len(clients.sonarr_series_orders()), "non_default_order_series": list(clients.sonarr_series_orders().items())[:20]},
         "fix_verification": _verify_result(),
