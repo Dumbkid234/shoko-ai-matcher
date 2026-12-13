@@ -1301,7 +1301,7 @@ def _score_arr_vs_shoko_ep(arr_hint, shoko_aid, shoko_ep, shoko_tmdb_movies, map
         sc += 80
     elif parser.titles_genuinely_match(arr_t, shoko_t):
         sc += 55
-    elif arr_t and shoko_t and parser.norm_title(arr_t) not in ("tba", "tbd") and not parser._RE_GENERIC_EP.match(parser.norm_title(shoko_t)):
+    elif arr_t and shoko_t and parser.norm_title(arr_t) not in ("tba", "tbd") and not parser._RE_GENERIC_EP.match(parser.norm_title(shoko_t)) and not re.match(r"^(volume|vol|part|complete\s+movie|web)\s*\d*$", parser.norm_title(shoko_t)):
         sc -= 60
 
     # 3. Air date proximity
@@ -1309,7 +1309,7 @@ def _score_arr_vs_shoko_ep(arr_hint, shoko_aid, shoko_ep, shoko_tmdb_movies, map
     if arr_dt and shoko_dt:
         gap = abs((arr_dt - shoko_dt).days)
         if gap <= 2:
-            sc += 40
+            sc += 75
         elif gap > 30 and sc < 50:
             sc -= 60
 
