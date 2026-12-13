@@ -1,0 +1,1133 @@
+"""Core matcher engine: AniBridge Pass 1 deterministic + Qwen AI Agent Pass 2 + Dynamic Webhook Waiter + Debug Report."""
+import datetime
+import json
+import os
+import re
+import threading
+import time
+import urllib.parse
+
+from . import audit, clients, config, db, http_pool, mappings, parser
+
+_wh_lock = threading.Lock()
+_wh_state = {"thread": None, "files": {}, "label": "arr", "last_ts": 0.0, "fallback_wait": config.WEBHOOK_DELAY_SEC, "queued": False}
+
+
+def gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache=None):
+    local_series, seen_sid = [], set()
+    id_verified, seen_vid = [], set()
+    global_unadded, seen_gaid = [], set()
+    anilist_hits = []
+
+    def add_local(s, verified=True, front=False):
+        if s and s.get("series_id"):
+            sid = s["series_id"]
+            if sid not in seen_sid:
+                seen_sid.add(sid)
+                local_series.insert(0, s) if front else local_series.append(s)
+            elif front:
+                local_series[:] = [x for x in local_series if x["series_id"] != sid]
+                local_series.insert(0, s)
+            if verified:
+                if sid not in seen_vid:
+                    seen_vid.add(sid)
+                    id_verified.insert(0, s) if front else id_verified.append(s)
+                elif front:
+                    id_verified[:] = [x for x in id_verified if x["series_id"] != sid]
+                    id_verified.insert(0, s)
+
+    def add_global(aid, title="", atype="Unknown", start_date=None, eps_count=None):
+        if aid and int(aid) not in seen_gaid:
+            seen_gaid.add(int(aid))
+            global_unadded.append({"anidb_id": int(aid), "title": title, "type": atype, "start_date": start_date, "episodes": eps_count})
+
+    for s in clients.shoko_by_folder(parser.get_parent_folder(rel_path), cache=cache):
+        add_local(s, verified=True)
+
+    if arr_hint and arr_hint.get("tmdb_id"):
+        for s in clients.shoko_by_tmdb(arr_hint.get("media_type", "show"), arr_hint["tmdb_id"], cache=cache):
+            add_local(s, verified=True)
+
+    tvdb = (arr_hint or {}).get("tvdb_id") or path_ids.get("tvdb_id")
+    tmdb = (arr_hint or {}).get("tmdb_id") or path_ids.get("tmdb_id")
+    imdb = (arr_hint or {}).get("imdb_id") or path_ids.get("imdb_id")
+    mtype = (arr_hint or {}).get("media_type", "show")
+    src_ids = parser.extract_path_ids(f"{(arr_hint or {}).get('original_file_path') or ''} {(arr_hint or {}).get('torrent_name') or ''}")
+    aids = (
+        ([path_ids["anidb_id"]] if path_ids.get("anidb_id") else [])
+        + ([src_ids["anidb_id"]] if src_ids.get("anidb_id") else [])
+        + mapping_idx.lookup(tvdb_id=tvdb or src_ids.get("tvdb_id"), tmdb_id=tmdb or src_ids.get("tmdb_id"), imdb_id=imdb or src_ids.get("imdb_id"), media_type=mtype)
+    )
+    for aid in aids:
+        s = clients.shoko_by_anidb(aid, cache=cache)
+        if s:
+            add_local(s, verified=True)
+        else:
+            add_global(aid, title="(from AniBridge/Anime-IDs)")
+
+    s_num, _, _ = parser.extract_ep_hint(filename)
+    ep_sub = parser.extract_filename_ep_title(filename)
+    arr_eps = (arr_hint or {}).get("episodes") or []
+    arr_ep_t = arr_eps[0].get("title") if arr_eps else ""
+    q = parser.clean_query(rel_path)
+
+    if s_num == 0:
+        for sq in [x for x in (ep_sub, arr_ep_t) if x]:
+            for s in clients.shoko_search_series(sq, local_only=True, cache=cache):
+                add_local(s, verified=False)
+            for g in clients.shoko_search_series(sq, local_only=False, cache=cache)[:8]:
+                if not g.get("shoko_id"):
+                    add_global(g["anidb_id"], g["title"], g["type"])
+
+        arr_s00_dt = parser.parse_date(arr_eps[0].get("air_date")) if arr_eps else None
+        al_queries = []
+        for raw_t in (arr_ep_t, ep_sub):
+            if not raw_t:
+                continue
+            al_queries.append(raw_t)
+            if q and q.lower() not in raw_t.lower():
+                al_queries.append(f"{q} {raw_t}")
+        if q:
+            al_queries.append(q)
+        seen_aq, year_matched_aid = set(), False
+        for aq in al_queries:
+            if aq.lower() in seen_aq or len(seen_aq) >= 3:
+                continue
+            seen_aq.add(aq.lower())
+            for m in clients.anilist_search(aq, mapping_idx, cache=cache)[:5]:
+                anilist_hits.append(m)
+                sdt = parser.parse_date(m.get("start_date"))
+                yr_ok = (not arr_s00_dt) or (sdt and abs(sdt.year - arr_s00_dt.year) <= 1)
+                for aid in m.get("anidb_ids") or []:
+                    if yr_ok:
+                        year_matched_aid = True
+                    s = clients.shoko_by_anidb(aid, cache=cache)
+                    if s:
+                        add_local(s, verified=True, front=yr_ok)
+                    else:
+                        add_global(aid, m.get("title_english") or m.get("title_romaji") or aq, m.get("format") or "AniList", m.get("start_date"), m.get("episodes"))
+        if not year_matched_aid and (ep_sub or arr_ep_t):
+            for raw_sx in (arr_ep_t, ep_sub):
+                if not raw_sx:
+                    continue
+                for r in clients.searxng_search(f"{raw_sx} myanimelist", mapping_idx, cache=cache)[:4]:
+                    for aid in r.get("anidb_ids") or []:
+                        s = clients.shoko_by_anidb(aid, cache=cache)
+                        if s:
+                            add_local(s, verified=True, front=True)
+                        else:
+                            add_global(aid, r.get("title") or raw_sx, "SearXNG")
+
+    if arr_hint and arr_hint.get("arr_warning"):
+        for raw_src in (os.path.basename(str(arr_hint.get("original_file_path") or "").replace("\\", "/")), arr_hint.get("torrent_name") or ""):
+            sq_src = parser.clean_query(raw_src)
+            if sq_src and sq_src.lower() != q.lower():
+                for s in clients.shoko_search_series(sq_src, local_only=True, cache=cache):
+                    add_local(s, verified=False, front=True)
+                for g in clients.shoko_search_series(sq_src, local_only=False, cache=cache)[:6]:
+                    if not g.get("shoko_id"):
+                        add_global(g["anidb_id"], g["title"], g["type"])
+
+    need_fuzzy = (len(id_verified) == 0) or (s_num != 1) or bool((arr_hint or {}).get("arr_warning"))
+    if need_fuzzy:
+        if len(local_series) < 3:
+            for s in clients.shoko_search_series(q, local_only=True, cache=cache):
+                add_local(s, verified=False)
+        for g in clients.shoko_search_series(q, local_only=False, cache=cache)[:8]:
+            if not g.get("shoko_id"):
+                add_global(g["anidb_id"], g["title"], g["type"])
+        if arr_hint and arr_hint.get("title") and arr_hint["title"].lower() != q.lower():
+            for g in clients.shoko_search_series(arr_hint["title"], local_only=False, cache=cache)[:6]:
+                if not g.get("shoko_id"):
+                    add_global(g["anidb_id"], g["title"], g["type"])
+
+    for s in list(id_verified)[:4]:
+        if s.get("anidb_id"):
+            for rel in clients.shoko_related_anidb(s["anidb_id"], cache=cache):
+                if rel.get("shoko_id"):
+                    add_local({"series_id": int(rel["shoko_id"]), "name": rel["title"], "anidb_id": rel["anidb_id"]}, verified=True)
+                elif rel.get("anidb_id"):
+                    add_global(rel["anidb_id"], rel.get("title", ""), rel.get("type", "Unknown"))
+
+    return local_series[:25], id_verified[:25], global_unadded[:30], anilist_hits[:8]
+
+
+def _check_runtime_flag(mi, ep_dur_min):
+    dur = (mi or {}).get("duration_min")
+    if isinstance(dur, (int, float)) and isinstance(ep_dur_min, (int, float)) and ep_dur_min >= 10:
+        ratio = dur / ep_dur_min
+        if ratio > 1.75:
+            return f"Runtime {dur}m is {ratio:.1f}x expected {ep_dur_min}m (possible double episode/movie)"
+        if ratio < 0.45:
+            return f"Runtime {dur}m is much shorter than expected {ep_dur_min}m (possible recap/extra)"
+    return ""
+
+
+def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded=None, mi=None, cache=None):
+    if not arr_hint or arr_hint.get("arr_warning"):
+        return None, False
+    today = datetime.date.today()
+
+    # --- TIER 0: Exact Episode-Level AniBridge / User Override Coordinate Match! ---
+    arr_eps = arr_hint.get("episodes") or []
+    mtype = arr_hint.get("media_type", "show")
+    ab_coords = []
+    if mtype == "movie":
+        ab_coords = mapping_idx.resolve_episode(tmdb_id=arr_hint.get("tmdb_id"), imdb_id=arr_hint.get("imdb_id"), media_type="movie")
+    elif len(arr_eps) == 1:
+        aep = arr_eps[0]
+        ab_coords = mapping_idx.resolve_episode(
+            tvdb_id=arr_hint.get("tvdb_id"), tmdb_id=arr_hint.get("tmdb_id"), imdb_id=arr_hint.get("imdb_id"),
+            season=aep.get("season"), episode=aep.get("episode"), media_type="show",
+        )
+
+    if len(ab_coords) == 1:
+        aid, etype, ep_nums, src_lbl = ab_coords[0]
+        did_imp = False
+        s_obj = clients.shoko_by_anidb(aid, cache=cache)
+        if not s_obj:
+            try:
+                config.set_state(progress=f"Auto-importing AniBridge AniDB #{aid}...")
+                nsid, nname = clients.shoko_ensure_anidb_series(aid, cache=cache)
+                s_obj = {"series_id": nsid, "name": nname, "anidb_id": aid}
+                did_imp = True
+            except Exception as ex:
+                print(f"[WARN] AniBridge auto-import failed for AniDB #{aid}: {ex}")
+        if s_obj:
+            all_s_eps = clients.shoko_list_episodes(s_obj["series_id"], ep_type=etype, cache=cache)
+            matched_shoko = [e for e in all_s_eps if e["number"] in ep_nums and not e["has_file"]]
+            if len(matched_shoko) == len(ep_nums) and matched_shoko:
+                e0 = matched_shoko[0]
+                rt_warn = _check_runtime_flag(mi, e0.get("duration_min"))
+                flag = "wrong_metadata" if rt_warn else ""
+                ep_dt = parser.parse_date(e0.get("air_date"))
+                target_dt = parser.parse_date(arr_eps[0].get("air_date")) if arr_eps else None
+                if not flag and ((ep_dt and (ep_dt - today).days > 1) or (target_dt and (target_dt - today).days > 1)):
+                    flag = "early_release"
+                lbl = " + ".join(f"{e['type']} {e['number']} - {e['title']}".strip(" -") for e in matched_shoko)
+                rsn = f"Exact {src_lbl} coordinate -> AniDB #{aid} {etype} {ep_nums}" + (f" [WARN: {rt_warn}]" if rt_warn else "")
+                return {
+                    "series_id": s_obj["series_id"], "series_name": s_obj["name"],
+                    "episode_ids": [e["episode_id"] for e in matched_shoko],
+                    "anidb_id": None, "range_start": None, "range_end": None,
+                    "episode_label": lbl, "confidence": 80 if rt_warn else 99,
+                    "source": src_lbl, "meta_flag": flag, "reason": rsn,
+                }, did_imp
+
+    # --- TIER 1: Movie 1-ep match ---
+    if mtype == "movie" and len(id_verified) == 1:
+        s = id_verified[0]
+        all_normal = clients.shoko_list_episodes(s["series_id"], ep_type="Episode", cache=cache)
+        if len(all_normal) == 1 and all_normal[0]["number"] == 1 and not all_normal[0]["has_file"]:
+            e = all_normal[0]
+            rt_warn = _check_runtime_flag(mi, e.get("duration_min"))
+            return {
+                "series_id": s["series_id"], "series_name": s["name"],
+                "episode_ids": [e["episode_id"]], "anidb_id": None, "range_start": None, "range_end": None,
+                "episode_label": f"{e['type']} {e['number']} - {e['title']}".strip(" -"),
+                "confidence": 80 if rt_warn else 99, "source": "IDs+Arr",
+                "meta_flag": "wrong_metadata" if rt_warn else "",
+                "reason": f"Exact 1-ep movie match via {arr_hint.get('arr')} (TMDB #{arr_hint.get('tmdb_id')})" + (f" [WARN: {rt_warn}]" if rt_warn else ""),
+            }, False
+        return None, False
+
+    if len(arr_eps) != 1:
+        return None, False
+    aep = arr_eps[0]
+    is_s00 = (aep.get("season") == 0)
+    want_type = None if is_s00 else "Episode"
+    target_dt = parser.parse_date(aep.get("air_date"))
+    target_title = parser.norm_title(aep.get("title") or parser.extract_filename_ep_title(filename))
+
+    def title_matches_ep(s_name, ep_title, ep_num=None):
+        if is_s00:
+            if parser.norm_title(ep_title) in ("complete movie", "movie", "episode 1", "ova", "special", "web"):
+                return parser.titles_agree(target_title, s_name)
+            return parser.titles_agree(target_title, ep_title) or parser.titles_agree(target_title, s_name)
+        return parser.titles_agree(target_title, ep_title) or (ep_num is not None and ep_num in (aep.get("episode"), aep.get("absolute")))
+
+    allowed_types = ("Episode", "Special", "Other") if is_s00 else ("Episode",)
+    all_eps = []
+    for s in id_verified[:20]:
+        for e in clients.shoko_list_episodes(s["series_id"], ep_type=want_type, cache=cache):
+            if not e["has_file"] and e["type"] in allowed_types:
+                all_eps.append((s, e))
+
+    def ep_num_safe(e):
+        if is_s00 or parser.titles_genuinely_match(target_title, e["title"]):
+            return True
+        if len(id_verified) == 1 and aep.get("season") == 1 and e.get("number") is not None:
+            return e["number"] in (aep.get("episode"), aep.get("absolute"))
+        return True
+
+    def mk(s, e, conf, src, rsn, flag=""):
+        rt_warn = _check_runtime_flag(mi, e.get("duration_min"))
+        if rt_warn:
+            flag, conf, rsn = "wrong_metadata", min(conf, 80), f"{rsn} [WARN: {rt_warn}]"
+        ep_dt = parser.parse_date(e.get("air_date"))
+        if not flag and ((ep_dt and (ep_dt - today).days > 1) or (target_dt and (target_dt - today).days > 1) or (ep_dt and target_dt and (ep_dt - target_dt).days > 7)):
+            flag = "early_release"
+            rsn += f" [Early release: AniDB {e.get('air_date')} vs Arr {aep.get('air_date')}]"
+        return {
+            "series_id": s["series_id"], "series_name": s["name"],
+            "episode_ids": [e["episode_id"]], "anidb_id": None, "range_start": None, "range_end": None,
+            "episode_label": f"{e['type']} {e['number']} - {e['title']}".strip(" -"),
+            "confidence": conf, "source": src, "meta_flag": flag, "reason": rsn,
+        }
+
+    if target_dt:
+        exact = [(s, e) for s, e in all_eps if parser.parse_date(e["air_date"]) == target_dt and title_matches_ep(s["name"], e["title"], e["number"]) and ep_num_safe(e)]
+        if len(exact) == 1:
+            return mk(*exact[0], 99, "IDs+Arr", f"Exact AirDate {aep.get('air_date')} + Title match via {arr_hint.get('arr')} (S{aep.get('season')}E{aep.get('episode')})"), False
+
+    if len(target_title) >= 6:
+        thits = [(s, e) for s, e in all_eps if parser.norm_title(e["title"]) == target_title]
+        if len(thits) == 1:
+            return mk(*thits[0], 98, "Arr Title", f"Unique episode title match '{aep.get('title')}' via {arr_hint.get('arr')}"), False
+
+    if target_dt:
+        near = [(s, e) for s, e in all_eps if parser.parse_date(e["air_date"]) and abs((parser.parse_date(e["air_date"]) - target_dt).days) <= 1 and title_matches_ep(s["name"], e["title"], e["number"]) and ep_num_safe(e)]
+        if len(near) == 1:
+            return mk(*near[0], 98, "IDs+Arr ±1d", f"AirDate ±1d + Title match ({aep.get('air_date')} vs {near[0][1]['air_date']}) via {arr_hint.get('arr')} (S{aep.get('season')}E{aep.get('episode')})"), False
+
+    if not is_s00 and target_dt and aep.get("episode") is not None:
+        early_hits = [
+            (s, e) for s, e in all_eps
+            if e.get("number") in (aep.get("episode"), aep.get("absolute"))
+            and parser.parse_date(e["air_date"]) and abs((parser.parse_date(e["air_date"]) - target_dt).days) <= 8
+            and title_matches_ep(s["name"], e["title"], e["number"])
+        ]
+        if len(early_hits) == 1:
+            return mk(*early_hits[0], 98, "IDs+Arr", f"Ep #{early_hits[0][1]['number']} + Streaming/TV ±8d AirDate match ({aep.get('air_date')} vs {early_hits[0][1]['air_date']}) via {arr_hint.get('arr')}", flag="early_release"), False
+
+    if global_unadded and (target_dt or len(target_title) >= 6):
+        ghits = []
+        for g in global_unadded[:15]:
+            aid = g.get("anidb_id")
+            if not aid or parser.title_year_conflicts(g.get("title"), target_dt):
+                continue
+            ceps = clients.shoko_list_anidb_episodes(aid, ep_type=want_type, cache=cache)
+            matched_ce = False
+            for ge in ceps:
+                gdt = parser.parse_date(ge["air_date"])
+                dt_ok = bool(target_dt and gdt and abs((gdt - target_dt).days) <= 1 and title_matches_ep(g.get("title") or "", ge["title"], ge["number"]))
+                title_ok = bool(len(target_title) >= 6 and parser.norm_title(ge["title"]) == target_title)
+                if dt_ok or title_ok:
+                    ghits.append((aid, g.get("title") or f"AniDB #{aid}", ge["number"], ge["title"], ge["air_date"]))
+                    matched_ce = True
+            if not matched_ce and not ceps and g.get("episodes") == 1 and target_dt:
+                sdt = parser.parse_date(g.get("start_date"))
+                if sdt and abs((sdt - target_dt).days) <= 1 and parser.titles_agree(target_title, g.get("title")):
+                    ghits.append((aid, g.get("title") or f"AniDB #{aid}", 1, g.get("title") or "Ep 1", g.get("start_date")))
+        if len(ghits) == 1:
+            aid, gtitle, ep_num, _, _ = ghits[0]
+            try:
+                config.set_state(progress=f"Auto-importing matched AniDB #{aid} ({gtitle})...")
+                new_sid, new_name = clients.shoko_ensure_anidb_series(aid, cache=cache)
+                all_new = clients.shoko_list_episodes(new_sid, cache=cache)
+                cand_e = [e for e in all_new if not e["has_file"] and e["type"] == "Episode" and e["number"] == ep_num]
+                if not cand_e and len([e for e in all_new if e["type"] == "Episode"]) == 1:
+                    cand_e = [e for e in all_new if e["type"] == "Episode" and not e["has_file"]]
+                if cand_e:
+                    e = cand_e[0]
+                    return mk({"series_id": new_sid, "name": new_name}, e, 99, "Auto-Import+Arr", f"Auto-imported AniDB #{aid} ({new_name}) & matched '{e['title']}' ({e['air_date']}) via {arr_hint.get('arr')}"), True
+            except Exception as ex:
+                print(f"[WARN] Deterministic auto-import failed for AniDB #{aid}: {ex}")
+    return None, False
+
+
+SUBMIT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "submit_proposal",
+        "description": "Submit your final verified match proposal for human approval. Mode A (local Shoko series): series_id + episode_ids. Mode B (not local yet): try import_anidb_series(anidb_id) first.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "matched": {"type": "boolean"},
+                "series_id": {"type": ["integer", "null"]},
+                "episode_ids": {"type": "array", "items": {"type": "integer"}},
+                "anidb_id": {"type": ["integer", "null"]},
+                "range_start": {"type": ["string", "null"]},
+                "range_end": {"type": ["string", "null"]},
+                "confidence": {"type": "integer", "minimum": 0, "maximum": 100},
+                "metadata_flag": {"type": "string", "enum": ["ok", "early_release", "wrong_metadata"]},
+                "reason": {"type": "string"},
+            },
+            "required": ["matched", "confidence", "metadata_flag", "reason"],
+        },
+    },
+}
+
+TOOLS = [
+    {"type": "function", "function": {"name": "search_anilist_mal", "description": "Search AniList online (resolves titles, dates, and AniDB IDs).", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "web_search", "description": "Search via SearXNG for early streaming releases, alternate orderings, or AniDB/MAL IDs.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "search_shoko_series", "description": "Search local Shoko anime series.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "search_anidb_global", "description": "Search ALL AniDB series globally in Shoko.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "import_anidb_series", "description": "Import an unadded AniDB series (metadata only) into Shoko and return its local series_id + episodes.", "parameters": {"type": "object", "properties": {"anidb_id": {"type": "integer"}}, "required": ["anidb_id"]}}},
+    {"type": "function", "function": {"name": "get_related_anidb", "description": "Get sequels, prequels, specials, and movies related to an AniDB ID.", "parameters": {"type": "object", "properties": {"anidb_id": {"type": "integer"}}, "required": ["anidb_id"]}}},
+    {"type": "function", "function": {"name": "list_series_episodes", "description": "List episodes for a local Shoko series_id.", "parameters": {"type": "object", "properties": {"series_id": {"type": "integer"}, "search": {"type": "string"}, "ep_min": {"type": "integer"}, "ep_max": {"type": "integer"}, "ep_type": {"type": "string"}}, "required": ["series_id"]}}},
+    SUBMIT_TOOL,
+]
+
+
+def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, global_unadded, anilist_hits, mapping_idx, cache=None, trace_turns=None):
+    valid_series, valid_eps, valid_anidb = {}, {}, {}
+    today = datetime.date.today()
+    imported_any = False
+
+    def record_series(slist):
+        for s in slist:
+            if s.get("series_id"):
+                valid_series[int(s["series_id"])] = s["name"]
+
+    def record_global(glist):
+        for g in glist:
+            if g.get("anidb_id"):
+                valid_anidb[int(g["anidb_id"])] = g.get("title") or f"AniDB #{g['anidb_id']}"
+
+    def record_eps(sid, eps):
+        sname = valid_series.get(sid, f"Series#{sid}")
+        for e in eps:
+            valid_eps[(sid, e["episode_id"])] = (sname, f"{e['type']} {e['number']} - {e['title']}".strip(" -"), e.get("air_date") or "", e.get("title") or "", bool(e.get("has_file")))
+
+    record_series(initial_series)
+    record_global(global_unadded)
+    mi = clients.shoko_mediainfo(file_id, cache=cache)
+    parsed_fn = parser.parse_anime_filename(filename)
+
+    arr_eps_chk = (arr_hint or {}).get("episodes") or []
+    arr_dt_chk = parser.parse_date(arr_eps_chk[0].get("air_date")) if len(arr_eps_chk) == 1 else None
+    arr_title_chk = (arr_eps_chk[0].get("title") or "") if arr_eps_chk else ""
+    arr_warning = (arr_hint or {}).get("arr_warning") or ""
+    arr_dt_guard = None if arr_warning else arr_dt_chk
+
+    ep_hint, abs_hint = parsed_fn["episode"], parsed_fn["absolute"]
+    preloaded = []
+    for s in initial_series:
+        if len(preloaded) >= 3:
+            break
+        sid = s["series_id"]
+        eps = clients.shoko_list_episodes(sid, cache=cache)
+        if arr_dt_guard and eps:
+            ep_dts = [parser.parse_date(e["air_date"]) for e in eps if parser.parse_date(e["air_date"])]
+            if ep_dts and all(abs((d - arr_dt_guard).days) > 365 for d in ep_dts) and not any(d > today for d in ep_dts):
+                continue
+        if len(eps) > 15:
+            pivots = [x for x in (ep_hint, abs_hint) if x is not None]
+            if pivots:
+                near = [e for e in eps if (e["number"] is not None and any(abs(e["number"] - pv) <= 5 for pv in pivots)) or e["type"] in ("Special", "Other")]
+                eps_show = near[:15] if near else eps[:15]
+            else:
+                eps_show = eps[:15]
+        else:
+            eps_show = eps
+        record_eps(sid, eps_show)
+        lines = [f"{e['episode_id']}|{e['type'][:1]}{e['number']}|{e['title']}|{e['air_date']}|{'HAS_FILE' if e.get('has_file') else 'EMPTY'}" for e in eps_show]
+        preloaded.append(f"SERIES {sid} (AniDB {s.get('anidb_id')}): {s['name']} (total_eps={len(eps)})\n  " + "\n  ".join(lines))
+
+    early_note = ""
+    if not arr_dt_chk or arr_dt_chk > today or arr_title_chk.upper() in ("TBA", "TBD"):
+        early_note = "\nNOTE: Sonarr/Arr says unreleased/future/TBA. Use web_search or search_anilist_mal to verify early streaming drops (AMZN/NF/CR) and set metadata_flag='early_release' or 'wrong_metadata'."
+
+    sys_prompt = (
+        "You are an expert anime librarian matching unrecognized files to Shoko/AniDB for human review.\n"
+        f"TODAY IS {today.isoformat()}.{early_note}\n"
+        "STRICT RULES:\n"
+        "- For S00: Sonarr S00E04 / S00E52 is TVDB's Specials counter; map to Episode 1 / Other 1 of the matching AniDB special/movie series.\n"
+        "- NEVER match a 2023-2026 file to a 1970s-2021 series just because episode numbers match.\n"
+        "- Prefer EMPTY episodes over HAS_FILE (1 file per episode).\n"
+        "- ORDERING CHECK: Before claiming wrong_metadata on an episode number/date gap, use web_search to check Broadcast vs DVD vs Chronological vs Streaming orderings.\n"
+        "- PRE-IMPORT / TORRENT CHECK: If arr_warning is set or original_file_path/torrent_name contradicts Sonarr/Radarr, match what the file ACTUALLY is and set metadata_flag='wrong_metadata'.\n"
+        "- NEVER invent IDs; ONLY pass series_id, episode_ids (FIRST number before '|'), or anidb_id returned by tools or prompts."
+    )
+    user_msg = (
+        f"FILE_ID: {file_id}\nREL_PATH: {rel_path}\nFILENAME: {filename}\n"
+        f"PARSED_FILENAME: {json.dumps(parsed_fn, ensure_ascii=False)}\n"
+        f"MEDIAINFO: {json.dumps(mi, ensure_ascii=False)}\n"
+        f"ARR/TAG HINT: {json.dumps(arr_hint, ensure_ascii=False) if arr_hint else 'None'}\n"
+        f"ANILIST PRELOAD: {json.dumps(anilist_hits[:5], ensure_ascii=False) if anilist_hits else 'None'}\n"
+        f"GLOBAL_UNADDED_ANIDB: {json.dumps(global_unadded[:12], ensure_ascii=False)}\n"
+        f"LOCAL SERIES CANDIDATES: {json.dumps(initial_series[:12], ensure_ascii=False)}\n\n"
+        f"PRELOADED LOCAL EPISODES:\n" + ("\n\n".join(preloaded) if preloaded else "None")
+    )
+    messages = [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}]
+
+    proposal, imports_used, max_turns, force_nothink = None, 0, 6, False
+    for turn in range(max_turns):
+        clients.wait_for_vram_budget()
+        config.set_state(stage="scan_ai", sub=f"{filename[:55]} (AI turn {turn+1}/{max_turns})", progress=f"AI Agent (turn {turn+1}/{max_turns}): {filename[:55]}")
+        turn_tools = [SUBMIT_TOOL] if turn == max_turns - 1 else TOOLS
+        if turn == max_turns - 1:
+            messages.append({"role": "user", "content": "Final turn: call submit_proposal now with your verified local match (or matched=false)."})
+
+        resp = http_pool.http_json(
+            "POST", f"{config.OLLAMA_URL}/api/chat",
+            payload={
+                "model": config.OLLAMA_MODEL, "stream": False,
+                "think": (False if force_nothink else (turn < max_turns - 1)),
+                "keep_alive": "2m", "tools": turn_tools,
+                "options": {"temperature": 0.1, "num_ctx": 6144, "num_predict": 2048},
+                "messages": messages,
+            },
+            timeout=240,
+        )
+        msg = resp.get("message") or {}
+        messages.append({k: v for k, v in msg.items() if k != "thinking"})
+
+        tcalls = msg.get("tool_calls") or []
+        t_rec = {
+            "turn": turn + 1, "prompt_tokens": resp.get("prompt_eval_count"), "eval_tokens": resp.get("eval_count"),
+            "done_reason": resp.get("done_reason"), "thinking_preview": (msg.get("thinking") or "")[:350],
+            "content_preview": (msg.get("content") or "")[:250], "calls": [],
+        }
+        if trace_turns is not None:
+            trace_turns.append(t_rec)
+
+        if not tcalls:
+            txt = (msg.get("content") or "").strip()
+            m = re.search(r"\{.*\}", txt, re.S)
+            if m:
+                try:
+                    proposal = json.loads(m.group(0))
+                    break
+                except Exception:
+                    pass
+            if turn < max_turns - 1:
+                force_nothink = True
+                messages.append({"role": "user", "content": "Do not output prose—call a tool or submit_proposal now."})
+                continue
+            break
+
+        for tc in tcalls:
+            fn = (tc.get("function") or {}).get("name")
+            raw_args = (tc.get("function") or {}).get("arguments")
+            args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+
+            if fn == "submit_proposal":
+                p_sid = args.get("series_id")
+                p_eids = [int(x) for x in (args.get("episode_ids") or ([args["episode_id"]] if args.get("episode_id") else [])) if x is not None]
+                p_aid = args.get("anidb_id")
+                if turn < max_turns - 1 and args.get("matched"):
+                    reject_msg = None
+                    if p_sid is None and p_aid is None:
+                        reject_msg = "REJECTED: matched=true requires series_id+episode_ids or anidb_id."
+                    elif p_sid is not None and p_eids and any((int(p_sid), eid) not in valid_eps for eid in p_eids):
+                        sample = [f"{k[1]} ({v[1]})" for k, v in valid_eps.items() if k[0] == int(p_sid)][:6]
+                        reject_msg = f"REJECTED: episode_ids {p_eids} are NOT valid Shoko episode_ids! Pass the FIRST number before '|' (valid IDs for series {p_sid}: {', '.join(sample)})."
+                    elif p_sid is not None and p_eids and (int(p_sid), p_eids[0]) in valid_eps and arr_dt_guard:
+                        cand_ep_dt = parser.parse_date(valid_eps[(int(p_sid), p_eids[0])][2])
+                        if cand_ep_dt and cand_ep_dt <= today and abs((cand_ep_dt - arr_dt_guard).days) > 60:
+                            reject_msg = f"REJECTED: That past episode aired {cand_ep_dt}, >60 days from Arr air_date {arr_dt_guard}."
+                    elif p_aid is not None and int(p_aid) in valid_anidb and parser.title_year_conflicts(valid_anidb[int(p_aid)], arr_dt_guard):
+                        reject_msg = f"REJECTED: '{valid_anidb[int(p_aid)]}' has a year conflicting with Arr air_date {arr_dt_guard}!"
+                    if reject_msg:
+                        t_rec["calls"].append({"fn": "submit_proposal", "args": args, "result_preview": reject_msg[:350]})
+                        messages.append({"role": "tool", "content": reject_msg})
+                        continue
+                t_rec["calls"].append({"fn": "submit_proposal", "args": args, "result_preview": "recorded"})
+                print(f"[AGENT #{file_id} t{turn+1}] submit_proposal({json.dumps(args)[:180]})")
+                proposal = args
+                messages.append({"role": "tool", "content": "recorded"})
+                break
+            elif fn == "search_anilist_mal":
+                res = clients.anilist_search(str(args.get("query") or ""), mapping_idx, cache=cache)
+                for m in res:
+                    for aid in m.get("anidb_ids") or []:
+                        s = clients.shoko_by_anidb(aid, cache=cache)
+                        if s:
+                            valid_series[s["series_id"]] = s["name"]
+                            m["shoko_series_id"] = s["series_id"]
+                        else:
+                            valid_anidb[int(aid)] = m.get("title_english") or m.get("title_romaji") or f"AniDB #{aid}"
+                out = json.dumps(res, ensure_ascii=False)
+            elif fn == "web_search":
+                res = clients.searxng_search(str(args.get("query") or ""), mapping_idx, cache=cache)
+                for r in res:
+                    for aid in r.get("anidb_ids") or []:
+                        s = clients.shoko_by_anidb(aid, cache=cache)
+                        if s:
+                            valid_series[s["series_id"]] = s["name"]
+                        else:
+                            valid_anidb[int(aid)] = r.get("title") or f"AniDB #{aid}"
+                out = json.dumps(res, ensure_ascii=False)
+            elif fn == "search_shoko_series":
+                res = clients.shoko_search_series(str(args.get("query") or ""), local_only=True, cache=cache)
+                record_series(res)
+                out = json.dumps(res, ensure_ascii=False)
+            elif fn == "search_anidb_global":
+                res = clients.shoko_search_series(str(args.get("query") or ""), local_only=False, cache=cache)
+                record_global(res)
+                out = json.dumps(res, ensure_ascii=False)
+            elif fn == "import_anidb_series":
+                aid = int(args["anidb_id"])
+                existing_s = clients.shoko_by_anidb(aid, cache=cache)
+                if existing_s:
+                    new_sid, new_name = existing_s["series_id"], existing_s["name"]
+                    valid_series[new_sid] = new_name
+                    new_eps = clients.shoko_list_episodes(new_sid, cache=cache)
+                    record_eps(new_sid, new_eps)
+                    compact = [f"{e['episode_id']}|{e['type'][:1]}{e['number']}|{e['title']}|{e['air_date']}|{'HAS_FILE' if e.get('has_file') else 'EMPTY'}" for e in new_eps[:30]]
+                    out = f"ALREADY LOCAL series_id={new_sid} ({new_name}), total_eps={len(new_eps)}:\n" + "\n".join(compact)
+                elif aid not in valid_anidb:
+                    out = json.dumps({"error": f"AniDB #{aid} was not returned by any search tool"})
+                elif imports_used >= 2:
+                    out = json.dumps({"error": "Max 2 auto-imports per file reached"})
+                else:
+                    try:
+                        imports_used += 1
+                        config.set_state(progress=f"Auto-importing AniDB #{aid} into Shoko...")
+                        new_sid, new_name = clients.shoko_ensure_anidb_series(aid, cache=cache)
+                        imported_any = True
+                        valid_series[new_sid] = new_name
+                        new_eps = clients.shoko_list_episodes(new_sid, cache=cache)
+                        record_eps(new_sid, new_eps)
+                        compact = [f"{e['episode_id']}|{e['type'][:1]}{e['number']}|{e['title']}|{e['air_date']}|{'HAS_FILE' if e.get('has_file') else 'EMPTY'}" for e in new_eps[:30]]
+                        out = f"IMPORTED local series_id={new_sid} ({new_name}), total_eps={len(new_eps)}:\n" + "\n".join(compact)
+                    except Exception as ex:
+                        out = json.dumps({"error": f"Import failed for AniDB #{aid}: {ex}"})
+            elif fn == "get_related_anidb":
+                res = clients.shoko_related_anidb(args.get("anidb_id"), cache=cache)
+                for r in res:
+                    if r.get("shoko_id"):
+                        valid_series[int(r["shoko_id"])] = r["title"]
+                    elif r.get("anidb_id"):
+                        valid_anidb[int(r["anidb_id"])] = r["title"]
+                out = json.dumps(res, ensure_ascii=False)
+            elif fn == "list_series_episodes":
+                sid = int(args["series_id"])
+                eps = clients.shoko_list_episodes(sid, search=str(args.get("search") or ""), ep_min=args.get("ep_min"), ep_max=args.get("ep_max"), ep_type=args.get("ep_type"), cache=cache)
+                record_eps(sid, eps)
+                compact = [f"{e['episode_id']}|{e['type'][:1]}{e['number']}|{e['title']}|{e['air_date']}|{'HAS_FILE' if e.get('has_file') else 'EMPTY'}" for e in eps[:25]]
+                out = f"total={len(eps)} showing={len(compact)}\n" + "\n".join(compact)
+            else:
+                out = json.dumps({"error": f"unknown tool {fn}"})
+            t_rec["calls"].append({"fn": fn, "args": args, "result_preview": str(out)[:350]})
+            print(f"[AGENT #{file_id} t{turn+1}] {fn}({json.dumps(args)[:120]}) -> {str(out)[:120]}")
+            messages.append({"role": "tool", "content": out})
+
+        if proposal is not None:
+            break
+
+    empty = {"series_id": None, "series_name": None, "episode_ids": [], "anidb_id": None, "range_start": None, "range_end": None, "episode_label": None, "confidence": 0, "source": "AI Agent", "meta_flag": ""}
+    if not proposal:
+        return {**empty, "meta_flag": "wrong_metadata" if arr_warning else "", "reason": (f"[Arr Check: {arr_warning}] " if arr_warning else "") + "Agent returned no proposal"}, imported_any
+
+    mflag = str(proposal.get("metadata_flag") or "ok")
+    mflag_out = "" if mflag not in ("early_release", "wrong_metadata") else mflag
+
+    sid = proposal.get("series_id")
+    eids = [int(x) for x in (proposal.get("episode_ids") or ([proposal["episode_id"]] if proposal.get("episode_id") else [])) if x is not None]
+    if proposal.get("matched") and sid is not None and eids and all((int(sid), eid) in valid_eps for eid in eids):
+        sid = int(sid)
+        ep_dt = parser.parse_date(valid_eps[(sid, eids[0])][2])
+        if arr_dt_guard and ep_dt and ep_dt <= today and abs((ep_dt - arr_dt_guard).days) > 60:
+            return {**empty, "meta_flag": "wrong_metadata", "confidence": 10, "reason": f"Blocked wrong-season hallucination: proposed local ep aired {ep_dt} vs Arr air_date {arr_dt_guard}"}, imported_any
+        if not mflag_out and ((ep_dt and (ep_dt - today).days > 1) or (arr_dt_chk and (arr_dt_chk - today).days > 1) or (ep_dt and arr_dt_chk and (ep_dt - arr_dt_chk).days > 7)):
+            mflag_out = "early_release"
+        sname = valid_series.get(sid) or valid_eps[(sid, eids[0])][0]
+        labels = [valid_eps[(sid, eid)][1] for eid in eids]
+        is_dup = any(valid_eps[(sid, eid)][4] for eid in eids)
+        conf = max(0, min(100, int(proposal.get("confidence") or 0)))
+        rsn = str(proposal.get("reason") or "")[:1000]
+        if arr_warning:
+            if not mflag_out:
+                mflag_out = "wrong_metadata"
+            rsn = f"[Arr Check: {arr_warning}] " + rsn
+        if is_dup:
+            conf, mflag_out = min(conf, 65), "wrong_metadata"
+            rsn = "[DUPLICATE — episode already has a file in Shoko] " + rsn
+        return {
+            "series_id": sid, "series_name": sname, "episode_ids": eids,
+            "anidb_id": None, "range_start": None, "range_end": None,
+            "episode_label": " + ".join(labels), "confidence": conf,
+            "source": "AI Agent (Dup!)" if is_dup else "AI Agent",
+            "meta_flag": mflag_out, "reason": rsn,
+        }, imported_any
+
+    aid = proposal.get("anidb_id")
+    r_start = parser.normalize_range_val(proposal.get("range_start"))
+    r_end = parser.normalize_range_val(proposal.get("range_end")) or r_start
+    if proposal.get("matched") and aid is not None and int(aid) in valid_anidb and r_start:
+        aid = int(aid)
+        atitle = valid_anidb[aid]
+        if parser.title_year_conflicts(atitle, arr_dt_guard):
+            return {**empty, "meta_flag": "wrong_metadata", "confidence": 10, "reason": f"Blocked wrong-year AniDB proposal: '{atitle}' conflicts with Arr air_date {arr_dt_guard}"}, imported_any
+        rng = r_start if r_start == r_end else f"{r_start}-{r_end}"
+        rsn = str(proposal.get("reason") or "")[:1000]
+        if arr_warning:
+            if not mflag_out:
+                mflag_out = "wrong_metadata"
+            rsn = f"[Arr Check: {arr_warning}] " + rsn
+        return {
+            "series_id": None, "series_name": atitle, "episode_ids": [],
+            "anidb_id": aid, "range_start": r_start, "range_end": r_end,
+            "episode_label": f"Range {rng} (imports AniDB #{aid} on Approve)",
+            "confidence": max(0, min(100, int(proposal.get("confidence") or 0))),
+            "source": "AI + New AniDB", "meta_flag": mflag_out, "reason": rsn,
+        }, imported_any
+
+    if not proposal.get("matched") and not mflag_out and (arr_warning or any(w in (proposal.get("reason") or "").lower() for w in ("wrong", "incorrect", "mismatch", "conflict"))):
+        mflag_out = "wrong_metadata"
+    rsn = str(proposal.get("reason") or "No confident match found")[:1000] if not proposal.get("matched") else f"Rejected unverified ID/range (sid={sid}, eids={eids}, aid={aid})"
+    if arr_warning:
+        rsn = f"[Arr Check: {arr_warning}] " + rsn
+    return {**empty, "meta_flag": mflag_out, "confidence": min(40, max(0, int(proposal.get("confidence") or 0))) if not proposal.get("matched") else 0, "reason": rsn}, imported_any
+
+
+def approve_proposal_row(r):
+    fid = int(r["file_id"])
+    eids = json.loads(r["episode_ids_json"]) if r["episode_ids_json"] else ([int(r["episode_id"])] if r["episode_id"] else [])
+    if eids:
+        http_pool.shoko_req("POST", f"/api/v3/File/{fid}/Link", payload={"EpisodeIDs": eids})
+        return f"Linked File #{fid} -> {r['series_name']} ({r['episode_label']})"
+    if r["anidb_id"] and r["range_start"]:
+        sid, sname = clients.shoko_ensure_anidb_series(int(r["anidb_id"]))
+        rs, re_ = r["range_start"], r["range_end"] or r["range_start"]
+        http_pool.shoko_req("POST", f"/api/v3/File/{fid}/LinkFromSeries", payload={"SeriesID": sid, "RangeStart": rs, "RangeEnd": re_})
+        return f"Imported AniDB #{r['anidb_id']} (Shoko #{sid}) & linked File #{fid} -> {sname} ({rs})"
+    raise RuntimeError("No episode_ids or anidb_id range on proposal")
+
+
+def _persist_result(fid, rel_path, filename, match, row_status, row_source, trace_obj, dumped_ids):
+    eids = match.get("episode_ids") or []
+    first_eid = eids[0] if eids else None
+    av_ts = time.strftime("%Y-%m-%d %H:%M") if fid in dumped_ids else None
+    with db.db_conn() as c:
+        c.execute("""
+        INSERT INTO proposals (file_id, rel_path, filename, series_id, series_name, episode_id, episode_ids_json, anidb_id, range_start, range_end, episode_label, confidence, source, meta_flag, reason, status, avdumped_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(file_id) DO UPDATE SET
+          rel_path=excluded.rel_path, filename=excluded.filename,
+          series_id=excluded.series_id, series_name=excluded.series_name,
+          episode_id=excluded.episode_id, episode_ids_json=excluded.episode_ids_json,
+          anidb_id=excluded.anidb_id, range_start=excluded.range_start, range_end=excluded.range_end,
+          episode_label=excluded.episode_label, confidence=excluded.confidence,
+          source=excluded.source, meta_flag=excluded.meta_flag, reason=excluded.reason, status=excluded.status,
+          avdumped_at=COALESCE(proposals.avdumped_at, excluded.avdumped_at), updated_at=CURRENT_TIMESTAMP
+        """, (fid, rel_path, filename, match["series_id"], match["series_name"], first_eid, json.dumps(eids), match.get("anidb_id"), match.get("range_start"), match.get("range_end"), match["episode_label"], match["confidence"], row_source, match.get("meta_flag") or "", match["reason"], row_status, av_ts))
+        c.execute("INSERT OR REPLACE INTO traces (file_id, trace_json, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)", (fid, json.dumps(trace_obj, ensure_ascii=False)))
+        c.execute("DELETE FROM traces WHERE file_id NOT IN (SELECT file_id FROM traces ORDER BY updated_at DESC LIMIT 200)")
+
+
+def _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache):
+    row_status, row_source = "pending", match["source"]
+    eids = match.get("episode_ids") or []
+    if auto_tier1 and row_source in config.TIER1_SOURCES and match["confidence"] >= 98 and not (match.get("meta_flag") or "") and eids and not any(e in used_eids_batch for e in eids):
+        try:
+            http_pool.shoko_req("POST", f"/api/v3/File/{fid}/Link", payload={"EpisodeIDs": eids})
+            used_eids_batch.update(eids)
+            if cache and match.get("series_id"):
+                cache.mark_episodes_linked(match["series_id"], eids)
+            row_status, row_source = "approved", f"{row_source} (Auto)"
+            msg = f"#{fid} {match['series_name']} | {match['episode_label']}"
+            print(f"[AUTO-APPROVED {msg}]")
+            config.diag_log("AUTO", msg)
+            return row_status, row_source, True
+        except Exception as ex:
+            print(f"[WARN] Auto-approve failed for #{fid}: {ex}")
+    return row_status, row_source, False
+
+
+def _shoko_has_file(fname):
+    try:
+        data = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(fname, safe='')}", timeout=10)
+        items = data.get("List", []) if isinstance(data, dict) else (data or [])
+        return len(items) > 0
+    except Exception:
+        return False
+
+
+def _shoko_hash_busy():
+    try:
+        data = http_pool.shoko_req("GET", "/api/v3/Queue/Items?pageSize=20&showAll=false", timeout=5)
+        items = data.get("List", []) if isinstance(data, dict) else (data or [])
+        return sum(1 for it in items if any(k in str(it.get("Type") or it.get("Key") or "").lower() for k in ("hash", "process", "import")))
+    except Exception:
+        return 0
+
+
+def _webhook_waiter():
+    start = time.time()
+    max_wait = config.WEBHOOK_MAX_WAIT_SEC
+    while True:
+        time.sleep(5)
+        now = time.time()
+        with _wh_lock:
+            since_last = now - _wh_state["last_ts"]
+            files = dict(_wh_state["files"])
+            label = _wh_state["label"]
+            fb_wait = _wh_state["fallback_wait"]
+        elapsed = int(now - start)
+
+        if since_last < 15:
+            if not config.get_state_snapshot().get("running"):
+                config.set_state(stage="webhook", cur=0, total=len(files), op_started=start, sub=f"Debouncing ({len(files)} file(s))", progress=f"Webhook ({label}) — debouncing ({len(files)} file(s))...")
+            continue
+
+        pending = [fn for fn in files if not _shoko_has_file(fn)]
+        busy_q = _shoko_hash_busy()
+
+        if not files and elapsed < fb_wait and busy_q == 0:
+            if not config.get_state_snapshot().get("running"):
+                config.set_state(stage="webhook", cur=elapsed, total=fb_wait, op_started=start, sub="Waiting for Shoko hash...", progress=f"Webhook ({label}) — waiting {fb_wait - elapsed}s...")
+            continue
+
+        if (pending or busy_q > 0) and elapsed < max_wait:
+            if not config.get_state_snapshot().get("running"):
+                mins, secs = divmod(elapsed, 60)
+                t_str = f"{mins}m {secs:02d}s" if mins else f"{secs}s"
+                if pending:
+                    config.set_state(stage="webhook", cur=len(files) - len(pending), total=len(files) if len(files) > 1 else 0, op_started=start, sub=f"Hashing {pending[0][:55]} ({t_str})", progress=f"Waiting for Shoko to hash {len(pending)}/{len(files)} file(s) [{t_str}]...")
+                else:
+                    config.set_state(stage="webhook", cur=0, total=0, op_started=start, sub=f"{busy_q} Shoko hash/process job(s) active", progress=f"Waiting for Shoko queue ({busy_q} job(s)) [{t_str}]...")
+            time.sleep(5)
+            continue
+
+        if files and not pending:
+            if not config.get_state_snapshot().get("running"):
+                config.set_state(stage="webhook", cur=len(files), total=len(files), op_started=start, sub="Waiting 15s for AniDB lookup...", progress=f"Shoko finished hashing {len(files)} file(s) — waiting 15s for AniDB...")
+            time.sleep(15)
+
+        with _wh_lock:
+            for fn in files:
+                _wh_state["files"].pop(fn, None)
+            if _wh_state["files"]:
+                start = time.time()
+                continue
+            _wh_state["thread"] = None
+        break
+
+    if not run_scan(False):
+        with _wh_lock:
+            _wh_state["queued"] = True
+
+
+def schedule_webhook_scan(source_label="arr", delay_sec=None, filenames=None):
+    with _wh_lock:
+        _wh_state["label"] = source_label
+        _wh_state["last_ts"] = time.time()
+        _wh_state["fallback_wait"] = config.WEBHOOK_DELAY_SEC if delay_sec is None else max(5, int(delay_sec))
+        for fn in (filenames or []):
+            bn = os.path.basename(str(fn).replace("\\", "/")).strip()
+            if bn:
+                _wh_state["files"][bn] = True
+        t = _wh_state["thread"]
+        if t is None or not t.is_alive():
+            t = threading.Thread(target=_webhook_waiter, daemon=True)
+            _wh_state["thread"] = t
+            t.start()
+    if not config.get_state_snapshot().get("running"):
+        config.set_state(stage="webhook", cur=0, total=0, op_started=time.time(), sub=source_label, progress=f"Webhook ({source_label}) received — waiting for Shoko hash...")
+
+
+def run_scan(force_rescan_pending=False):
+    if not config.scan_lock.acquire(blocking=False):
+        return False
+    used_llm = False
+    scan_t0 = time.time()
+    try:
+        config.set_state(running=True, last_error=None, stage="scan_det", cur=0, total=0, sub="Checking manual links...", op_started=scan_t0, progress="Running tiered AniDB hash check on manually linked files...")
+        manual_id_set = set()
+        try:
+            ml_total, ml_queued, manual_id_set = clients.rescan_manual_links(force_all=False)
+            if ml_queued:
+                print(f"[MANUAL-UPGRADE] Tiered check queued {ml_queued}/{ml_total} manual link(s)")
+        except Exception as e:
+            print(f"[WARN] Manual-link rescan skipped: {e}")
+
+        config.set_state(progress="Loading unrecognized files...")
+        files = clients.get_shoko_files("Unrecognized")
+        unrec_id_set = {int(f["ID"]) for f in files}
+        try:
+            clients.detect_anidb_graduations(manual_id_set, unrec_id_set)
+        except Exception as e:
+            print(f"[WARN] AniDB graduation check failed: {e}")
+
+        if files and config.PRE_RESCAN_COOLDOWN_HOURS > 0:
+            now = int(time.time())
+            rc_cut = now - int(config.PRE_RESCAN_COOLDOWN_HOURS * 3600)
+            with db.db_conn() as c:
+                last_rc = {r["file_id"]: r["rescanned_at"] for r in c.execute("SELECT file_id, rescanned_at FROM pre_rescan_log")}
+                skip_ids = {r["file_id"] for r in c.execute("SELECT file_id FROM proposals WHERE status IN ('approved','ignored','anidb_upgraded')")}
+            need_rc = [int(f["ID"]) for f in files if int(f["ID"]) not in skip_ids and last_rc.get(int(f["ID"]), 0) < rc_cut]
+            if need_rc:
+                queued_rc = []
+                for fid in need_rc[:25]:
+                    try:
+                        http_pool.shoko_req("POST", f"/api/v3/File/{fid}/Rescan?priority=true")
+                        queued_rc.append((fid, now))
+                    except Exception as e:
+                        print(f"[WARN] Pre-rescan failed for File #{fid}: {e}")
+                if queued_rc:
+                    with db.db_conn() as c:
+                        c.executemany("INSERT OR REPLACE INTO pre_rescan_log (file_id, rescanned_at) VALUES (?, ?)", queued_rc)
+                    wait_s = min(60, max(12, len(queued_rc) * 4))
+                    for rem in range(wait_s, 0, -2):
+                        config.set_state(stage="webhook", cur=wait_s - rem, total=wait_s, sub=f"AniDB pre-rescan ({rem}s remaining)", progress=f"Pre-rescanning {len(queued_rc)} file(s) on AniDB ({rem}s remaining)...")
+                        time.sleep(min(2, rem))
+                    files = clients.get_shoko_files("Unrecognized")
+
+        if config.AUTO_AVDUMP and files:
+            with db.db_conn() as c:
+                already_dumped = {r["file_id"] for r in c.execute("SELECT file_id FROM avdump_log")}
+            dumped_rows, now = [], int(time.time())
+            for f in files:
+                fid = int(f["ID"])
+                if fid in already_dumped:
+                    continue
+                try:
+                    http_pool.shoko_req("POST", f"/api/v3/File/{fid}/AVDump?priority=false&immediate=false")
+                    dumped_rows.append((fid, now))
+                except Exception as e:
+                    print(f"[WARN] AVDump queue failed for File #{fid}: {e}")
+            if dumped_rows:
+                with db.db_conn() as c:
+                    c.executemany("INSERT OR REPLACE INTO avdump_log (file_id, dumped_at) VALUES (?, ?)", dumped_rows)
+                    c.executemany("UPDATE proposals SET avdumped_at=CURRENT_TIMESTAMP WHERE file_id=?", [(fid,) for fid, _ in dumped_rows])
+                print(f"[AVDUMP] Queued {len(dumped_rows)} new unrecognized file(s) for AVDump")
+
+        config.set_state(progress="Loading AniBridge mappings & *Arr metadata...")
+        arr_idx = clients.ArrIndex()
+        mappings.MAPPINGS.refresh_if_needed()
+        mapping_idx = mappings.MAPPINGS
+        cache = clients.ScanCache()
+        auto_tier1 = db.get_setting("auto_approve_tier1", "true").lower() == "true"
+
+        with db.db_conn() as c:
+            existing = {r["file_id"]: r["status"] for r in c.execute("SELECT file_id, status FROM proposals")}
+            dumped_ids = {r["file_id"] for r in c.execute("SELECT file_id FROM avdump_log")}
+
+        active_ids, to_process = set(), []
+        for f in files:
+            fid = int(f["ID"])
+            active_ids.add(fid)
+            st = existing.get(fid)
+            if st in ("approved", "ignored", "anidb_upgraded"):
+                continue
+            if st == "pending" and not force_rescan_pending:
+                continue
+            locs = f.get("Locations") or []
+            rel_path = (locs[0].get("RelativePath") or locs[0].get("AbsolutePath") or f"File#{fid}") if locs else f"File#{fid}"
+            to_process.append((fid, rel_path, os.path.basename(rel_path.replace("\\", "/"))))
+
+        to_process.sort(key=lambda x: x[1].lower())
+        with db.db_conn() as c:
+            stale_pending = [(fid,) for fid, st in existing.items() if st == "pending" and fid not in active_ids]
+            if stale_pending:
+                c.executemany("DELETE FROM proposals WHERE file_id=?", stale_pending)
+
+        total = len(to_process)
+        det_count, ai_count, auto_linked = 0, 0, 0
+        if total > 0:
+            unmatched, used_eids_batch, pass1_imported = [], set(), False
+            for idx, (fid, rel_path, filename) in enumerate(to_process, 1):
+                config.set_state(stage="scan_det", cur=idx, total=total, sub=filename[:70], progress=f"[Pass 1/2 Deterministic {idx}/{total}] {filename[:55]}")
+                t0 = time.time()
+                path_ids = parser.extract_path_ids(rel_path)
+                arr_hint = arr_idx.lookup(rel_path, filename, path_ids)
+                mi = clients.shoko_mediainfo(fid, cache=cache) if arr_hint else None
+                if arr_hint:
+                    arr_warn = audit.validate_arr_source(arr_hint, filename, mi)
+                    if arr_warn:
+                        arr_hint["arr_warning"] = arr_warn
+                candidates, id_verified, global_unadded, anilist_hits = gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache=cache)
+                match, did_import = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
+                if did_import:
+                    pass1_imported = True
+                if match is not None:
+                    det_count += 1
+                    row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)
+                    if did_auto:
+                        auto_linked += 1
+                    elapsed = round(time.time() - t0, 2)
+                    trace_obj = {"file_id": fid, "rel_path": rel_path, "elapsed_s": elapsed, "status": row_status, "path_ids": path_ids, "arr_hint": arr_hint, "id_verified": id_verified, "local_candidates": candidates, "global_unadded": global_unadded[:15], "anilist_hits": anilist_hits[:6], "agent_turns": [], "final_match": match}
+                    _persist_result(fid, rel_path, filename, match, row_status, row_source, trace_obj, dumped_ids)
+                    print(f"[RESULT #{fid}] {match['confidence']}% ({row_source}) [{row_status}] -> {match['series_name']} | {match['episode_label']} [{elapsed}s]")
+                else:
+                    unmatched.append((fid, rel_path, filename, path_ids, arr_hint, mi, candidates, id_verified, global_unadded, anilist_hits))
+
+            if pass1_imported and unmatched:
+                still = []
+                for fid, rel_path, filename, path_ids, arr_hint, mi, _, _, _, _ in unmatched:
+                    t0 = time.time()
+                    candidates, id_verified, global_unadded, anilist_hits = gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache=cache)
+                    match, _ = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
+                    if match is not None:
+                        det_count += 1
+                        row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)
+                        if did_auto:
+                            auto_linked += 1
+                        elapsed = round(time.time() - t0, 2)
+                        trace_obj = {"file_id": fid, "rel_path": rel_path, "elapsed_s": elapsed, "status": row_status, "path_ids": path_ids, "arr_hint": arr_hint, "id_verified": id_verified, "local_candidates": candidates, "global_unadded": global_unadded[:15], "anilist_hits": anilist_hits[:6], "agent_turns": [], "final_match": match}
+                        _persist_result(fid, rel_path, filename, match, row_status, row_source, trace_obj, dumped_ids)
+                    else:
+                        still.append((fid, rel_path, filename, path_ids, arr_hint, mi, candidates, id_verified, global_unadded, anilist_hits))
+                unmatched = still
+
+            imported_folders, ai_total = set(), len(unmatched)
+            for idx, (fid, rel_path, filename, path_ids, arr_hint, mi, candidates, id_verified, global_unadded, anilist_hits) in enumerate(unmatched, 1):
+                t0 = time.time()
+                folder_key = parser.get_parent_folder(rel_path).lower()
+                trace_turns, match = [], None
+                if folder_key and folder_key in imported_folders:
+                    candidates, id_verified, global_unadded, anilist_hits = gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache=cache)
+                    match, _ = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
+                    if match is not None:
+                        det_count += 1
+                if match is None:
+                    used_llm = True
+                    ai_count += 1
+                    config.set_state(stage="scan_ai", cur=idx, total=ai_total, sub=filename[:70], progress=f"[Pass 2/2 AI {idx}/{ai_total}] {filename[:55]}")
+                    try:
+                        match, did_import = run_agent_match(fid, rel_path, filename, arr_hint, candidates, global_unadded, anilist_hits, mapping_idx, cache=cache, trace_turns=trace_turns)
+                        if did_import and folder_key:
+                            imported_folders.add(folder_key)
+                    except Exception as ex:
+                        if "out of memory" in str(ex).lower():
+                            clients.unload_ollama()
+                            time.sleep(60)
+                        match = {"series_id": None, "series_name": None, "episode_ids": [], "anidb_id": None, "range_start": None, "range_end": None, "episode_label": None, "confidence": 0, "source": "AI Agent", "meta_flag": "", "reason": f"Agent error: {ex}"[:1000]}
+
+                row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)
+                if did_auto:
+                    auto_linked += 1
+                elapsed = round(time.time() - t0, 2)
+                trace_obj = {"file_id": fid, "rel_path": rel_path, "elapsed_s": elapsed, "status": row_status, "path_ids": path_ids, "arr_hint": arr_hint, "id_verified": id_verified, "local_candidates": candidates, "global_unadded": global_unadded[:15], "anilist_hits": anilist_hits[:6], "agent_turns": trace_turns, "final_match": match}
+                _persist_result(fid, rel_path, filename, match, row_status, row_source, trace_obj, dumped_ids)
+                print(f"[RESULT #{fid}] {match['confidence']}% ({row_source}) [{row_status}] -> {match['series_name']} | {match['episode_label']} [{elapsed}s]")
+
+            if used_llm:
+                clients.unload_ollama()
+
+        config.set_state(stage="audit_recent", cur=0, total=0, sub="Checking queues & recent imports...", progress="Running *Arr Queue & Shoko ED2K audit...")
+        audit.run_arr_audit(full_library=False, arr_idx=arr_idx, cache=cache)
+
+        summary = f"Up to date ({len(files)} unrecognized, 0 new) + *Arr audit complete" if total == 0 else f"Done: {total} analyzed ({det_count} det, {ai_count} AI, {auto_linked} auto-approved)" + (", GPU unloaded" if used_llm else "")
+        cstats = cache.stats()
+        with db.db_conn() as c:
+            c.execute("INSERT INTO scan_runs (mode, total_files, det_count, ai_count, auto_linked, elapsed_s, cache_hits, cache_misses, stats_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                      ("rescan_all" if force_rescan_pending else "incremental", total, det_count, ai_count, auto_linked, round(time.time() - scan_t0, 2), cstats["total_hits"], cstats["total_misses"], json.dumps(cstats)))
+            c.execute("DELETE FROM scan_runs WHERE id NOT IN (SELECT id FROM scan_runs ORDER BY id DESC LIMIT 30)")
+        config.set_state(progress=summary, last_run=time.strftime("%Y-%m-%d %H:%M:%S"))
+        return True
+    except Exception as e:
+        config.diag_log("ERROR", f"run_scan: {e}")
+        config.set_state(last_error=str(e), progress=f"Error: {e}")
+        if used_llm:
+            clients.unload_ollama()
+        return False
+    finally:
+        config.set_state(running=False, paused_vram=False, stage="", cur=0, total=0, sub="", op_started=0.0)
+        config.scan_lock.release()
+        with _wh_lock:
+            rerun = _wh_state["queued"]
+            _wh_state["queued"] = False
+        if rerun:
+            schedule_webhook_scan("queued-followup", delay_sec=15)
+
+
+def scheduler_loop():
+    time.sleep(8)
+    while True:
+        run_scan(False)
+        time.sleep(max(300, int(config.SCAN_HOURS * 3600)))
+
+
+def build_debug_report(max_traces=15):
+    max_traces = max(1, min(40, int(max_traces)))
+    with db.db_conn() as c:
+        by_status = dict(c.execute("SELECT status, count(*) FROM proposals GROUP BY status").fetchall())
+        by_source = dict(c.execute("SELECT COALESCE(source,'?'), count(*) FROM proposals GROUP BY source").fetchall())
+        by_flag = dict(c.execute("SELECT meta_flag, count(*) FROM proposals WHERE COALESCE(meta_flag,'') != '' GROUP BY meta_flag").fetchall())
+        conf_buckets = {
+            "95-100": c.execute("SELECT count(*) FROM proposals WHERE confidence >= 95").fetchone()[0],
+            "70-94": c.execute("SELECT count(*) FROM proposals WHERE confidence BETWEEN 70 AND 94").fetchone()[0],
+            "1-69": c.execute("SELECT count(*) FROM proposals WHERE confidence BETWEEN 1 AND 69").fetchone()[0],
+            "0": c.execute("SELECT count(*) FROM proposals WHERE confidence = 0").fetchone()[0],
+        }
+        scans = [dict(r) for r in c.execute("SELECT started_at, mode, total_files, det_count, ai_count, auto_linked, elapsed_s, cache_hits, cache_misses, stats_json FROM scan_runs ORDER BY id DESC LIMIT 15").fetchall()]
+        for s in scans:
+            try:
+                s["cache"] = json.loads(s.pop("stats_json") or "{}")
+            except Exception:
+                s["cache"] = {}
+        feedback = [dict(r) for r in c.execute("SELECT * FROM feedback_log ORDER BY id DESC LIMIT 25").fetchall()]
+        overrides = [dict(r) for r in c.execute("SELECT * FROM overrides ORDER BY id DESC LIMIT 50").fetchall()]
+        audit_counts = [dict(r) for r in c.execute("SELECT stage, status, severity, count(*) AS cnt FROM arr_audits GROUP BY stage, status, severity").fetchall()]
+        audit_by_show = [dict(r) for r in c.execute("SELECT arr_type, stage, title, count(*) AS cnt, sum(CASE WHEN severity='blatant' THEN 1 ELSE 0 END) AS blatant, min(target_label) AS sample_target, min(reason) AS sample_reason FROM arr_audits WHERE status='open' GROUP BY arr_type, stage, title ORDER BY cnt DESC").fetchall()]
+        audit_dismissed = [dict(r) for r in c.execute("SELECT stage, arr_type, severity, title, target_label, actual_label, reason, updated_at FROM arr_audits WHERE status='dismissed' ORDER BY updated_at DESC LIMIT 20").fetchall()]
+        trace_rows = c.execute("SELECT t.file_id, t.trace_json, p.status AS p_status, p.confidence AS p_conf, p.meta_flag AS p_flag FROM traces t LEFT JOIN proposals p ON p.file_id=t.file_id ORDER BY t.updated_at DESC LIMIT 120").fetchall()
+
+    det_times, ai_times, slowest, problem_traces = [], [], [], []
+    ai_turns_sum, ai_ptok, ai_etok, ai_rejects, ai_files = 0, [], [], 0, 0
+    for tr in trace_rows:
+        try:
+            obj = json.loads(tr["trace_json"])
+        except Exception:
+            continue
+        el = float(obj.get("elapsed_s") or 0)
+        turns, fm = obj.get("agent_turns") or [], obj.get("final_match") or {}
+        if turns:
+            ai_files += 1
+            ai_times.append(el)
+            ai_turns_sum += len(turns)
+            for t in turns:
+                if t.get("prompt_tokens"):
+                    ai_ptok.append(t["prompt_tokens"])
+                if t.get("eval_tokens"):
+                    ai_etok.append(t["eval_tokens"])
+                for cl in (t.get("calls") or []):
+                    if "REJECTED:" in str(cl.get("result_preview") or ""):
+                        ai_rejects += 1
+        else:
+            det_times.append(el)
+        slowest.append({"file_id": obj.get("file_id"), "rel_path": obj.get("rel_path"), "elapsed_s": el, "source": fm.get("source"), "confidence": fm.get("confidence"), "turns": len(turns)})
+        has_reject = any("REJECTED:" in str(cl.get("result_preview") or "") for t in turns for cl in (t.get("calls") or []))
+        if ((tr["p_status"] == "pending" and (tr["p_conf"] or 0) < 95) or bool(tr["p_flag"]) or has_reject or (fm.get("confidence") or 0) < 85) and len(problem_traces) < max_traces:
+            problem_traces.append({
+                "file_id": obj.get("file_id"), "rel_path": obj.get("rel_path"), "elapsed_s": el,
+                "status": tr["p_status"] or obj.get("status"), "arr_hint": obj.get("arr_hint"),
+                "agent_turns": [{"turn": t.get("turn"), "ptok": t.get("prompt_tokens"), "etok": t.get("eval_tokens"), "calls": [{"fn": cl.get("fn"), "args": cl.get("args"), "res": str(cl.get("result_preview") or "")[:160]} for cl in (t.get("calls") or [])]} for t in turns],
+                "final_match": fm,
+            })
+
+    slowest.sort(key=lambda x: x["elapsed_s"], reverse=True)
+    rss_mb = None
+    try:
+        for ln in open("/proc/self/status", "r"):
+            if ln.startswith("VmRSS:"):
+                rss_mb = round(int(ln.split()[1]) / 1024.0, 1)
+                break
+    except Exception:
+        pass
+    db_mb = round(os.path.getsize(config.DB_PATH) / (1024 * 1024), 2) if os.path.exists(config.DB_PATH) else 0
+
+    return {
+        "system_health": {
+            "process_rss_mb": rss_mb, "db_size_mb": db_mb,
+            "mounts": {"/data": os.path.isdir("/data"), "/anime": os.path.isdir("/anime"), "/Anime Movies": os.path.isdir("/Anime Movies")},
+        },
+        "meta": {
+            "version": config.VERSION, "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "model": config.OLLAMA_MODEL, "vram_budget_mb": config.VRAM_PAUSE_MB,
+            "anibridge_edges": mappings.MAPPINGS.anibridge_edges,
+            "anime_ids_loaded": len(mappings.MAPPINGS.anidb_meta),
+            "settings": {"auto_approve_tier1": db.get_setting("auto_approve_tier1", "true").lower() == "true", "auto_blocklist_arr": db.get_setting("auto_blocklist_arr", "false").lower() == "true"},
+            "scan_state": config.get_state_snapshot(),
+        },
+        "proposal_summary": {"by_status": by_status, "by_source": by_source, "by_meta_flag": by_flag, "confidence_buckets": conf_buckets},
+        "performance": {
+            "det_files_traced": len(det_times), "det_avg_s": round(sum(det_times) / len(det_times), 2) if det_times else 0,
+            "ai_files_traced": ai_files, "ai_avg_s": round(sum(ai_times) / len(ai_times), 2) if ai_times else 0,
+            "ai_avg_turns": round(ai_turns_sum / ai_files, 2) if ai_files else 0,
+            "ai_avg_prompt_tokens": round(sum(ai_ptok) / len(ai_ptok)) if ai_ptok else 0,
+            "ai_avg_eval_tokens": round(sum(ai_etok) / len(ai_etok)) if ai_etok else 0,
+            "ai_rejected_proposals": ai_rejects, "recent_scans": scans, "slowest_files": slowest[:10],
+        },
+        "overrides": overrides,
+        "human_overrides": feedback,
+        "arr_audit": {"counts": audit_counts, "by_show": audit_by_show, "dismissed_false_positives": audit_dismissed},
+        "problem_traces": problem_traces,
+        "recent_events": config.get_diag_logs(40),
+    }

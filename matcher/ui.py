@@ -1,0 +1,570 @@
+"""Shoko Web UI-inspired dark theme interface for Shoko AI Matcher v7.1."""
+
+UI_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shoko AI Matcher v7.1</title>
+<style>
+:root{
+  --bg:#17181F; --surface:#20222E; --surface2:#262938; --input:#14161D;
+  --border:#2F3447; --text:#E6E8F0; --muted:#939BB2;
+  --accent:#4F8BFF; --accent-h:#6BA0FF; --accent-bg:rgba(79,139,255,.16);
+  --ok:#22C55E; --ok-bg:rgba(34,197,94,.16);
+  --warn:#F59E0B; --warn-bg:rgba(245,158,11,.16);
+  --err:#EF4444; --err-bg:rgba(239,68,68,.16);
+  --vio:#A78BFA; --vio-bg:rgba(139,92,246,.18);
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--text);font-family:'Inter',system-ui,-apple-system,sans-serif;margin:0;padding:0;line-height:1.45}
+.topbar{background:var(--surface);border-bottom:1px solid var(--border);padding:12px 22px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;letter-spacing:-.2px}
+.logo{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#4F8BFF,#7C3AED);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:14px;color:#fff}
+.pills{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-left:auto}
+.pill{background:var(--input);border:1px solid var(--border);padding:4px 10px;border-radius:999px;font-size:12px;color:var(--muted)}
+.pill.paused{background:var(--warn-bg);border-color:var(--warn);color:#FDE68A}
+.wrap{max-width:1620px;margin:0 auto;padding:18px 22px}
+.navrow{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--border);padding:4px;border-radius:10px}
+.tabs button{background:transparent;border:1px solid transparent;color:var(--muted);padding:7px 12px;border-radius:7px;cursor:pointer;font-size:13px;font-weight:500;transition:all .15s}
+.tabs button:hover{color:var(--text);background:var(--surface2)}
+.tabs button.on{background:var(--accent);color:#fff;font-weight:600}
+.tabs button.alert-tab{color:#FDBA74;border-color:rgba(245,158,11,.45)}
+.ctrl{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-left:auto}
+button{background:var(--surface2);color:var(--text);border:1px solid var(--border);padding:7px 12px;border-radius:8px;cursor:pointer;font-size:13px;font-weight:500;transition:all .15s}
+button:hover{border-color:var(--accent);filter:brightness(1.1)} button:disabled{opacity:.45;cursor:wait}
+button.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+button.ok{background:#1B5E3A;border-color:#22C55E;color:#DCFCE7}
+button.warn{background:#7A2426;border-color:#EF4444;color:#FEE2E2}
+button.imp{background:#4C1D95;border-color:#8B5CF6;color:#EDE9FE}
+button.tog-on{background:var(--ok-bg);border-color:var(--ok);color:#86EFAC}
+button.tog-off{background:var(--surface);border-color:var(--border);color:var(--muted)}
+button.tog-danger{background:var(--err-bg);border-color:var(--err);color:#FCA5A5}
+input[type=search],input[type=text],input[type=number],select{background:var(--input);color:var(--text);border:1px solid var(--border);padding:7px 11px;border-radius:8px;font-size:13px;outline:none}
+input:focus,select:focus{border-color:var(--accent)}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px}
+#tools-bar,#audit-bar,#ov-bar{display:none;gap:8px;flex-wrap:wrap;align-items:center}
+#prog-card{display:none}
+#prog-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;font-size:13px}
+#prog-stage{padding:2px 9px;border-radius:999px;font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
+#prog-meta{margin-left:auto;color:var(--muted);font-size:12px;font-family:ui-monospace,monospace}
+#prog-track{width:100%;height:9px;background:var(--input);border:1px solid var(--border);border-radius:999px;overflow:hidden;position:relative}
+#prog-fill{height:100%;width:0%;border-radius:999px;transition:width .35s ease}
+#prog-fill.c-blue{background:linear-gradient(90deg,#3B82F6,#60A5FA)}
+#prog-fill.c-purple{background:linear-gradient(90deg,#7C3AED,#C084FC)}
+#prog-fill.c-green{background:linear-gradient(90deg,#16A34A,#4ADE80)}
+#prog-fill.c-amber{background:linear-gradient(90deg,#D97706,#FACC15)}
+#prog-fill.indet{width:35%!important;position:absolute;animation:indet 1.4s ease-in-out infinite}
+@keyframes indet{0%{left:-35%}50%{left:45%}100%{left:100%}}
+#prog-sub{margin-top:6px;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#errbox{display:none;background:var(--err-bg);border:1px solid var(--err);color:#FECACA;padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:13px}
+.tbl-wrap{background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden}
+table{width:100%;border-collapse:collapse}
+th,td{padding:11px 14px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top;font-size:13px}
+th{background:var(--surface2);color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.4px}
+tr:last-child td{border-bottom:none}
+tr.subrow td{background:var(--input)}
+.mono{font-family:ui-monospace,monospace;word-break:break-word;max-width:460px}
+.dim{color:var(--muted)} .acts{white-space:nowrap} .acts button{margin:0 4px 4px 0;padding:5px 10px;font-size:12px}
+.b{padding:2px 8px;border-radius:999px;font-weight:600;font-size:11px;display:inline-block}
+.hi{background:var(--ok-bg);color:#86EFAC} .md{background:var(--warn-bg);color:#FDE047} .lo{background:var(--err-bg);color:#FCA5A5}
+.av{background:var(--accent-bg);color:#93C5FD;margin-left:4px}
+.newb{background:var(--vio-bg);color:#DDD6FE;margin-left:4px}
+.early{background:rgba(14,165,233,.18);color:#7DD3FC;margin-left:4px}
+.mwarn{background:var(--warn-bg);color:#FDE68A;margin-left:4px}
+.grad{background:var(--ok-bg);color:#86EFAC;margin-left:4px}
+.aibox{margin-top:7px;padding:7px 10px;background:var(--input);border:1px solid var(--border);border-radius:8px}
+.mbg{display:none;position:fixed;inset:0;background:rgba(10,11,16,.78);z-index:110;align-items:center;justify-content:center;backdrop-filter:blur(2px)}
+.mcard{background:var(--surface);border:1px solid var(--border);border-radius:12px;width:min(840px,95vw);max-height:88vh;display:flex;flex-direction:column;padding:18px;gap:10px;box-shadow:0 12px 40px rgba(0,0,0,.55)}
+.mscroll{overflow:auto;max-height:52vh;background:var(--input);border:1px solid var(--border);border-radius:8px;padding:8px}
+.eprow{display:flex;align-items:center;gap:8px;padding:5px 6px;border-bottom:1px solid var(--surface2);font-size:13px;cursor:pointer}
+.eprow:hover{background:var(--surface2)}
+.srow{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;cursor:pointer;border-bottom:1px solid var(--border);font-size:13px}
+.srow:hover,.srow.sel{background:var(--accent-bg)}
+#toast{position:fixed;bottom:20px;right:20px;background:var(--surface2);border:1px solid var(--accent);color:#fff;padding:10px 16px;border-radius:10px;font-size:13px;display:none;z-index:200;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+</style></head><body>
+
+<div class="topbar">
+  <div class="brand"><div class="logo">S</div><span>Shoko AI Matcher <small class="dim" style="font-weight:500">v7.1</small></span></div>
+  <span class="dim" style="font-size:12px" id="st-status">Loading...</span>
+  <div class="pills">
+    <span class="pill" id="st-sr">SignalR: --</span>
+    <span class="pill" id="st-ab">AniBridge: --</span>
+    <span class="pill" id="st-vram">VRAM: --</span>
+    <span class="pill" id="st-av">AVDump: --</span>
+    <span class="pill" id="st-last">Last: --</span>
+  </div>
+</div>
+
+<div class="wrap">
+  <div id="prog-card" class="panel">
+    <div id="prog-top"><span id="prog-stage">WORKING</span><b id="prog-label">Running...</b><span id="prog-meta"></span></div>
+    <div id="prog-track"><div id="prog-fill" class="c-blue"></div></div>
+    <div id="prog-sub"></div>
+  </div>
+  <div id="errbox"></div>
+
+  <div class="navrow">
+    <div class="tabs">
+      <button id="t-pending" onclick="switchTab('pending')">Pending (0)</button>
+      <button id="t-audit" onclick="switchTab('audit')">Arr Guard (0)</button>
+      <button id="t-overrides" onclick="switchTab('overrides')">Overrides (0)</button>
+      <button id="t-approved" onclick="switchTab('approved')">Approved (0)</button>
+      <button id="t-anidb_upgraded" onclick="switchTab('anidb_upgraded')">AniDB Upgraded (0)</button>
+      <button id="t-manual" onclick="switchTab('manual')">Manual Links</button>
+      <button id="t-ignored" onclick="switchTab('ignored')">Ignored (0)</button>
+    </div>
+    <div class="ctrl">
+      <button class="pri" onclick="doAction('/scan',null,null,this)">Scan Now</button>
+      <button id="btn-auto1" onclick="toggleSetting('auto_approve_tier1',this)">Auto Tier-1: --</button>
+      <button id="btn-autobl" onclick="toggleSetting('auto_blocklist_arr',this)">Auto-Blocklist: --</button>
+      <button onclick="const t=document.getElementById('tools-bar');t.style.display=t.style.display==='flex'?'none':'flex'">Tools &#9662;</button>
+      <input type="search" id="q" placeholder="Filter show or filename..." style="min-width:190px" oninput="renderTable()">
+    </div>
+  </div>
+
+  <div id="tools-bar" class="panel">
+    <button onclick="doAction('/scan_all',null,null,this)">Re-Analyze Pending</button>
+    <button onclick="doAction('/avdump_all',null,null,this)">AVDump All</button>
+    <button onclick="doAction('/rescan_manual_all',null,null,this)">Upgrade Manual Links</button>
+    <button class="ok" onclick="doAction('/approve_high',null,null,this)">Approve All &ge;95%</button>
+    <button class="pri" onclick="openHealthModal()">System Health</button>
+    <button onclick="openDebugModal()">Debug Report</button>
+    <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer"><input type="checkbox" id="onlyFlag" onchange="renderTable()"> <span id="lbl-flag">Flagged (0)</span></label>
+  </div>
+
+  <div id="audit-bar" class="panel">
+    <span style="font-size:13px"><b>Arr Guard:</b> Pre-rename grabs, stuck manual imports &amp; Shoko ED2K truth grouped by show.</span>
+    <button class="ok" onclick="doAction('/audit_arr',null,'full=0',this)">Audit Queue + Recent</button>
+    <button class="pri" onclick="doAction('/audit_arr',null,'full=1',this)">Full Library Audit</button>
+    <button class="imp" onclick="doAction('/ai_plan_tasks',null,null,this)">Ask AI to Plan Fixes</button>
+    <button class="ok" onclick="doAction('/ai_approve_safe',null,null,this)">Approve Safe AI (&ge;90%)</button>
+    <button onclick="openRemapAllModal()">Preview Remap All</button>
+    <button onclick="doAction('/audit_clear_resolved',null,null,this)">Clear Resolved</button>
+  </div>
+
+  <div id="ov-bar" class="panel">
+    <select id="ov-type" onchange="document.getElementById('ov-map-fields').style.display=this.value==='map_series'?'flex':'none'">
+      <option value="ignore_audit">Ignore Arr Audit Ordering (per Show)</option>
+      <option value="map_series">Map TVDB Season -&gt; AniDB Series + Offset</option>
+    </select>
+    <input type="text" id="ov-title" placeholder="Show title (exact Sonarr/Radarr title)" style="min-width:220px">
+    <span id="ov-map-fields" style="display:none;gap:6px;align-items:center;flex-wrap:wrap">
+      <input type="number" id="ov-tvdb" placeholder="TVDB ID" style="width:95px">
+      <input type="number" id="ov-season" placeholder="Season #" style="width:85px">
+      <input type="number" id="ov-anidb" placeholder="AniDB ID" style="width:95px">
+      <input type="number" id="ov-offset" placeholder="Ep Offset (0)" value="0" style="width:105px">
+    </span>
+    <input type="text" id="ov-note" placeholder="Note (optional)" style="flex:1;min-width:140px">
+    <button class="pri" onclick="submitOverride(this)">Add Override</button>
+  </div>
+
+  <div class="tbl-wrap">
+    <table><thead id="th-row"></thead><tbody id="tb"><tr><td colspan="5" class="dim" style="text-align:center;padding:28px">Loading...</td></tr></tbody></table>
+  </div>
+</div>
+
+<!-- Manual Episode Picker Modal -->
+<div id="modal-bg" class="mbg" onclick="if(event.target.id==='modal-bg')closePick()">
+  <div class="mcard">
+    <div style="display:flex;justify-content:space-between;align-items:center"><b>Manual Episode Picker</b><button onclick="closePick()">Close</button></div>
+    <div id="pick-file" class="mono dim" style="font-size:12px"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <input type="text" id="pick-q" placeholder="Search Shoko or Global AniDB..." style="flex:1" onkeydown="if(event.key==='Enter')searchPickSeries(false)">
+      <button onclick="searchPickSeries(false)">Search Local</button>
+      <button class="imp" onclick="searchPickSeries(true)">Search Global AniDB</button>
+    </div>
+    <div id="pick-series" class="mscroll" style="max-height:145px"></div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <input type="search" id="pick-ep-filter" placeholder="Filter episodes..." style="flex:1" oninput="renderPickEpisodes()">
+      <span class="dim" id="pick-sel-info" style="font-size:12px">0 selected</span>
+    </div>
+    <div id="pick-eps" class="mscroll"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px"><button onclick="closePick()">Cancel</button><button class="ok" onclick="submitManualPick(this)">Link Selected</button></div>
+  </div>
+</div>
+
+<!-- Remap Preview Modal -->
+<div id="remap-bg" class="mbg" onclick="if(event.target.id==='remap-bg')closeRemapModal()">
+  <div class="mcard">
+    <div style="display:flex;justify-content:space-between;align-items:center"><b id="remap-title">Atomic Lossless Remap Preview</b><button onclick="closeRemapModal()">Close</button></div>
+    <div id="remap-summary" class="dim" style="font-size:13px"></div>
+    <pre id="remap-pre" class="mscroll" style="margin:0;font-size:12px;white-space:pre-wrap;word-break:break-word"></pre>
+    <div style="display:flex;justify-content:flex-end;gap:8px"><button onclick="closeRemapModal()">Cancel</button><button class="ok" id="remap-apply-btn" disabled onclick="applyRemapModal(this)">Apply Remap &amp; Rescan Sonarr</button></div>
+  </div>
+</div>
+
+<!-- Debug Report Modal -->
+<div id="dbg-bg" class="mbg" onclick="if(event.target.id==='dbg-bg')closeDebugModal()">
+  <div class="mcard">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <b>Diagnostics &amp; Optimization Report</b>
+      <div style="display:flex;gap:8px">
+        <button class="ok" onclick="copyDebugReport()">Copy JSON</button>
+        <button class="imp" onclick="window.location='/api/debug/report?download=1'">Download .json</button>
+        <button onclick="window.open('/api/debug/report','_blank')">Raw Tab</button>
+        <button onclick="closeDebugModal()">Close</button>
+      </div>
+    </div>
+    <div id="dbg-kpis" class="dim" style="font-size:12px"></div>
+    <pre id="dbg-pre" class="mscroll" style="margin:0;font-size:12px;white-space:pre-wrap;word-break:break-word"></pre>
+  </div>
+</div>
+
+<!-- System Health Modal -->
+<div id="health-bg" class="mbg" onclick="if(event.target.id==='health-bg')closeHealthModal()">
+  <div class="mcard">
+    <div style="display:flex;justify-content:space-between;align-items:center"><b>System Health &amp; Connectivity Self-Check</b><div style="display:flex;gap:8px"><button class="pri" onclick="openHealthModal()">Re-Test</button><button onclick="closeHealthModal()">Close</button></div></div>
+    <div id="health-meta" class="dim" style="font-size:12px">Running live checks...</div>
+    <div id="health-body" class="mscroll" style="padding:10px"></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script>
+let curTab='pending', lastData=null, timer=null, lastDebugText='';
+let pickFid=null, pickSid=null, pickSname='', pickEpisodes=[], pickSelected=new Set();
+let expandedAudit=new Set(), remapTitle='', remapIsAll=false;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function toast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';clearTimeout(t._t);t._t=setTimeout(()=>t.style.display='none',4500);}
+function switchTab(t){curTab=t;poll();}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closePick();closeRemapModal();closeDebugModal();closeHealthModal();}});
+
+async function doAction(path,fid,extra,btn){
+  if(btn) btn.disabled=true;
+  let body=fid?('file_id='+encodeURIComponent(fid)):'';
+  if(extra) body+=(body?'&':'')+extra;
+  try{
+    const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+    const j=await r.json();
+    toast(j.msg||'Done');
+    await poll();
+  }catch(e){toast('Error: '+e);}
+  finally{if(btn) btn.disabled=false;}
+}
+function toggleSetting(k,btn){const cur=lastData&&lastData.settings?lastData.settings[k]:false; doAction('/set_setting',null,'k='+encodeURIComponent(k)+'&v='+(cur?'false':'true'),btn);}
+function auditAct(p,btn){doAction(p,null,'audit_key='+encodeURIComponent(btn.dataset.key),btn);}
+function approveAiTask(btn){doAction('/ai_approve_task',null,'task_key='+encodeURIComponent(btn.dataset.tkey),btn);}
+function dismissAuditShow(btn){doAction('/audit_dismiss_show',null,'series='+encodeURIComponent(btn.dataset.title)+'&arr_type='+encodeURIComponent(btn.dataset.arr),btn);}
+function ignoreForeverShow(btn){doAction('/override_add',null,'rule_type=ignore_audit&title='+encodeURIComponent(btn.dataset.title)+'&note=Ignored%20from%20Arr%20Guard',btn);}
+function toggleAuditGroup(gk){if(expandedAudit.has(gk))expandedAudit.delete(gk);else expandedAudit.add(gk);renderTable();}
+
+function submitOverride(btn){
+  const rt=document.getElementById('ov-type').value;
+  const qs=['rule_type='+encodeURIComponent(rt),'title='+encodeURIComponent(document.getElementById('ov-title').value.trim()),'note='+encodeURIComponent(document.getElementById('ov-note').value.trim())];
+  if(rt==='map_series'){
+    qs.push('tvdb_id='+encodeURIComponent(document.getElementById('ov-tvdb').value),'season='+encodeURIComponent(document.getElementById('ov-season').value),'anidb_id='+encodeURIComponent(document.getElementById('ov-anidb').value),'ep_offset='+encodeURIComponent(document.getElementById('ov-offset').value||'0'));
+  }
+  doAction('/override_add',null,qs.join('&'),btn);
+}
+
+function closeHealthModal(){document.getElementById('health-bg').style.display='none';}
+async function openHealthModal(){
+  document.getElementById('health-bg').style.display='flex';
+  document.getElementById('health-meta').textContent='Testing all connected services & mounts...';
+  document.getElementById('health-body').innerHTML='<span class="dim">Pinging services...</span>';
+  try{
+    const j=await (await fetch('/api/health')).json();
+    document.getElementById('health-meta').textContent=`v${j.version} • RAM: ${j.rss_mb||'?'} MB • queue.db: ${j.db_mb||0} MB • AniBridge: ${(j.anibridge_edges||0).toLocaleString()} edges (${j.anibridge_age_h!=null?j.anibridge_age_h+'h old':'not loaded'})`;
+    const srvRows=(j.checks||[]).map(c=>`<div class="srow"><span><span class="b ${c.ok?'hi':'lo'}">${c.ok?'OK':'FAIL'}</span> <b style="margin-left:6px">${esc(c.name)}</b> <small class="dim" style="margin-left:6px">${esc(c.detail)}</small></span><small class="dim">${c.ms} ms</small></div>`).join('');
+    const mRows=Object.entries(j.mounts||{}).map(([mp,st])=>`<div class="srow"><span><span class="b ${st.exists&&st.writable?'hi':'lo'}">${st.exists&&st.writable?'RW OK':(st.exists?'READ-ONLY':'MISSING')}</span> <b style="margin-left:6px">${esc(mp)}</b></span><small class="dim">mount</small></div>`).join('');
+    document.getElementById('health-body').innerHTML=srvRows+'<div style="margin-top:8px;padding:4px 10px" class="dim"><b>Container Mounts</b></div>'+mRows;
+  }catch(e){document.getElementById('health-body').innerHTML='<span class="b lo">Health check failed: '+esc(e)+'</span>';}
+}
+function closeDebugModal(){document.getElementById('dbg-bg').style.display='none';}
+async function openDebugModal(){
+  document.getElementById('dbg-bg').style.display='flex';
+  document.getElementById('dbg-kpis').textContent='Building report...';
+  document.getElementById('dbg-pre').textContent='Loading...';
+  try{
+    const r=await fetch('/api/debug/report?traces=15'); const j=await r.json();
+    lastDebugText=JSON.stringify(j,null,2);
+    const p=j.performance||{}, h=j.system_health||{};
+    document.getElementById('dbg-kpis').textContent=`RAM: ${h.process_rss_mb||'?'} MB | DB: ${h.db_size_mb||0} MB | AniBridge: ${(j.meta||{}).anibridge_edges||0} edges | Det avg: ${p.det_avg_s||0}s | AI avg: ${p.ai_avg_s||0}s`;
+    document.getElementById('dbg-pre').textContent=lastDebugText;
+  }catch(e){document.getElementById('dbg-pre').textContent='Error: '+e;}
+}
+async function copyDebugReport(){
+  if(!lastDebugText)return;
+  try{await navigator.clipboard.writeText(lastDebugText);toast('Copied debug JSON!');}
+  catch(e){const ta=document.createElement('textarea');ta.value=lastDebugText;document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();toast('Copied debug JSON!');}
+}
+
+function closeRemapModal(){document.getElementById('remap-bg').style.display='none';remapTitle='';remapIsAll=false;}
+async function openRemapModal(title){
+  remapIsAll=false; remapTitle=title;
+  document.getElementById('remap-title').textContent='Remap Preview — '+title;
+  document.getElementById('remap-summary').textContent='Scanning Sonarr & disk...';
+  document.getElementById('remap-pre').textContent='Loading...';
+  const btn=document.getElementById('remap-apply-btn'); btn.disabled=true;
+  document.getElementById('remap-bg').style.display='flex';
+  try{
+    const r=await fetch('/api/audit/remap_preview?series='+encodeURIComponent(title)); const j=await r.json();
+    if(j.error){document.getElementById('remap-summary').textContent='Error: '+j.error;document.getElementById('remap-pre').textContent='';return;}
+    const plan=j.plan||[], sk=j.skipped||[];
+    document.getElementById('remap-summary').textContent=j.mount_ok?`Safe atomic remaps: ${plan.length} | Skipped/Protected: ${sk.length} | Path: ${j.path}`:('MOUNT MISSING: '+j.mount_msg);
+    const lines=plan.map(m=>`[MOVE] ${m.cur} -> ${m.dst}\n       ${m.src_name}\n   ==> ${m.dst_name}`);
+    if(sk.length){lines.push('\n--- SKIPPED / PROTECTED ---');sk.forEach(s=>lines.push(`[SKIP] ${s.label}: ${s.reason}`));}
+    document.getElementById('remap-pre').textContent=lines.join('\n')||'Nothing to move.';
+    btn.disabled=!(j.mount_ok && plan.length>0);
+  }catch(e){document.getElementById('remap-summary').textContent='Preview failed: '+e;}
+}
+async function openRemapAllModal(){
+  remapIsAll=true; remapTitle='';
+  document.getElementById('remap-title').textContent='Remap Preview — ALL Safe Shows';
+  document.getElementById('remap-summary').textContent='Scanning all open Sonarr shows...';
+  document.getElementById('remap-pre').textContent='Loading...';
+  const btn=document.getElementById('remap-apply-btn'); btn.disabled=true;
+  document.getElementById('remap-bg').style.display='flex';
+  try{
+    const r=await fetch('/api/audit/remap_preview?all=1'); const j=await r.json();
+    document.getElementById('remap-summary').textContent=j.mount_ok?`Safe shows: ${(j.shows||[]).length} | Total safe moves: ${j.total_safe||0} | Skipped: ${j.total_skipped||0}`:('MOUNT MISSING: '+j.mount_msg);
+    document.getElementById('remap-pre').textContent=(j.shows||[]).map(s=>`[SHOW] ${s.title}: ${s.safe} safe, ${s.skipped} skipped\n`+(s.sample||[]).map(m=>`    ${m.cur} -> ${m.dst}`).join('\n')).join('\n\n')||'No safe remaps found.';
+    btn.disabled=!(j.mount_ok && (j.total_safe||0)>0);
+  }catch(e){document.getElementById('remap-summary').textContent='Preview failed: '+e;}
+}
+async function applyRemapModal(btn){
+  if(remapIsAll){await doAction('/audit_remap',null,'all=1',btn);closeRemapModal();return;}
+  if(!remapTitle)return;
+  await doAction('/audit_remap',null,'series='+encodeURIComponent(remapTitle),btn);
+  closeRemapModal();
+}
+
+function closePick(){document.getElementById('modal-bg').style.display='none';pickFid=null;pickSid=null;pickSname='';pickEpisodes=[];pickSelected.clear();}
+function renderSeriesList(items,isGlobal){
+  const box=document.getElementById('pick-series');
+  if(!items||!items.length){box.innerHTML='<span class="dim" style="padding:8px;display:block">No series found.</span>';return;}
+  if(isGlobal){
+    box.innerHTML=items.map(g=>{
+      const aid=g.anidb_id, t=g.title||g.name||('AniDB #'+aid), lsid=g.shoko_id||g.series_id;
+      const right=lsid?`<button class="ok" data-name="${esc(t)}" onclick="selectPickSeries(${lsid},this.dataset.name)">Select #${lsid}</button>`:`<button class="imp" onclick="importAndSelectAniDB(${aid},this)">Import #${aid}</button>`;
+      return `<div class="srow"><span><b>${esc(t)}</b> <small class="dim">(AniDB #${aid})</small></span>${right}</div>`;
+    }).join('');
+    return;
+  }
+  box.innerHTML=items.map(s=>`<div class="srow${s.series_id===pickSid?' sel':''}" data-sid="${s.series_id}" data-name="${esc(s.name)}" onclick="selectPickSeries(${s.series_id},this.dataset.name)"><span><b>${esc(s.name)}</b> <small class="dim">(Shoko #${s.series_id})</small></span><small class="dim">Load</small></div>`).join('');
+}
+async function openPick(fid){
+  const row=(lastData&&lastData.rows||[]).find(x=>x.file_id===fid);
+  pickFid=fid; pickSid=null; pickSname=''; pickEpisodes=[]; pickSelected.clear();
+  document.getElementById('pick-file').textContent='#'+fid+' — '+(row?row.rel_path:'');
+  document.getElementById('pick-q').value=''; document.getElementById('pick-ep-filter').value='';
+  document.getElementById('pick-sel-info').textContent='0 selected';
+  document.getElementById('pick-eps').innerHTML='<span class="dim">Select a series above...</span>';
+  document.getElementById('pick-series').innerHTML='<span class="dim" style="padding:8px;display:block">Loading...</span>';
+  document.getElementById('modal-bg').style.display='flex';
+  try{
+    const tr=await (await fetch('/api/trace/'+fid)).json();
+    const cands=(tr&&tr.local_candidates)||[];
+    renderSeriesList(cands,false);
+    const isid=(row&&row.series_id)||(cands.length?cands[0].series_id:null);
+    if(isid){const h=cands.find(x=>x.series_id===isid); selectPickSeries(isid,(h&&h.name)||(row&&row.series_name)||('Series #'+isid));}
+  }catch(e){document.getElementById('pick-series').innerHTML='<span class="dim">Search above.</span>';}
+}
+async function searchPickSeries(g){
+  const q=document.getElementById('pick-q').value.trim(); if(!q)return;
+  const j=await (await fetch('/api/shoko/search?q='+encodeURIComponent(q)+'&global='+(g?'1':'0'))).json();
+  renderSeriesList(j.items||[],g);
+}
+async function importAndSelectAniDB(aid,btn){
+  if(btn)btn.disabled=true;
+  try{
+    const j=await (await fetch('/api/shoko/import_anidb',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'anidb_id='+aid})).json();
+    if(j.error){toast('Import failed: '+j.error);return;}
+    toast(j.msg||'Imported'); pickSid=j.series_id; pickSname=j.name; pickEpisodes=j.episodes||[]; pickSelected.clear();
+    renderSeriesList([{series_id:pickSid,name:pickSname,anidb_id:aid}],false); renderPickEpisodes();
+  }finally{if(btn)btn.disabled=false;}
+}
+async function selectPickSeries(sid,name){
+  pickSid=sid; pickSname=name; pickSelected.clear();
+  document.querySelectorAll('#pick-series .srow').forEach(el=>el.classList.toggle('sel',Number(el.dataset.sid)===sid));
+  document.getElementById('pick-eps').innerHTML='<span class="dim">Loading episodes...</span>';
+  const j=await (await fetch('/api/shoko/episodes?series_id='+sid)).json();
+  pickEpisodes=j.episodes||[]; renderPickEpisodes();
+}
+function togglePickEp(eid){if(pickSelected.has(eid))pickSelected.delete(eid);else pickSelected.add(eid);document.getElementById('pick-sel-info').textContent=pickSelected.size+' selected';}
+function renderPickEpisodes(){
+  const flt=document.getElementById('pick-ep-filter').value.trim().toLowerCase();
+  const eps=pickEpisodes.filter(e=>!flt||(`${e.type} ${e.number} ${e.title} ${e.air_date}`).toLowerCase().includes(flt));
+  document.getElementById('pick-eps').innerHTML=eps.length?eps.map(e=>`<label class="eprow"><input type="checkbox"${pickSelected.has(e.episode_id)?' checked':''} onchange="togglePickEp(${e.episode_id})"><span style="min-width:92px"><b>${esc(e.type)} ${e.number??''}</b></span><span style="flex:1">${esc(e.title)}</span><small class="dim">${esc(e.air_date)}</small><span class="b ${e.has_file?'mwarn':'hi'}">${e.has_file?'HAS_FILE':'EMPTY'}</span></label>`).join(''):'<span class="dim">No matching episodes.</span>';
+}
+async function submitManualPick(btn){
+  if(!pickFid||!pickSid||!pickSelected.size){toast('Select a series and episode(s)');return;}
+  await doAction('/manual_link',pickFid,'series_id='+pickSid+'&series_name='+encodeURIComponent(pickSname)+'&episode_ids='+Array.from(pickSelected).join(','),btn);
+  closePick();
+}
+
+function renderTable(){
+  if(!lastData)return;
+  const q=document.getElementById('q').value.trim().toLowerCase();
+  const onlyFlag=document.getElementById('onlyFlag').checked;
+  document.getElementById('audit-bar').style.display=(curTab==='audit'?'flex':'none');
+  document.getElementById('ov-bar').style.display=(curTab==='overrides'?'flex':'none');
+  const th=document.getElementById('th-row'), tb=document.getElementById('tb');
+
+  if(curTab==='overrides'){
+    th.innerHTML='<tr><th>Rule Type</th><th>Show / IDs</th><th>Target Mapping</th><th>Note</th><th>Actions</th></tr>';
+    const rows=(lastData.rows||[]).filter(r=>!q||JSON.stringify(r).toLowerCase().includes(q));
+    if(!rows.length){tb.innerHTML='<tr><td colspan="5" class="dim" style="text-align:center;padding:28px">No custom overrides configured.</td></tr>';return;}
+    tb.innerHTML=rows.map(r=>`<tr>
+      <td><span class="b ${r.rule_type==='ignore_audit'?'hi':'newb'}">${esc(r.rule_type)}</span></td>
+      <td><b>${esc(r.title||'(by ID)')}</b><br><small class="dim">${r.tvdb_id?'TVDB #'+r.tvdb_id:''} ${r.season!=null?'S'+r.season:''}</small></td>
+      <td>${r.anidb_id?`AniDB #${r.anidb_id} (offset ${r.ep_offset>=0?'+':''}${r.ep_offset})`:'<span class="dim">Skip Arr Audit</span>'}</td>
+      <td><small>${esc(r.note)}</small></td>
+      <td class="acts"><button class="warn" onclick="doAction('/override_delete',null,'id=${r.id}',this)">Delete</button></td>
+    </tr>`).join('');
+    return;
+  }
+
+  if(curTab==='audit'){
+    th.innerHTML='<tr><th>Show / Category</th><th>Summary &amp; AI Plan</th><th>Sample Mismatch</th><th>Actions</th></tr>';
+    const allRows=(lastData.rows||[]).filter(r=>!q||((r.title||'')+' '+(r.target_label||'')+' '+(r.actual_label||'')+' '+(r.reason||'')+' '+(r.arr_type||'')).toLowerCase().includes(q));
+    if(!allRows.length){tb.innerHTML='<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">No *Arr issues detected — library is clean!</td></tr>';return;}
+
+    const openG={}, resolved=[];
+    allRows.forEach(r=>{
+      if(r.status!=='open'){resolved.push(r);return;}
+      const gk=r.stage+'|'+r.arr_type+'|'+r.title;
+      if(!openG[gk]) openG[gk]={key:gk,stage:r.stage,arr_type:r.arr_type,title:r.title,items:[]};
+      openG[gk].items.push(r);
+    });
+    const groups=Object.values(openG).sort((a,b)=>b.items.length-a.items.length);
+
+    let html=groups.map(g=>{
+      const cnt=g.items.length, s0=g.items[0];
+      const remapCnt=g.items.filter(x=>(x.reason||'').includes('Actually belongs in Sonarr S')).length;
+      const blatantCnt=g.items.filter(x=>x.severity==='blatant').length;
+      const isSwapped=(g.stage==='post_hash' && g.arr_type==='sonarr' && remapCnt>=1);
+      const badge=g.stage==='stuck_queue'?'<span class="b md">Stuck Queue</span>':(g.stage==='pre_rename'?'<span class="b newb">Pre-Rename Grab</span>':(isSwapped?'<span class="b newb">Swapped Pack</span>':'<span class="b lo">Wrong / Duplicate</span>'));
+      const sevB=blatantCnt?`<span class="b lo" style="margin-left:4px">${blatantCnt} Blatant</span>`:`<span class="b md" style="margin-left:4px">${cnt} Warn</span>`;
+      const sumText=g.stage==='stuck_queue'?`<b>${cnt} stuck download(s)</b> waiting for Manual Import`:(isSwapped?`<b>${cnt} episode(s)</b> mismatched (${remapCnt} exact slots — lossless remap)`:`<b>${cnt} file(s)</b> flagged`);
+      const tk=g.arr_type+'|'+g.title, task=(lastData.ai_tasks||{})[tk], exp=expandedAudit.has(g.key);
+
+      let aiHtml='', acts='';
+      if(task){
+        const aLbl={remap_show:'Remap Show',delete_blocklist_search:'Delete, Blocklist & Search',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',manual_review:'Manual Review'}[task.action]||task.action;
+        const aCls=(task.action==='delete_blocklist_search'||task.action==='blocklist_queue')?'lo':(task.action==='dismiss_alt_order'||task.action==='rescue_queue'?'hi':(task.action==='remap_show'?'newb':'md'));
+        aiHtml=`<div class="aibox"><span class="b ${aCls}">AI Plan: ${esc(aLbl)} (${task.confidence}%)</span><br><small>${esc(task.summary)}</small></div>`;
+        if(task.action==='remap_show') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Remap</button>`;
+        else if(task.action==='dismiss_alt_order') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Dismiss</button>`;
+        else if(task.action==='rescue_queue') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Smart Import</button>`;
+        else if(task.action==='delete_blocklist_search') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Delete+Blocklist</button>`;
+        else if(task.action==='blocklist_queue') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Blocklist</button>`;
+      }
+      if(g.stage==='stuck_queue') acts+=`<button class="ok" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_rescue_queue',this)">Smart Import</button>`;
+      else if(isSwapped) acts+=`<button class="imp" data-title="${esc(g.title)}" onclick="openRemapModal(this.dataset.title)">Preview Remap</button>`;
+      else if(!task && cnt===1 && g.stage==='pre_rename') acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_blocklist',this)">Blocklist &amp; Remove</button>`;
+      else if(!task && cnt===1 && s0.arr_file_id) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_delete_search',this)">Delete, Blocklist &amp; Search</button>`;
+      acts+=`<button data-gk="${esc(g.key)}" onclick="toggleAuditGroup(this.dataset.gk)">${exp?'Hide':'Details'} (${cnt})</button>`;
+      acts+=`<button data-title="${esc(g.title)}" data-arr="${esc(g.arr_type)}" onclick="dismissAuditShow(this)">Dismiss</button>`;
+      if(g.stage==='post_hash') acts+=`<button data-title="${esc(g.title)}" title="Permanently ignore Arr Audit for this show via Overrides" onclick="ignoreForeverShow(this)">Ignore Forever</button>`;
+
+      let rowHtml=`<tr><td><b>${esc(g.title)}</b><br>${badge}${sevB}<span class="b av">${esc(g.arr_type)}</span></td><td><small>${sumText}</small>${aiHtml}</td><td class="mono"><small><b>Arr:</b> ${esc(s0.target_label)}<br><b>Why:</b> ${esc((s0.reason||'').slice(0,220))}</small></td><td class="acts">${acts}</td></tr>`;
+      if(exp){
+        rowHtml+=g.items.map(r=>{
+          let sa='';
+          if(r.stage==='stuck_queue') sa+=`<button class="ok" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_rescue_queue',this)">Smart Import</button>`;
+          else if(r.stage==='pre_rename') sa+=`<button class="warn" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_blocklist',this)">Blocklist</button>`;
+          else if(r.arr_file_id){
+            sa+=`<button class="ok" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_delete_search',this)">Delete, Blocklist &amp; Search</button>`;
+            sa+=`<button class="warn" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_delete_file',this)">Delete Only</button>`;
+          }
+          sa+=`<button data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_dismiss',this)">Dismiss</button>`;
+          return `<tr class="subrow"><td style="padding-left:24px"><small class="dim">${esc(r.severity.toUpperCase())}</small></td><td><small>${esc(r.target_label)}</small></td><td class="mono"><small>${esc(r.actual_label)}<br><span class="dim">${esc(r.reason)}</span></small></td><td class="acts">${sa}</td></tr>`;
+        }).join('');
+      }
+      return rowHtml;
+    }).join('');
+
+    const rhist=lastData.remap_history||[];
+    if(rhist.length){
+      html+=`<tr><td colspan="4" class="dim" style="background:var(--surface2)"><b>Recent Applied Remaps (Undoable)</b></td></tr>`;
+      html+=rhist.map(h=>`<tr><td><b>${esc(h.title)}</b> <span class="b hi">REMAPPED</span></td><td><small>${h.file_count} file(s) remapped</small></td><td class="mono"><small class="dim">${esc(h.path)} • ${esc(h.created_at)}</small></td><td class="acts"><button class="warn" onclick="doAction('/audit_undo_remap',null,'history_id=${h.id}',this)">Undo Remap</button></td></tr>`).join('');
+    }
+    if(resolved.length){
+      html+=`<tr><td colspan="4" class="dim" style="background:var(--surface2)"><b>Recently Resolved (${resolved.length})</b></td></tr>`;
+      html+=resolved.slice(0,20).map(r=>`<tr style="opacity:.65"><td><b>${esc(r.title)}</b> <span class="b hi">${esc(r.status.toUpperCase())}</span></td><td><small>${esc(r.target_label)}</small></td><td class="mono"><small>${esc((r.reason||'').slice(0,180))}</small></td><td><small class="dim">${esc(r.arr_type)}</small></td></tr>`).join('');
+    }
+    tb.innerHTML=html; return;
+  }
+
+  th.innerHTML='<tr><th>File</th><th>Proposed Shoko Match</th><th>Conf / Source</th><th>Reasoning</th><th>Actions</th></tr>';
+  const rows=(lastData.rows||[]).filter(r=>{
+    if(onlyFlag && curTab!=='manual' && !r.meta_flag) return false;
+    return !q||((r.rel_path||'')+' '+(r.series_name||'')+' '+(r.episode_label||'')+' '+(r.reason||'')+' '+(r.meta_flag||'')).toLowerCase().includes(q);
+  });
+  if(!rows.length){tb.innerHTML='<tr><td colspan="5" class="dim" style="text-align:center;padding:28px">Nothing here.</td></tr>';return;}
+  if(curTab==='manual'){
+    tb.innerHTML=rows.map(r=>`<tr><td class="mono"><small class="dim">#${r.file_id}</small><br>${esc(r.rel_path)}</td><td colspan="3"><small class="dim">Manually linked — tiered AniDB rescan checks automatically.</small></td><td class="acts"><button class="ok" onclick="doAction('/rescan_manual_one',${r.file_id},null,this)">Rescan AniDB</button><button class="warn" onclick="doAction('/unlink_manual',${r.file_id},null,this)">Unlink</button></td></tr>`).join('');
+    return;
+  }
+  tb.innerHTML=rows.map(r=>{
+    const cls=r.confidence>=90?'hi':(r.confidence>=70?'md':'lo');
+    const isNew=!!(r.anidb_id && !r.series_id);
+    const match=(r.series_id||isNew)?`<b>${esc(r.series_name)}</b>${isNew?`<span class="b newb">New #${r.anidb_id}</span>`:''}<br><small>${esc(r.episode_label)}</small>`:`<span class="dim">No confident match</span>`;
+    const av=r.avdumped_at?'<span class="b av">AVDumped</span>':'';
+    const grad=curTab==='anidb_upgraded'?'<span class="b grad">Native AniDB</span>':'';
+    const mf=r.meta_flag==='early_release'?'<span class="b early">Early Release</span>':(r.meta_flag==='wrong_metadata'?'<span class="b mwarn">Check Metadata</span>':'');
+    let btns='';
+    if(curTab==='pending'){
+      if(r.episode_id) btns+=`<button class="ok" onclick="doAction('/approve',${r.file_id},null,this)">Approve</button>`;
+      else if(isNew){btns+=`<button class="ok" onclick="doAction('/approve',${r.file_id},null,this)">Import &amp; Link</button><button class="imp" onclick="doAction('/import_anidb',${r.file_id},'anidb_id=${r.anidb_id}',this)">Import Series</button>`;}
+      btns+=`<button onclick="openPick(${r.file_id})">Pick</button><button onclick="doAction('/avdump_one',${r.file_id},null,this)">AVDump</button><button onclick="doAction('/rescan',${r.file_id},null,this)">Rescan</button><button onclick="window.open('/api/trace/${r.file_id}','_blank')">Trace</button><button class="warn" onclick="doAction('/ignore',${r.file_id},null,this)">Ignore</button>`;
+    } else if(curTab==='approved') btns+=`<button class="warn" onclick="doAction('/undo',${r.file_id},null,this)">Undo Link</button>`;
+    else if(curTab==='anidb_upgraded') btns+=`<span class="dim">Matched via ED2K</span>`;
+    else btns+=`<button onclick="openPick(${r.file_id})">Pick</button><button onclick="doAction('/requeue',${r.file_id},null,this)">Re-queue</button>`;
+    return `<tr><td class="mono"><small class="dim">#${r.file_id}</small>${av}${grad}${mf}<br>${esc(r.rel_path)}</td><td>${match}</td><td><span class="b ${cls}">${r.confidence}%</span><br><small class="dim">${esc(r.source)}</small></td><td><small>${esc(r.reason)}</small></td><td class="acts">${btns}</td></tr>`;
+  }).join('');
+}
+
+async function poll(){
+  clearTimeout(timer);
+  try{
+    lastData=await (await fetch('/api/state?tab='+encodeURIComponent(curTab))).json();
+    const st=lastData.state||{};
+    document.getElementById('st-status').textContent=st.progress||'Idle';
+    const sr=document.getElementById('st-sr'); sr.textContent='SignalR: '+(st.signalr_connected?'Live':'Offline'); sr.style.color=st.signalr_connected?'#86EFAC':'var(--muted)'; sr.style.borderColor=st.signalr_connected?'#22C55E':'var(--border)';
+    document.getElementById('st-ab').textContent='AniBridge: '+(lastData.anibridge_edges||0).toLocaleString()+' edges';
+    document.getElementById('st-last').textContent='Last: '+(st.last_run||'Never');
+    document.getElementById('st-av').textContent='AVDump: '+lastData.avdump;
+    const vp=document.getElementById('st-vram');
+    vp.textContent=`VRAM: ~${st.jf_vram_mb}/${lastData.vram_limit_mb} MiB (${st.jf_transcodes} vid)`;
+    vp.className='pill'+(st.paused_vram?' paused':'');
+    const eb=document.getElementById('errbox');
+    if(st.last_error){eb.textContent=st.last_error;eb.style.display='block';}else{eb.style.display='none';}
+    const a1=!!(lastData.settings&&lastData.settings.auto_approve_tier1), bl=!!(lastData.settings&&lastData.settings.auto_blocklist_arr);
+    const b1=document.getElementById('btn-auto1'), b2=document.getElementById('btn-autobl');
+    b1.textContent='Auto Tier-1: '+(a1?'ON':'OFF'); b1.className=a1?'tog-on':'tog-off';
+    b2.textContent='Auto-Blocklist: '+(bl?'ON':'OFF'); b2.className=bl?'tog-danger':'tog-off';
+    const c=lastData.counts||{};
+    document.getElementById('t-pending').textContent=`Pending (${c.pending||0})`;
+    document.getElementById('t-audit').textContent=`Arr Guard (${c.audit||0})`;
+    document.getElementById('t-overrides').textContent=`Overrides (${c.overrides||0})`;
+    document.getElementById('t-approved').textContent=`Approved (${c.approved||0})`;
+    document.getElementById('t-anidb_upgraded').textContent=`AniDB Upgraded (${c.anidb_upgraded||0})`;
+    document.getElementById('t-ignored').textContent=`Ignored (${c.ignored||0})`;
+    document.getElementById('lbl-flag').textContent=`Flagged (${c.flagged||0})`;
+    ['pending','audit','overrides','approved','anidb_upgraded','manual','ignored'].forEach(t=>{
+      document.getElementById('t-'+t).className=(t===curTab?'on':(t==='audit'&&(c.audit||0)>0?'alert-tab':''));
+    });
+
+    const pc=document.getElementById('prog-card'), active=!!(st.running||st.paused_vram||st.stage);
+    if(active){
+      pc.style.display='block';
+      const smMap={scan_det:['Pass 1 • Deterministic','c-blue','#1E3A5F','#93C5FD'],scan_ai:['Pass 2 • AI Agent','c-purple','#4C1D95','#DDD6FE'],audit_full:['Full Library Audit','c-blue','#1E3A5F','#93C5FD'],audit_recent:['Arr Guard Audit','c-blue','#1E3A5F','#93C5FD'],remap:['Atomic Remap','c-green','#14532D','#86EFAC'],ai_plan:['AI Task Planner','c-purple','#4C1D95','#DDD6FE'],webhook:['Waiting on Shoko','c-amber','#713F12','#FDE047']};
+      const sm=st.paused_vram?['VRAM Paused','c-amber','#713F12','#FDE047']:(smMap[st.stage]||['Working','c-blue','#1E3A5F','#93C5FD']);
+      const ps=document.getElementById('prog-stage'); ps.textContent=sm[0]; ps.style.background=sm[2]; ps.style.color=sm[3];
+      document.getElementById('prog-label').textContent=st.progress||'Working...';
+      document.getElementById('prog-sub').textContent=st.sub||'';
+      const pf=document.getElementById('prog-fill'), cur=Number(st.cur||0), tot=Number(st.total||0);
+      const fmtT=s=>{s=Math.max(0,Math.round(s));const m=Math.floor(s/60),r=s%60;return m?`${m}m ${String(r).padStart(2,'0')}s`:`${r}s`;};
+      const el=st.op_started?Math.max(0,(Date.now()/1000)-st.op_started):0;
+      const meta=[];
+      if(tot>0&&cur>=0){const pct=Math.min(100,Math.round((cur/tot)*100));pf.className=sm[1];pf.style.width=pct+'%';meta.push(`${cur.toLocaleString()} / ${tot.toLocaleString()} (${pct}%)`);if(el>=2)meta.push(fmtT(el)+' elapsed');if(cur>0&&cur<tot&&el>=3)meta.push('~'+fmtT((el/cur)*(tot-cur))+' left');}
+      else{pf.className=sm[1]+' indet';pf.style.width='35%';if(el>=2)meta.push(fmtT(el)+' elapsed');}
+      document.getElementById('prog-meta').textContent=meta.join(' • ');
+    } else pc.style.display='none';
+
+    renderTable();
+    timer=setTimeout(poll, active?1500:10000);
+  }catch(e){timer=setTimeout(poll,5000);}
+}
+poll();
+</script></body></html>"""

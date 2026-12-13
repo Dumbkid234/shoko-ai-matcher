@@ -1,0 +1,791 @@
+"""Service clients: Shoko v3, slim ArrIndex, Jellyfin VRAM, Ollama, AniList, SearXNG, SeaDex."""
+import gc
+import os
+import re
+import threading
+import time
+import urllib.parse
+
+from . import config, db, http_pool, parser
+
+
+class ScanCache:
+    """Thread-safe per-scan memoization cache with hit/miss telemetry & optional cap."""
+    def __init__(self, max_entries=0):
+        self._lock = threading.Lock()
+        self._store = {}
+        self.max_entries = int(max_entries)
+        self.hits = {}
+        self.misses = {}
+
+    def get_or_set(self, key, fn):
+        cat = str(key[0]) if isinstance(key, tuple) and key else "other"
+        with self._lock:
+            if key in self._store:
+                self.hits[cat] = self.hits.get(cat, 0) + 1
+                return self._store[key]
+        val = fn()
+        with self._lock:
+            if key not in self._store:
+                if self.max_entries and len(self._store) >= self.max_entries:
+                    self._store.clear()
+                self.misses[cat] = self.misses.get(cat, 0) + 1
+                self._store[key] = val
+            return self._store[key]
+
+    def stats(self):
+        with self._lock:
+            th, tm = sum(self.hits.values()), sum(self.misses.values())
+            return {
+                "total_hits": th, "total_misses": tm,
+                "hit_rate_pct": round(100.0 * th / (th + tm), 1) if (th + tm) else 0.0,
+                "hits": dict(self.hits), "misses": dict(self.misses),
+            }
+
+    def invalidate_anidb(self, aid):
+        aid = int(aid)
+        with self._lock:
+            self._store.pop(("anidb", aid), None)
+            for k in [k for k in self._store if (k[0] == "anidb_eps" and k[1] == aid) or k[0] in ("search", "folder", "tmdb", "related")]:
+                self._store.pop(k, None)
+
+    def invalidate_series(self, sid):
+        sid = int(sid)
+        with self._lock:
+            for k in [k for k in self._store if k[0] == "eps" and k[1] == sid]:
+                self._store.pop(k, None)
+
+    def mark_episodes_linked(self, sid, eids):
+        sid = int(sid)
+        eid_set = {int(x) for x in eids}
+        with self._lock:
+            for k, eps in self._store.items():
+                if k[0] == "eps" and k[1] == sid and isinstance(eps, list):
+                    for e in eps:
+                        if e["episode_id"] in eid_set:
+                            e["has_file"] = True
+
+
+def check_jellyfin_vram(force=False):
+    if not config.JELLYFIN_URL or not config.JELLYFIN_KEY:
+        return 0, 0
+    def _fetch():
+        try:
+            sessions = http_pool.http_json("GET", f"{config.JELLYFIN_URL}/Sessions", headers={"X-Emby-Token": config.JELLYFIN_KEY}, timeout=5) or []
+            est_mb, vid_trans = 0, 0
+            for s in sessions:
+                ti = s.get("TranscodingInfo")
+                if not ti or ti.get("IsVideoDirect") is True:
+                    continue
+                vid_trans += 1
+                est_mb += 1100 if (ti.get("Width") or 0) > 1920 else 450
+            config.set_state(jf_vram_mb=est_mb, jf_transcodes=vid_trans)
+            return est_mb, vid_trans
+        except Exception:
+            return 0, 0
+    if force:
+        return _fetch()
+    return config.ttl_cached("jf_vram", 5.0, _fetch)
+
+
+def unload_ollama():
+    try:
+        http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/generate", payload={"model": config.OLLAMA_MODEL, "keep_alive": 0}, timeout=15)
+    except Exception:
+        pass
+
+
+def wait_for_vram_budget():
+    while True:
+        est_mb, vid_trans = check_jellyfin_vram(force=True)
+        if est_mb < config.VRAM_PAUSE_MB:
+            config.set_state(paused_vram=False)
+            return
+        config.set_state(
+            paused_vram=True,
+            progress=f"Paused — Jellyfin using ~{est_mb} MiB VRAM ({vid_trans} video transcode(s)); GPU yielded",
+        )
+        unload_ollama()
+        time.sleep(20)
+
+
+def anilist_search(query, mapping_idx=None, cache=None):
+    if not query:
+        return []
+    def _run():
+        gql = """query ($search: String) {
+          Page(page: 1, perPage: 6) {
+            media(search: $search, type: ANIME) {
+              id idMal format episodes duration
+              startDate { year month day }
+              title { romaji english }
+            }
+          }
+        }"""
+        out = []
+        try:
+            res = http_pool.http_json("POST", "https://graphql.anilist.co", payload={"query": gql, "variables": {"search": query}}, timeout=12)
+            for m in (((res.get("data") or {}).get("Page") or {}).get("media") or []):
+                sd = m.get("startDate") or {}
+                sdate = f"{sd['year']:04d}-{sd['month']:02d}-{sd['day']:02d}" if sd.get("year") and sd.get("month") and sd.get("day") else (str(sd.get("year") or "") or None)
+                aids = mapping_idx.lookup(anilist_id=m.get("id"), mal_id=m.get("idMal")) if mapping_idx else []
+                out.append({
+                    "anilist_id": m.get("id"), "mal_id": m.get("idMal"), "anidb_ids": aids,
+                    "format": m.get("format"), "episodes": m.get("episodes"), "duration": m.get("duration"),
+                    "start_date": sdate,
+                    "title_romaji": (m.get("title") or {}).get("romaji"),
+                    "title_english": (m.get("title") or {}).get("english"),
+                })
+        except Exception as e:
+            print(f"[WARN] AniList search failed for '{query}': {e}")
+        return out
+    return cache.get_or_set(("anilist", query.lower().strip()), _run) if cache else _run()
+
+
+def searxng_search(query, mapping_idx=None, cache=None):
+    if not query or not config.SEARXNG_URL:
+        return []
+    def _run():
+        try:
+            qs = urllib.parse.urlencode({"q": query, "format": "json", "categories": "general"})
+            data = http_pool.http_json("GET", f"{config.SEARXNG_URL}/search?{qs}", timeout=12)
+            out = []
+            for r in (data.get("results") or [])[:5]:
+                url = r.get("url") or ""
+                snip = (r.get("content") or "")[:220]
+                mapped_aids = [int(x) for x in re.findall(r"(?:anidb\.net/(?:anime/|a)|aid=)(\d{3,6})", url + " " + snip)]
+                if mapping_idx:
+                    for mal_m in re.findall(r"myanimelist\.net/anime/(\d+)", url):
+                        mapped_aids.extend(mapping_idx.lookup(mal_id=int(mal_m)))
+                    for al_m in re.findall(r"anilist\.co/anime/(\d+)", url):
+                        mapped_aids.extend(mapping_idx.lookup(anilist_id=int(al_m)))
+                item = {"title": (r.get("title") or "")[:120], "url": url, "snippet": snip}
+                if mapped_aids:
+                    item["anidb_ids"] = sorted(set(mapped_aids))
+                out.append(item)
+            return out
+        except Exception as e:
+            return [{"error": f"SearXNG search failed: {e}"}]
+    return cache.get_or_set(("searxng", query.lower().strip()), _run) if cache else _run()
+
+
+def seadex_lookup(anilist_id, cache=None):
+    """Query SeaDex (releases.moe) for community-recommended release groups for an AniList ID."""
+    if not anilist_id:
+        return []
+    al_id = int(anilist_id)
+    def _run():
+        try:
+            qs = urllib.parse.urlencode({"filter": f"(alID={al_id})", "expand": "trs", "perPage": 1})
+            data = http_pool.http_json("GET", f"https://releases.moe/api/collections/entries/records?{qs}", timeout=8)
+            items = data.get("items") or []
+            if not items:
+                return []
+            trs = ((items[0].get("expand") or {}).get("trs") or [])
+            out, seen = [], set()
+            for tr in trs:
+                grp = (tr.get("releaseGroup") or "").strip()
+                if not grp or grp.lower() in seen:
+                    continue
+                seen.add(grp.lower())
+                out.append({"group": grp, "best": bool(tr.get("isBest")), "dual_audio": bool(tr.get("dualAudio"))})
+            return out[:8]
+        except Exception:
+            return []
+    return cache.get_or_set(("seadex", al_id), _run) if cache else _run()
+
+
+def get_shoko_files(include_only):
+    files, page = [], 1
+    while True:
+        qs = urllib.parse.urlencode([("include_only", include_only), ("include", "AbsolutePaths"), ("pageSize", 100), ("page", page)])
+        data = http_pool.shoko_req("GET", f"/api/v3/File?{qs}")
+        batch = data.get("List", []) if isinstance(data, dict) else (data or [])
+        if not batch:
+            break
+        files.extend(batch)
+        total = data.get("Total", len(files)) if isinstance(data, dict) else len(files)
+        if len(files) >= total or len(batch) < 100:
+            break
+        page += 1
+    return files
+
+
+def queue_avdump_file(file_id, force=False):
+    with db.db_conn() as c:
+        row = c.execute("SELECT dumped_at FROM avdump_log WHERE file_id=?", (file_id,)).fetchone()
+    if row and not force:
+        return False
+    http_pool.shoko_req("POST", f"/api/v3/File/{int(file_id)}/AVDump?priority=false&immediate=false")
+    now = int(time.time())
+    with db.db_conn() as c:
+        c.execute("INSERT OR REPLACE INTO avdump_log (file_id, dumped_at) VALUES (?, ?)", (file_id, now))
+        c.execute("UPDATE proposals SET avdumped_at=CURRENT_TIMESTAMP WHERE file_id=?", (file_id,))
+    return True
+
+
+def manual_rescan_interval_s(age_days):
+    if age_days < 3:
+        return 12 * 3600
+    if age_days < 14:
+        return 2 * 86400
+    if age_days < 60:
+        return 7 * 86400
+    return 30 * 86400
+
+
+def rescan_manual_links(force_all=False, max_per_cycle=40):
+    files = get_shoko_files("ManualLinks")
+    now = int(time.time())
+    with db.db_conn() as c:
+        logs = {r["file_id"]: (r["checked_at"], r["first_seen_at"]) for r in c.execute("SELECT file_id, checked_at, first_seen_at FROM manual_rescan_log")}
+    queued_rows = []
+    for f in files:
+        if not force_all and len(queued_rows) >= max_per_cycle:
+            break
+        fid = int(f["ID"])
+        last_chk, first_seen = logs.get(fid, (0, None))
+        created_ts = parser.parse_iso_ts(f.get("Created") or f.get("Imported"))
+        origin_ts = created_ts or first_seen or now
+        age_days = max(0.0, (now - origin_ts) / 86400.0)
+        if not force_all and (now - last_chk) < manual_rescan_interval_s(age_days):
+            continue
+        try:
+            http_pool.shoko_req("POST", f"/api/v3/File/{fid}/Rescan?priority=false")
+            queued_rows.append((fid, now, first_seen or origin_ts))
+        except Exception as e:
+            print(f"[WARN] Manual-link rescan failed for File #{fid}: {e}")
+    if queued_rows:
+        with db.db_conn() as c:
+            c.executemany("INSERT OR REPLACE INTO manual_rescan_log (file_id, checked_at, first_seen_at) VALUES (?, ?, ?)", queued_rows)
+    return len(files), len(queued_rows), {int(f["ID"]) for f in files}
+
+
+def detect_anidb_graduations(manual_id_set, unrec_id_set):
+    with db.db_conn() as c:
+        approved = [int(r["file_id"]) for r in c.execute("SELECT file_id FROM proposals WHERE status='approved'").fetchall()]
+    graduated_ids = []
+    for fid in approved:
+        if fid in manual_id_set or fid in unrec_id_set:
+            continue
+        try:
+            finfo = http_pool.shoko_req("GET", f"/api/v3/File/{fid}?include=XRefs", timeout=10)
+            if finfo and finfo.get("ID"):
+                graduated_ids.append((fid,))
+        except Exception:
+            pass
+    if graduated_ids:
+        with db.db_conn() as c:
+            c.executemany("UPDATE proposals SET status='anidb_upgraded', updated_at=CURRENT_TIMESTAMP WHERE file_id=?", graduated_ids)
+        msg = f"{len(graduated_ids)} manually linked file(s) upgraded to native AniDB hash matches!"
+        print(f"[ANIDB-GRADUATED] {msg}")
+        config.diag_log("GRAD", msg)
+    return len(graduated_ids)
+
+
+def shoko_by_tmdb(media_type, tmdb_id, cache=None):
+    if not tmdb_id:
+        return []
+    kind = "Movie" if media_type == "movie" else "Show"
+    def _run():
+        try:
+            data = http_pool.shoko_req("GET", f"/api/v3/Tmdb/{kind}/{int(tmdb_id)}/Shoko/Series")
+        except Exception:
+            return []
+        items = data.get("List", []) if isinstance(data, dict) else (data or [])
+        return [{"series_id": int((s.get("IDs") or {})["ID"]), "name": s.get("Name") or "", "anidb_id": (s.get("IDs") or {}).get("AniDB")} for s in items if (s.get("IDs") or {}).get("ID")]
+    return cache.get_or_set(("tmdb", kind, int(tmdb_id)), _run) if cache else _run()
+
+
+def shoko_by_anidb(anidb_id, cache=None):
+    if not anidb_id:
+        return None
+    def _run():
+        try:
+            s = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(anidb_id)}/Series")
+            sid = (s.get("IDs") or {}).get("ID")
+            if sid:
+                return {"series_id": int(sid), "name": s.get("Name") or "", "anidb_id": int(anidb_id)}
+        except Exception:
+            pass
+        return None
+    return cache.get_or_set(("anidb", int(anidb_id)), _run) if cache else _run()
+
+
+def shoko_ensure_anidb_series(anidb_id, cache=None):
+    aid = int(anidb_id)
+    s = shoko_by_anidb(aid, cache=cache)
+    if s:
+        return s["series_id"], s["name"]
+    for qs in ("cacheOnly=true&createSeriesEntry=true&immediate=true", "force=true&createSeriesEntry=true&immediate=true"):
+        try:
+            http_pool.shoko_req("POST", f"/api/v3/Series/AniDB/{aid}/Refresh?{qs}", timeout=60)
+        except Exception:
+            pass
+        for _ in range(4):
+            s = shoko_by_anidb(aid, cache=None)
+            if s:
+                if cache:
+                    cache.invalidate_anidb(aid)
+                return s["series_id"], s["name"]
+            time.sleep(1.0)
+    raise RuntimeError(f"Shoko did not create local series for AniDB #{aid}")
+
+
+def shoko_by_folder(folder, cache=None):
+    if not folder:
+        return []
+    def _run():
+        try:
+            data = http_pool.shoko_req("GET", f"/api/v3/Series/PathEndsWith/{urllib.parse.quote(folder, safe='')}")
+            items = data.get("List", []) if isinstance(data, dict) else (data or [])
+            return [{"series_id": int((s.get("IDs") or {})["ID"]), "name": s.get("Name") or "", "anidb_id": (s.get("IDs") or {}).get("AniDB")} for s in items if (s.get("IDs") or {}).get("ID")]
+        except Exception:
+            return []
+    return cache.get_or_set(("folder", folder.lower()), _run) if cache else _run()
+
+
+def shoko_related_anidb(anidb_id, cache=None):
+    if not anidb_id:
+        return []
+    def _run():
+        try:
+            data = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(anidb_id)}/Related")
+            items = data.get("List", []) if isinstance(data, dict) else (data or [])
+            return [{"anidb_id": a.get("ID"), "title": a.get("Title") or "", "shoko_id": a.get("ShokoID"), "type": a.get("Type")} for a in items][:60]
+        except Exception:
+            return []
+    return cache.get_or_set(("related", int(anidb_id)), _run) if cache else _run()
+
+
+def shoko_search_series(query, local_only=True, cache=None):
+    if not query:
+        return []
+    def _run():
+        out, seen = [], set()
+        if local_only:
+            try:
+                qs = urllib.parse.urlencode({"query": query, "fuzzy": "true", "pageSize": 10})
+                data = http_pool.shoko_req("GET", f"/api/v3/Series/Search?{qs}")
+                for s in (data.get("List", []) if isinstance(data, dict) else (data or [])):
+                    sid = (s.get("IDs") or {}).get("ID")
+                    if sid and int(sid) not in seen:
+                        seen.add(int(sid))
+                        out.append({"series_id": int(sid), "name": s.get("Name") or "", "anidb_id": (s.get("IDs") or {}).get("AniDB")})
+            except Exception:
+                pass
+        try:
+            aqs = urllib.parse.urlencode({"query": query, "fuzzy": "true", "local": "true" if local_only else "false", "includeTitles": "true", "pageSize": 20})
+            adata = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/Search?{aqs}")
+            for a in (adata.get("List", []) if isinstance(adata, dict) else (adata or [])):
+                sid, aid = a.get("ShokoID"), a.get("ID")
+                if local_only:
+                    if sid and int(sid) not in seen:
+                        seen.add(int(sid))
+                        out.append({"series_id": int(sid), "name": a.get("Title") or "", "anidb_id": aid})
+                else:
+                    if aid and int(aid) not in seen:
+                        seen.add(int(aid))
+                        out.append({"anidb_id": int(aid), "title": a.get("Title") or "", "shoko_id": sid, "type": a.get("Type")})
+        except Exception:
+            pass
+        return out[:15]
+    return cache.get_or_set(("search", bool(local_only), query.lower().strip()), _run) if cache else _run()
+
+
+def _parse_dur_min(dur):
+    if isinstance(dur, (int, float)) and dur > 0:
+        return round(dur / 60000.0 if dur > 18000 else dur / 60.0, 1)
+    if isinstance(dur, str):
+        m = re.match(r"(\d+):(\d+):(\d+)", dur)
+        if m:
+            return round(int(m.group(1)) * 60 + int(m.group(2)) + int(m.group(3)) / 60.0, 1)
+    return None
+
+
+def shoko_list_episodes(series_id, search="", ep_min=None, ep_max=None, ep_type=None, cache=None):
+    if ep_type and str(ep_type).lower() == "normal":
+        ep_type = "Episode"
+    sid = int(series_id)
+    def _fetch():
+        params = [("pageSize", 250), ("includeMissing", "true"), ("includeUnaired", "true"), ("includeFiles", "true"), ("includeDataFrom", "AniDB")]
+        if search:
+            params.append(("search", search))
+            params.append(("fuzzy", "true"))
+        if ep_type:
+            params.append(("type", ep_type))
+        qs = urllib.parse.urlencode(params)
+        data = http_pool.shoko_req("GET", f"/api/v3/Series/{sid}/Episode?{qs}")
+        items = data.get("List", []) if isinstance(data, dict) else (data or [])
+        eps = []
+        for e in items:
+            eid = (e.get("IDs") or {}).get("ID")
+            anidb = e.get("AniDB") or {}
+            if not eid:
+                continue
+            flist = e.get("Files") or []
+            eps.append({
+                "episode_id": int(eid),
+                "type": anidb.get("Type") or "Episode",
+                "number": anidb.get("EpisodeNumber"),
+                "title": e.get("Name") or anidb.get("Title") or "",
+                "air_date": anidb.get("AirDate") or "",
+                "duration_min": _parse_dur_min(e.get("Duration") or anidb.get("Duration")),
+                "has_file": bool(flist) or (e.get("Size") or 0) > 0,
+                "file_count": len(flist),
+            })
+        return eps
+
+    eps = cache.get_or_set(("eps", sid, ep_type), _fetch) if (cache and not search) else _fetch()
+    if ep_min is not None or ep_max is not None:
+        return [
+            e for e in eps
+            if (ep_min is None or e["number"] is None or e["number"] >= int(ep_min))
+            and (ep_max is None or e["number"] is None or e["number"] <= int(ep_max))
+        ]
+    return eps
+
+
+def shoko_list_anidb_episodes(anidb_id, ep_type=None, cache=None):
+    if ep_type and str(ep_type).lower() == "normal":
+        ep_type = "Episode"
+    aid = int(anidb_id)
+    def _run():
+        params = [("pageSize", 100), ("includeMissing", "true"), ("includeUnaired", "true")]
+        if ep_type:
+            params.append(("type", ep_type))
+        qs = urllib.parse.urlencode(params)
+        try:
+            data = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{aid}/Episode?{qs}")
+            items = data.get("List", []) if isinstance(data, dict) else (data or [])
+            return [{"anidb_ep_id": e.get("ID"), "type": e.get("Type") or "Episode", "number": e.get("EpisodeNumber"), "title": e.get("Title") or "", "air_date": e.get("AirDate") or ""} for e in items[:40]]
+        except Exception:
+            return []
+    return cache.get_or_set(("anidb_eps", aid, ep_type), _run) if cache else _run()
+
+
+def shoko_mediainfo(file_id, cache=None):
+    fid = int(file_id)
+    def _run():
+        try:
+            mi = http_pool.shoko_req("GET", f"/api/v3/File/{fid}/MediaInfo")
+            gen = mi.get("General") or {}
+            vids = mi.get("Video") or []
+            v0 = vids[0] if vids else {}
+            auds = mi.get("Audio") or []
+            subs = mi.get("Text") or []
+            alangs = [str(a.get("LanguageCode") or a.get("Language") or "").lower() for a in auds if a.get("LanguageCode") or a.get("Language")]
+            slangs = [str(s.get("LanguageCode") or s.get("Language") or "").lower() for s in subs if s.get("LanguageCode") or s.get("Language")]
+            return {
+                "duration_min": _parse_dur_min(gen.get("Duration")),
+                "width": v0.get("Width"), "height": v0.get("Height"),
+                "audio_count": len(auds), "audio_langs": sorted(set(alangs))[:6],
+                "sub_langs": sorted(set(slangs))[:6],
+                "title": gen.get("Title"),
+            }
+        except Exception as e:
+            return {"error": str(e)}
+    return cache.get_or_set(("mi", fid), _run) if cache else _run()
+
+
+class ArrIndex:
+    """Memory-slim Sonarr & Radarr index with lazy per-series episode/history lookup & scored slot matching."""
+    def __init__(self, load_history=True):
+        self.load_history = load_history
+        self._ep_lock = threading.Lock()
+        self.sonarr_by_folder, self.sonarr_by_tvdb, self.sonarr_ep_cache = {}, {}, {}
+        self.radarr_by_file, self.radarr_by_folder, self.radarr_by_imdb, self.radarr_by_tmdb = {}, {}, {}, {}
+        self.radarr_hist_cache = {}
+        self._load()
+
+    def _load(self):
+        if config.ANIME_SONARR_URL and config.ANIME_SONARR_KEY:
+            try:
+                raw_s = http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=30) or []
+                for s in raw_s:
+                    slim = {
+                        "id": s.get("id"), "title": s.get("title"), "year": s.get("year"),
+                        "tvdbId": s.get("tvdbId"), "tmdbId": s.get("tmdbId"), "imdbId": s.get("imdbId"),
+                        "alt_titles": [t.get("title") for t in (s.get("alternateTitles") or [])[:5] if t.get("title")],
+                    }
+                    folder = os.path.basename((s.get("path") or "").rstrip("/\\")).lower()
+                    if folder:
+                        self.sonarr_by_folder[folder] = slim
+                    if slim["tvdbId"]:
+                        self.sonarr_by_tvdb[int(slim["tvdbId"])] = slim
+                del raw_s
+            except Exception as e:
+                print(f"[WARN] anime-sonarr load failed: {e}")
+        if config.ANIME_RADARR_URL and config.ANIME_RADARR_KEY:
+            try:
+                raw_m = http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=30) or []
+                for m in raw_m:
+                    mf = m.get("movieFile") or {}
+                    slim_mf = {
+                        "id": mf.get("id"), "relativePath": mf.get("relativePath"),
+                        "originalFilePath": mf.get("originalFilePath"), "sceneName": mf.get("sceneName"),
+                        "releaseGroup": mf.get("releaseGroup"),
+                    } if mf else {}
+                    alts = [m.get("originalTitle")] + [t.get("title") for t in (m.get("alternateTitles") or [])[:5]]
+                    slim = {
+                        "id": m.get("id"), "title": m.get("title"), "year": m.get("year"),
+                        "tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId"),
+                        "alt_titles": [a for a in alts if a and a != m.get("title")],
+                        "movieFile": slim_mf,
+                    }
+                    rp = (slim_mf.get("relativePath") or "").replace("\\", "/")
+                    if rp:
+                        self.radarr_by_file[os.path.basename(rp).lower()] = slim
+                    folder = os.path.basename((m.get("path") or "").rstrip("/\\")).lower()
+                    if folder:
+                        self.radarr_by_folder[folder] = slim
+                    if slim["imdbId"]:
+                        self.radarr_by_imdb[str(slim["imdbId"]).lower()] = slim
+                    if slim["tmdbId"]:
+                        self.radarr_by_tmdb[int(slim["tmdbId"])] = slim
+                del raw_m
+            except Exception as e:
+                print(f"[WARN] anime-radarr load failed: {e}")
+        gc.collect()
+
+    @staticmethod
+    def _index_history(hraw):
+        recs = hraw.get("records", []) if isinstance(hraw, dict) else (hraw or [])
+        recs.sort(key=lambda r: str(r.get("date") or ""), reverse=True)
+        by_fid, by_imp, by_dl_grab, by_ep_grab = {}, {}, {}, {}
+        latest_imp = None
+        for r in recs:
+            ev = str(r.get("eventType") or "").lower()
+            data = r.get("data") or {}
+            if not isinstance(data, dict):
+                data = {}
+            src_t = r.get("sourceTitle") or ""
+            dl_id = r.get("downloadId") or ""
+            if ev in ("grabbed", "1") and src_t:
+                if dl_id and dl_id not in by_dl_grab:
+                    by_dl_grab[dl_id] = src_t
+                ep_id = r.get("episodeId")
+                if ep_id and ep_id not in by_ep_grab:
+                    by_ep_grab[ep_id] = src_t
+            elif ev in ("downloadfolderimported", "3"):
+                slim_r = {"sourceTitle": src_t, "downloadId": dl_id, "droppedPath": data.get("droppedPath") or ""}
+                if latest_imp is None:
+                    latest_imp = slim_r
+                fid_str = str(data.get("fileId") or "")
+                if fid_str and fid_str not in by_fid:
+                    by_fid[fid_str] = slim_r
+                imp_bn = os.path.basename(str(data.get("importedPath") or "").replace("\\", "/")).lower()
+                if imp_bn and imp_bn not in by_imp:
+                    by_imp[imp_bn] = slim_r
+        return {"by_fid": by_fid, "by_imp": by_imp, "by_dl_grab": by_dl_grab, "by_ep_grab": by_ep_grab, "latest_imp": latest_imp}
+
+    @staticmethod
+    def _tail_path(p):
+        parts = [x for x in str(p or "").replace("\\", "/").split("/") if x]
+        return "/".join(parts[-2:]) if len(parts) >= 2 else (parts[-1] if parts else "")
+
+    def _get_radarr_source(self, movie, fl):
+        mf = movie.get("movieFile") or {}
+        orig_path = mf.get("originalFilePath") or ""
+        scene_name = mf.get("sceneName") or ""
+        rel_group = mf.get("releaseGroup") or ""
+        torrent_name = ""
+        mid = movie.get("id")
+        if self.load_history and mid and config.ANIME_RADARR_URL and config.ANIME_RADARR_KEY:
+            if mid not in self.radarr_hist_cache:
+                try:
+                    hraw = http_pool.arr_req("radarr", "GET", f"/api/v3/history/movie?movieId={mid}", timeout=15)
+                    self.radarr_hist_cache[mid] = self._index_history(hraw)
+                except Exception as e:
+                    print(f"[WARN] anime-radarr history load failed for {mid}: {e}")
+                    self.radarr_hist_cache[mid] = {}
+            hidx = self.radarr_hist_cache[mid]
+            if hidx:
+                mf_id = str(mf.get("id") or "")
+                hrec = hidx["by_fid"].get(mf_id) or hidx["by_imp"].get(fl) or hidx.get("latest_imp")
+                if hrec:
+                    torrent_name = hrec.get("sourceTitle") or hidx["by_dl_grab"].get(hrec.get("downloadId") or "", "")
+                    if not orig_path:
+                        orig_path = self._tail_path(hrec.get("droppedPath"))
+                if not torrent_name and hidx["by_dl_grab"]:
+                    torrent_name = next(iter(hidx["by_dl_grab"].values()), "")
+        return orig_path, scene_name, torrent_name, rel_group, mf.get("id")
+
+    def find_matching_sonarr_slot(self, sonarr_sid, shoko_ep, expected_tvdb_slots=None):
+        """Score all Sonarr slots to find the exact episode match (AniBridge coords + date + title + ep num)."""
+        with self._ep_lock:
+            entry = self.sonarr_ep_cache.get(sonarr_sid)
+        if not entry or not shoko_ep:
+            return None
+        exp_set = set(expected_tvdb_slots or [])
+        s_title = shoko_ep.get("title") or ""
+        s_dt = parser.parse_date(shoko_ep.get("air_date"))
+        s_num = shoko_ep.get("number")
+        is_sp = str(shoko_ep.get("type") or "").lower() != "episode"
+        best_ep, best_score = None, 59
+        for ep in entry.get("all_eps") or []:
+            sc = 0
+            slot = (int(ep.get("seasonNumber") or 0), int(ep.get("episodeNumber") or 0))
+            if slot in exp_set:
+                sc += 140
+            ep_dt = parser.parse_date(ep.get("airDate"))
+            if s_dt and ep_dt:
+                gap = abs((ep_dt - s_dt).days)
+                if gap <= 2:
+                    sc += 100
+                elif gap <= 8:
+                    sc += 55
+                elif gap <= 35:
+                    sc += 20
+                elif gap > 180:
+                    sc -= 60
+            ep_t = ep.get("title") or ""
+            if parser.norm_title(ep_t) and parser.norm_title(ep_t) == parser.norm_title(s_title):
+                sc += 60
+            elif parser.titles_genuinely_match(ep_t, s_title):
+                sc += 35
+            if s_num is not None and s_num in (ep.get("episodeNumber"), ep.get("absoluteEpisodeNumber"), ep.get("sceneEpisodeNumber")):
+                sc += 25
+            if is_sp == (slot[0] == 0):
+                sc += 10
+            if sc > best_score:
+                best_score, best_ep = sc, ep
+        return best_ep
+
+    def lookup(self, rel_path, filename, path_ids):
+        fl = filename.lower()
+        parts = [p for p in rel_path.replace("\\", "/").split("/") if p]
+        m = (
+            self.radarr_by_file.get(fl)
+            or (self.radarr_by_imdb.get(path_ids["imdb_id"]) if "imdb_id" in path_ids else None)
+            or (self.radarr_by_tmdb.get(path_ids["tmdb_id"]) if "tmdb_id" in path_ids else None)
+        )
+        if not m:
+            for p in parts[:-1]:
+                if p.lower() in self.radarr_by_folder:
+                    m = self.radarr_by_folder[p.lower()]
+                    break
+        if m:
+            orig_path, scene_name, torrent_name, rel_group, mf_id = self._get_radarr_source(m, fl)
+            return {
+                "arr": "anime-radarr", "media_type": "movie", "title": m.get("title"),
+                "alt_titles": m.get("alt_titles") or [],
+                "year": m.get("year"), "tmdb_id": m.get("tmdbId"), "imdb_id": m.get("imdbId"),
+                "arr_file_id": mf_id,
+                "original_file_path": orig_path or None, "scene_name": scene_name or None,
+                "torrent_name": torrent_name or None, "release_group": rel_group or None,
+            }
+
+        series = self.sonarr_by_tvdb.get(path_ids["tvdb_id"]) if "tvdb_id" in path_ids else None
+        if not series:
+            for p in parts[:-1]:
+                if p.lower() in self.sonarr_by_folder:
+                    series = self.sonarr_by_folder[p.lower()]
+                    break
+        if not series:
+            return {"arr": "path_tags", "media_type": "movie" if "imdb_id" in path_ids and "tvdb_id" not in path_ids else "show", **path_ids} if path_ids else None
+
+        sid = series["id"]
+        with self._ep_lock:
+            cache_entry = self.sonarr_ep_cache.get(sid)
+        if cache_entry is None:
+            try:
+                efiles = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=20) or []
+                raw_eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=20) or []
+                eps = [
+                    {
+                        "id": e.get("id"), "episodeFileId": e.get("episodeFileId"),
+                        "seasonNumber": e.get("seasonNumber"), "episodeNumber": e.get("episodeNumber"),
+                        "absoluteEpisodeNumber": e.get("absoluteEpisodeNumber"),
+                        "sceneSeasonNumber": e.get("sceneSeasonNumber"),
+                        "sceneEpisodeNumber": e.get("sceneEpisodeNumber"),
+                        "sceneAbsoluteEpisodeNumber": e.get("sceneAbsoluteEpisodeNumber"),
+                        "title": e.get("title"), "airDate": e.get("airDate"),
+                    }
+                    for e in raw_eps
+                ]
+                del raw_eps
+                hidx = {}
+                if self.load_history:
+                    try:
+                        hraw = http_pool.arr_req("sonarr", "GET", f"/api/v3/history/series?seriesId={sid}", timeout=15)
+                        hidx = self._index_history(hraw)
+                    except Exception as he:
+                        print(f"[WARN] anime-sonarr history load failed for {sid}: {he}")
+                by_efid = {}
+                for ep in eps:
+                    efid = ep.get("episodeFileId")
+                    if efid:
+                        by_efid.setdefault(efid, []).append(ep)
+                fname_map, ef_by_file, ef_by_id = {}, {}, {}
+                for ef in efiles:
+                    slim_ef = {
+                        "id": ef.get("id"), "originalFilePath": ef.get("originalFilePath"),
+                        "sceneName": ef.get("sceneName"), "releaseGroup": ef.get("releaseGroup"),
+                    }
+                    ef_by_id[ef["id"]] = slim_ef
+                    bn = os.path.basename((ef.get("relativePath") or "").replace("\\", "/")).lower()
+                    if bn:
+                        fname_map[bn] = by_efid.get(ef["id"], [])
+                        ef_by_file[bn] = slim_ef
+                cache_entry = {"by_file": fname_map, "ef_by_file": ef_by_file, "ef_by_id": ef_by_id, "all_eps": eps, "hist": hidx}
+                with self._ep_lock:
+                    if not self.load_history and len(self.sonarr_ep_cache) >= 24:
+                        self.sonarr_ep_cache.clear()
+                    self.sonarr_ep_cache[sid] = cache_entry
+            except Exception as e:
+                print(f"[WARN] anime-sonarr episode load failed for {sid}: {e}")
+                cache_entry = {"by_file": {}, "ef_by_file": {}, "ef_by_id": {}, "all_eps": [], "hist": {}}
+                with self._ep_lock:
+                    self.sonarr_ep_cache[sid] = cache_entry
+        matched_eps = cache_entry["by_file"].get(fl, [])
+        matched_ef = cache_entry["ef_by_file"].get(fl)
+        if not matched_eps:
+            s_num, e_num, a_num = parser.extract_ep_hint(filename)
+            for ep in cache_entry["all_eps"]:
+                if s_num is not None and e_num is not None and ep.get("seasonNumber") == s_num and ep.get("episodeNumber") == e_num:
+                    matched_eps.append(ep)
+                elif a_num is not None and ep.get("absoluteEpisodeNumber") == a_num:
+                    matched_eps.append(ep)
+        if not matched_ef and matched_eps and matched_eps[0].get("episodeFileId"):
+            matched_ef = cache_entry["ef_by_id"].get(matched_eps[0]["episodeFileId"])
+
+        orig_path = (matched_ef or {}).get("originalFilePath") or ""
+        scene_name = (matched_ef or {}).get("sceneName") or ""
+        rel_group = (matched_ef or {}).get("releaseGroup") or ""
+        torrent_name = ""
+        hidx = cache_entry.get("hist") or {}
+        if hidx:
+            ef_id = str((matched_ef or {}).get("id") or "")
+            hrec = (hidx["by_fid"].get(ef_id) if ef_id else None) or hidx["by_imp"].get(fl)
+            if hrec:
+                torrent_name = hrec.get("sourceTitle") or hidx["by_dl_grab"].get(hrec.get("downloadId") or "", "")
+                if not orig_path:
+                    orig_path = self._tail_path(hrec.get("droppedPath"))
+            if not torrent_name and matched_eps:
+                torrent_name = hidx["by_ep_grab"].get(matched_eps[0].get("id"), "")
+
+        ep_summaries = [
+            {
+                "season": e.get("seasonNumber"), "episode": e.get("episodeNumber"),
+                "absolute": e.get("absoluteEpisodeNumber"),
+                "scene_season": e.get("sceneSeasonNumber"), "scene_episode": e.get("sceneEpisodeNumber"),
+                "scene_absolute": e.get("sceneAbsoluteEpisodeNumber"),
+                "title": e.get("title"), "air_date": e.get("airDate"),
+            }
+            for e in matched_eps[:4]
+        ]
+        return {
+            "arr": "anime-sonarr", "media_type": "show", "sonarr_series_id": sid,
+            "title": series.get("title"), "alt_titles": series.get("alt_titles") or [],
+            "year": series.get("year"),
+            "tvdb_id": series.get("tvdbId") or path_ids.get("tvdb_id"),
+            "tmdb_id": series.get("tmdbId") or path_ids.get("tmdb_id"),
+            "imdb_id": series.get("imdbId") or path_ids.get("imdb_id"),
+            "episodes": ep_summaries,
+            "arr_file_id": (matched_ef or {}).get("id"),
+            "original_file_path": orig_path or None,
+            "scene_name": scene_name or None,
+            "torrent_name": torrent_name or None,
+            "release_group": rel_group or None,
+        }

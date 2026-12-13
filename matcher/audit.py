@@ -1,0 +1,1351 @@
+"""Stage 1 Pre-Rename Grab/Stuck-Queue Guard + Stage 2 Shoko ED2K Audit + Atomic Remapper + AI Task Planner."""
+import concurrent.futures
+import datetime
+import gc
+import json
+import os
+import re
+import threading
+import time
+import urllib.parse
+
+from . import clients, config, db, http_pool, mappings, parser
+
+_RE_TARGET_SLOT = re.compile(r"Actually belongs in Sonarr S(\d+)E(\d+)", re.I)
+_RE_SHOKO_ED2K_LBL = re.compile(r"Shoko ED2K:\s*.+?\|\s*(Episode|Special|Credits|Trailer|Parody|Other)\s+(\d+)\s*-\s*(.*?)\s*\[([0-9-]*)\]\s*\|\|", re.I)
+_RE_SE_STRIP = re.compile(r"S\d{1,2}E\d{1,4}(?:\s*[-–]\s*\d{1,4})?(?:\s*[-–]\s*[^\[\(]+)?", re.I)
+
+
+def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None, target_ids=None, episodes=None, movie_meta=None):
+    """Evaluate a pre-rename grab or queue item. Returns (severity, reason_str): '', 'warn', or 'blatant'."""
+    rel = (release_title or "").strip()
+    if not rel:
+        return "", ""
+    today = datetime.date.today()
+    blatant, warns = [], []
+    parsed = parser.parse_anime_filename(rel)
+    is_bd = parsed["is_bluray"]
+    eps = episodes or []
+    is_batch = (len(eps) > 1) or bool(parser._RE_MULTI_EP.search(rel)) or (arr_type == "sonarr" and bool(re.search(r"\bS\d{1,2}\b(?!E\d)", rel, re.I)) and not parser._RE_SE.search(rel))
+    title_ctx = (target_title or "") + " " + " ".join((target_ids or {}).get("alt_titles") or [])
+
+    # 1. Explicit ID tag contradiction
+    src_ids = parser.extract_path_ids(rel)
+    for k in ("tvdb_id", "tmdb_id", "imdb_id"):
+        if src_ids.get(k) and (target_ids or {}).get(k) and str(src_ids[k]).lower() != str(target_ids[k]).lower():
+            blatant.append(f"Release tag {k}={src_ids[k]} contradicts {arr_type} {k}={target_ids[k]}")
+
+    # 2. Extra / Junk / OVA keywords on non-batch grabs
+    if not is_batch:
+        mj = parser._RE_SOURCE_JUNK.search(rel)
+        if mj and not parser._RE_SOURCE_JUNK.search(title_ctx):
+            if arr_type == "radarr":
+                blatant.append(f"Release contains '{mj.group(1)}' (extra/promo grabbed as main movie)")
+            elif eps and (eps[0].get("season") or 0) > 0:
+                blatant.append(f"Release contains '{mj.group(1)}' (extra/promo grabbed for regular S{int(eps[0].get('season') or 0):02d}E{int(eps[0].get('episode') or 0):02d})")
+        mo = parser._RE_SOURCE_OVA.search(rel)
+        if mo and not parser._RE_SOURCE_OVA.search(title_ctx):
+            if arr_type == "sonarr" and eps and (eps[0].get("season") or 0) > 0:
+                warns.append(f"Release contains '{mo.group(1)}' (special/OVA grabbed for regular S{int(eps[0].get('season') or 0):02d}E{int(eps[0].get('episode') or 0):02d})")
+
+    # 3. Future / Impossible fresh Blu-ray check
+    if arr_type == "sonarr" and eps:
+        dts = [parser.parse_date(e.get("air_date")) for e in eps]
+        known_dts = [d for d in dts if d is not None]
+        if known_dts and all(d > today for d in known_dts):
+            days_ahead = min((d - today).days for d in known_dts)
+            if days_ahead > 30 or (is_bd and days_ahead > 14):
+                blatant.append(f"Target episode(s) don't air for {days_ahead} days ({min(known_dts).isoformat()}) — impossible {'Blu-ray ' if is_bd else ''}grab")
+            elif days_ahead > 7:
+                warns.append(f"Target episode(s) air {days_ahead} days in the future ({min(known_dts).isoformat()})")
+        elif is_bd and known_dts and all((e.get("season") or 0) > 0 for e in eps):
+            days_since = (today - max(known_dts)).days
+            if days_since < 45:
+                blatant.append(f"Blu-ray grabbed only {days_since}d after TV broadcast ({max(known_dts).isoformat()}) — impossible for newly aired TV anime (likely old-season mislabel)")
+        elif not known_dts and all(parser.norm_title(e.get("title")) in ("", "tba", "tbd", "to be announced") for e in eps):
+            if is_bd:
+                blatant.append("Blu-ray release grabbed for undated TBA episode")
+            else:
+                warns.append("Release grabbed for undated TBA episode")
+    elif arr_type == "radarr" and movie_meta:
+        m_yr = movie_meta.get("year")
+        if m_yr and int(m_yr) > today.year + 1:
+            blatant.append(f"Movie release year is {m_yr} (far future)")
+        else:
+            dig = parser.parse_date(movie_meta.get("digitalRelease"))
+            phy = parser.parse_date(movie_meta.get("physicalRelease"))
+            earliest_home = min([d for d in (dig, phy) if d], default=None)
+            if is_bd and earliest_home and (earliest_home - today).days > 45:
+                blatant.append(f"Blu-ray grabbed {(earliest_home - today).days}d before home release ({earliest_home.isoformat()})")
+
+    # 4. Single-episode SxxEyy contradiction
+    if arr_type == "sonarr" and len(eps) == 1 and not is_batch:
+        aep = eps[0]
+        s_arr, e_arr, abs_arr = aep.get("season"), aep.get("episode"), aep.get("absolute")
+        s_rel, e_rel = parsed["season"], parsed["episode"]
+        if e_rel is not None and e_arr is not None:
+            if s_rel is not None and s_arr is not None:
+                if s_rel == s_arr and e_rel != e_arr and e_rel != abs_arr:
+                    blatant.append(f"Release says S{s_rel:02d}E{e_rel:02d} but Sonarr matched S{s_arr:02d}E{e_arr:02d}")
+                elif (s_rel == 0 or s_arr == 0) and s_rel != s_arr:
+                    warns.append(f"Release S{s_rel:02d}E{e_rel:02d} vs Sonarr S{s_arr:02d}E{e_arr:02d} (Specials/Season mismatch)")
+            elif s_rel is None and s_arr is not None and s_arr > 0:
+                cour_reset = bool(re.search(r"\b(part|cour|season|s)\s*[2-9]\b|2nd|3rd|4th", rel, re.I))
+                if e_rel not in (e_arr, abs_arr) and not cour_reset and (abs_arr is None or e_arr == abs_arr or e_rel > abs_arr):
+                    warns.append(f"Release ep #{e_rel} disagrees with Sonarr S{s_arr:02d}E{e_arr:02d} (abs={abs_arr})")
+
+    # 5. Year contradiction
+    rel_yr = parser.extract_source_year(rel)
+    if rel_yr:
+        if arr_type == "radarr" and target_year:
+            diff = abs(rel_yr - int(target_year))
+            if diff > 2:
+                blatant.append(f"Release year ({rel_yr}) conflicts with Radarr movie year ({target_year})")
+            elif diff > 1:
+                warns.append(f"Release year ({rel_yr}) differs from Radarr movie year ({target_year})")
+        elif arr_type == "sonarr" and len(eps) == 1:
+            ep_dt = parser.parse_date(eps[0].get("air_date"))
+            ser_yr = int(target_year) if target_year else None
+            if ep_dt:
+                if ep_dt > today + datetime.timedelta(days=14) and rel_yr <= today.year:
+                    blatant.append(f"Release year ({rel_yr}) conflicts with future Sonarr air date ({ep_dt.isoformat()})")
+                elif abs(rel_yr - ep_dt.year) > 1 and (not ser_yr or abs(rel_yr - ser_yr) > 1):
+                    warns.append(f"Release year ({rel_yr}) conflicts with Sonarr air year ({ep_dt.year})")
+
+    if blatant:
+        return "blatant", "; ".join(blatant + warns)
+    if warns:
+        return "warn", "; ".join(warns)
+    return "", ""
+
+
+def validate_arr_source(arr_hint, filename, mi=None):
+    """Post-import sanity check on unrecognized files using pre-import name, torrent name, MediaInfo runtime & dual-audio."""
+    if not arr_hint or arr_hint.get("arr") == "path_tags":
+        return ""
+    orig = arr_hint.get("original_file_path") or ""
+    scene = arr_hint.get("scene_name") or ""
+    torrent = arr_hint.get("torrent_name") or ""
+    orig_base = os.path.basename(orig.replace("\\", "/")) if orig else ""
+    reasons = []
+    arr_type = "radarr" if arr_hint.get("media_type") == "movie" else "sonarr"
+
+    probe = orig_base or scene or torrent
+    if probe:
+        _, rsn = evaluate_grab_rules(
+            arr_type, probe, arr_hint.get("title") or "",
+            target_year=arr_hint.get("year"),
+            target_ids={"tvdb_id": arr_hint.get("tvdb_id"), "tmdb_id": arr_hint.get("tmdb_id"), "imdb_id": arr_hint.get("imdb_id"), "alt_titles": arr_hint.get("alt_titles") or []},
+            episodes=arr_hint.get("episodes") or [],
+        )
+        if rsn:
+            reasons.append(rsn)
+
+    if torrent and torrent != probe:
+        src_ids = parser.extract_path_ids(torrent)
+        for k in ("tvdb_id", "tmdb_id", "imdb_id"):
+            if src_ids.get(k) and arr_hint.get(k) and str(src_ids[k]).lower() != str(arr_hint[k]).lower():
+                reasons.append(f"Torrent tag {k}={src_ids[k]} conflicts with Arr {k}={arr_hint[k]}")
+
+    # Runtime check
+    dur_min = (mi or {}).get("duration_min")
+    if isinstance(dur_min, (int, float)) and 0 < dur_min < 4.0:
+        if arr_type == "radarr":
+            reasons.append(f"Duration is only {dur_min}m for a Radarr movie (likely trailer/extra)")
+        else:
+            eps = arr_hint.get("episodes") or []
+            if eps and (eps[0].get("season") or 0) > 0 and not parser._RE_SOURCE_JUNK.search(eps[0].get("title") or ""):
+                reasons.append(f"Duration is only {dur_min}m for regular Sonarr S{int(eps[0].get('season') or 0):02d}E{int(eps[0].get('episode') or 0):02d}")
+
+    # Dual-audio tag vs actual audio track count regression
+    acnt = (mi or {}).get("audio_count")
+    if isinstance(acnt, int) and acnt == 1 and parser._RE_DUAL_AUDIO.search(f"{filename} {orig_base} {torrent}"):
+        reasons.append(f"Dual-Audio regression: filename/release claims Dual-Audio but MediaInfo only found 1 audio stream ({(mi or {}).get('audio_langs')})")
+
+    return "; ".join(reasons)
+
+
+def upsert_arr_audit(audit_key, stage, arr_type, severity, title, target_label, actual_label, reason, queue_id=None, download_id="", arr_file_id=None, shoko_file_id=None):
+    with db.db_conn() as c:
+        row = c.execute("SELECT status FROM arr_audits WHERE audit_key=?", (audit_key,)).fetchone()
+        if row and row["status"] in ("dismissed", "blocklisted", "deleted", "alt_order", "remapped", "rescued"):
+            return False
+        c.execute("""
+        INSERT INTO arr_audits (audit_key, stage, arr_type, severity, title, target_label, actual_label, reason, queue_id, download_id, arr_file_id, shoko_file_id, status, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', CURRENT_TIMESTAMP)
+        ON CONFLICT(audit_key) DO UPDATE SET
+          severity=excluded.severity, title=excluded.title, target_label=excluded.target_label,
+          actual_label=excluded.actual_label, reason=excluded.reason,
+          queue_id=COALESCE(excluded.queue_id, arr_audits.queue_id),
+          download_id=COALESCE(NULLIF(excluded.download_id,''), arr_audits.download_id),
+          arr_file_id=COALESCE(excluded.arr_file_id, arr_audits.arr_file_id),
+          shoko_file_id=COALESCE(excluded.shoko_file_id, arr_audits.shoko_file_id),
+          updated_at=CURRENT_TIMESTAMP
+        """, (audit_key, stage, arr_type, severity, title, target_label, actual_label, reason, queue_id, download_id or "", arr_file_id, shoko_file_id))
+    return True
+
+
+def find_queue_item_id(arr_type, download_id="", release_title=""):
+    try:
+        q = http_pool.arr_req(arr_type, "GET", "/api/v3/queue?pageSize=200", timeout=15)
+        recs = q.get("records", []) if isinstance(q, dict) else (q or [])
+        dl_l, rt_l = (download_id or "").lower(), (release_title or "").lower()
+        for r in recs:
+            if dl_l and str(r.get("downloadId") or "").lower() == dl_l:
+                return int(r["id"])
+        for r in recs:
+            if rt_l and str(r.get("title") or "").lower() == rt_l:
+                return int(r["id"])
+    except Exception as e:
+        print(f"[WARN] Queue lookup failed ({arr_type}): {e}")
+    return None
+
+
+def blocklist_arr_queue_item(arr_type, queue_id=None, download_id="", release_title="", audit_key=None):
+    qid = int(queue_id) if queue_id else find_queue_item_id(arr_type, download_id, release_title)
+    if not qid:
+        raise RuntimeError(f"Item is no longer in {arr_type} queue (may have already finished importing)")
+    http_pool.arr_req(arr_type, "DELETE", f"/api/v3/queue/{qid}?removeFromClient=true&blocklist=true&skipRedownload=false", timeout=20)
+    if audit_key:
+        with db.db_conn() as c:
+            c.execute("UPDATE arr_audits SET status='blocklisted', queue_id=?, updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (qid, audit_key))
+    config.diag_log("BLOCKLIST", f"Removed & blocklisted {arr_type} queue #{qid}")
+    return qid
+
+
+def _find_grab_history_ids(arr_type, parent_id, arr_file_id, ep_ids=None, file_bn=""):
+    try:
+        path = f"/api/v3/history/series?seriesId={int(parent_id)}" if arr_type == "sonarr" else f"/api/v3/history/movie?movieId={int(parent_id)}"
+        hraw = http_pool.arr_req(arr_type, "GET", path, timeout=15)
+        recs = hraw.get("records", []) if isinstance(hraw, dict) else (hraw or [])
+        recs.sort(key=lambda r: str(r.get("date") or ""), reverse=True)
+        dl_ids, fid_s, bn_l = set(), str(arr_file_id), (file_bn or "").lower()
+        for r in recs:
+            if str(r.get("eventType") or "").lower() in ("downloadfolderimported", "3"):
+                data = r.get("data") or {}
+                if not isinstance(data, dict):
+                    data = {}
+                imp_bn = os.path.basename(str(data.get("importedPath") or "").replace("\\", "/")).lower()
+                if str(data.get("fileId") or "") == fid_s or (bn_l and imp_bn == bn_l):
+                    if r.get("downloadId"):
+                        dl_ids.add(str(r["downloadId"]))
+        grab_ids, ep_set = [], set(ep_ids or [])
+        for r in recs:
+            if str(r.get("eventType") or "").lower() in ("grabbed", "1") and r.get("id"):
+                if dl_ids and str(r.get("downloadId") or "") in dl_ids:
+                    grab_ids.append(int(r["id"]))
+        if not grab_ids:
+            for r in recs:
+                if str(r.get("eventType") or "").lower() in ("grabbed", "1") and r.get("id"):
+                    if arr_type == "radarr" or (ep_set and r.get("episodeId") in ep_set):
+                        grab_ids.append(int(r["id"]))
+                        break
+        return grab_ids[:2]
+    except Exception as ex:
+        print(f"[WARN] Grab history lookup failed ({arr_type} #{arr_file_id}): {ex}")
+        return []
+
+
+def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=False, blocklist=True):
+    if not arr_file_id:
+        raise RuntimeError("No episodeFileId / movieFileId recorded on this audit row")
+    fid = int(arr_file_id)
+    ep_ids, parent_id, file_bn = [], None, ""
+    if trigger_search or blocklist:
+        try:
+            if arr_type == "sonarr":
+                ef = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{fid}", timeout=15)
+                parent_id = ef.get("seriesId")
+                file_bn = os.path.basename(str(ef.get("relativePath") or ef.get("path") or "").replace("\\", "/"))
+                if parent_id:
+                    eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={parent_id}", timeout=15) or []
+                    ep_ids = [int(e["id"]) for e in eps if e.get("episodeFileId") == fid]
+            else:
+                mf = http_pool.arr_req("radarr", "GET", f"/api/v3/moviefile/{fid}", timeout=15)
+                parent_id = mf.get("movieId")
+                file_bn = os.path.basename(str(mf.get("relativePath") or mf.get("path") or "").replace("\\", "/"))
+        except Exception as ex:
+            print(f"[WARN] Pre-delete lookup failed ({arr_type} #{fid}): {ex}")
+
+    grab_ids = _find_grab_history_ids(arr_type, parent_id, fid, ep_ids, file_bn) if (blocklist and parent_id) else []
+    ep_path = f"/api/v3/episodefile/{fid}" if arr_type == "sonarr" else f"/api/v3/moviefile/{fid}"
+    http_pool.arr_req(arr_type, "DELETE", ep_path, timeout=20)
+    if audit_key:
+        with db.db_conn() as c:
+            c.execute("UPDATE arr_audits SET status='deleted', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (audit_key,))
+
+    bl_cnt = 0
+    for gid in grab_ids:
+        try:
+            http_pool.arr_req(arr_type, "POST", f"/api/v3/history/failed/{gid}", payload={}, timeout=15)
+            bl_cnt += 1
+        except Exception as ex:
+            print(f"[WARN] Blocklist history/failed/{gid} failed: {ex}")
+
+    searched = ""
+    if trigger_search:
+        try:
+            if arr_type == "sonarr" and ep_ids:
+                http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": ep_ids}, timeout=15)
+                searched = f" & searched ({len(ep_ids)} ep)"
+            elif arr_type == "radarr" and parent_id:
+                http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "MoviesSearch", "movieIds": [int(parent_id)]}, timeout=15)
+                searched = f" & searched movie #{parent_id}"
+        except Exception as ex:
+            searched = f" (search failed: {ex})"
+    bl_str = f" + blocklisted ({bl_cnt})" if bl_cnt else (" (no grab record to blocklist)" if blocklist else "")
+    msg = f"Deleted {arr_type} file #{fid}{bl_str}{searched}"
+    config.diag_log("DELETE_BL", msg)
+    return msg
+
+
+def handle_arr_grab_webhook(body):
+    rel_obj = body.get("release") or {}
+    release_title = str(rel_obj.get("releaseTitle") or body.get("sourceTitle") or "").strip()
+    download_id = str(body.get("downloadId") or "").strip()
+    if not release_title:
+        return "Grab ignored (no releaseTitle)"
+
+    if body.get("movie"):
+        arr_type = "radarr"
+        m = body["movie"]
+        title = m.get("title") or "Unknown Movie"
+        target_label = f"{title} ({m.get('year') or '?'}) [tmdb-{m.get('tmdbId') or '?'}]"
+        sev, rsn = evaluate_grab_rules("radarr", release_title, title, target_year=m.get("year"), target_ids={"tmdb_id": m.get("tmdbId"), "imdb_id": m.get("imdbId")}, movie_meta=m)
+    elif body.get("series"):
+        arr_type = "sonarr"
+        s = body["series"]
+        title = s.get("title") or "Unknown Series"
+        eps = [{"season": e.get("seasonNumber"), "episode": e.get("episodeNumber"), "absolute": e.get("absoluteEpisodeNumber"), "title": e.get("title"), "air_date": e.get("airDate") or (str(e.get("airDateUtc") or "")[:10] or None)} for e in (body.get("episodes") or [])]
+        ep_lbls = [f"S{int(e['season']):02d}E{int(e['episode']):02d} ({e['title'] or 'TBA'}, {e['air_date'] or 'no date'})" for e in eps[:3] if e.get("season") is not None and e.get("episode") is not None]
+        target_label = ", ".join(ep_lbls) + (f" (+{len(eps)-3} more)" if len(eps) > 3 else "") if ep_lbls else title
+        sev, rsn = evaluate_grab_rules("sonarr", release_title, title, target_year=s.get("year"), target_ids={"tvdb_id": s.get("tvdbId"), "tmdb_id": s.get("tmdbId"), "imdb_id": s.get("imdbId")}, episodes=eps)
+    else:
+        return "Grab ignored (unrecognized payload)"
+
+    if not sev:
+        print(f"[GRAB-OK] {arr_type}: {title} <- {release_title[:90]}")
+        return f"Grab OK: {title}"
+
+    audit_key = f"grab:{arr_type}:{download_id or parser.norm_title(release_title)[:60]}"
+    was_new = upsert_arr_audit(audit_key, "pre_rename", arr_type, sev, title, target_label, release_title, rsn, queue_id=None, download_id=download_id)
+    msg_log = f"[GRAB-FLAGGED:{sev.upper()}] {arr_type} {title} | {target_label} <- {release_title} | {rsn}"
+    print(msg_log)
+    config.diag_log("GRAB", msg_log)
+
+    auto_bl = was_new and (db.get_setting("auto_blocklist_arr", "false").lower() == "true") and (sev == "blatant")
+    def _post_grab():
+        for wait_s in (3, 5, 8):
+            time.sleep(wait_s)
+            qid = find_queue_item_id(arr_type, download_id, release_title)
+            if qid:
+                with db.db_conn() as c:
+                    c.execute("UPDATE arr_audits SET queue_id=?, updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (qid, audit_key))
+                if auto_bl:
+                    try:
+                        blocklist_arr_queue_item(arr_type, queue_id=qid, audit_key=audit_key)
+                        print(f"[AUTO-BLOCKLIST] Killed & blocklisted {arr_type} queue #{qid}: {release_title}")
+                    except Exception as ex:
+                        print(f"[WARN] Auto-blocklist failed for {arr_type} queue #{qid}: {ex}")
+                return
+    threading.Thread(target=_post_grab, daemon=True).start()
+    return f"Flagged ({sev}) pre-rename grab for {title}" + (" — auto-blocklist queued!" if auto_bl else "")
+
+
+def scan_arr_queues():
+    """Stage 1 Queue Sweep: bad pre-rename grabs + stuck 'Manual Interaction Required' queue items."""
+    auto_bl = db.get_setting("auto_blocklist_arr", "false").lower() == "true"
+    active_keys = set()
+    flagged, blocklisted, stuck_cnt = 0, 0, 0
+
+    for arr_type in ("sonarr", "radarr"):
+        if (arr_type == "sonarr" and not (config.ANIME_SONARR_URL and config.ANIME_SONARR_KEY)) or (arr_type == "radarr" and not (config.ANIME_RADARR_URL and config.ANIME_RADARR_KEY)):
+            continue
+        try:
+            qpath = "/api/v3/queue?pageSize=200&includeSeries=true&includeEpisode=true" if arr_type == "sonarr" else "/api/v3/queue?pageSize=200&includeMovie=true"
+            q = http_pool.arr_req(arr_type, "GET", qpath, timeout=20)
+            recs = q.get("records", []) if isinstance(q, dict) else (q or [])
+            by_dl = {}
+            for r in recs:
+                by_dl.setdefault(str(r.get("downloadId") or r.get("id")), []).append(r)
+
+            for _, group in by_dl.items():
+                r0 = group[0]
+                rel = r0.get("title") or ""
+                dl_id = str(r0.get("downloadId") or "")
+                tstate = str(r0.get("trackedDownloadState") or "").lower()
+                tstat = str(r0.get("trackedDownloadStatus") or "").lower()
+                smsgs = [m.get("title") or "" for m in (r0.get("statusMessages") or []) if m.get("title")]
+
+                if arr_type == "sonarr":
+                    parent = r0.get("series") or {}
+                    title = parent.get("title") or "Sonarr Download"
+                    eps = [{"season": (g.get("episode") or {}).get("seasonNumber"), "episode": (g.get("episode") or {}).get("episodeNumber"), "absolute": (g.get("episode") or {}).get("absoluteEpisodeNumber"), "title": (g.get("episode") or {}).get("title"), "air_date": (g.get("episode") or {}).get("airDate") or (str((g.get("episode") or {}).get("airDateUtc") or "")[:10] or None)} for g in group if g.get("episode")]
+                    sev, rsn = evaluate_grab_rules("sonarr", rel, title, target_year=parent.get("year"), target_ids={"tvdb_id": parent.get("tvdbId"), "tmdb_id": parent.get("tmdbId"), "imdb_id": parent.get("imdbId")}, episodes=eps) if parent and rel else ("", "")
+                    ep_lbls = [f"S{int(e['season']):02d}E{int(e['episode']):02d}" for e in eps[:4] if e.get("season") is not None and e.get("episode") is not None]
+                    tlbl = ", ".join(ep_lbls) + (f" (+{len(eps)-4} more)" if len(eps) > 4 else "") if ep_lbls else title
+                else:
+                    parent = r0.get("movie") or {}
+                    title = parent.get("title") or "Radarr Download"
+                    sev, rsn = evaluate_grab_rules("radarr", rel, title, target_year=parent.get("year"), target_ids={"tmdb_id": parent.get("tmdbId"), "imdb_id": parent.get("imdbId")}, movie_meta=parent) if parent and rel else ("", "")
+                    tlbl = f"{title} ({parent.get('year') or '?'})"
+
+                if sev:
+                    akey = f"grab:{arr_type}:{dl_id or parser.norm_title(rel)[:60]}"
+                    active_keys.add(akey)
+                    was_new = upsert_arr_audit(akey, "pre_rename", arr_type, sev, title, tlbl, rel, rsn, queue_id=int(r0["id"]), download_id=dl_id)
+                    if was_new:
+                        flagged += 1
+                    if was_new and auto_bl and sev == "blatant":
+                        try:
+                            blocklist_arr_queue_item(arr_type, queue_id=int(r0["id"]), audit_key=akey)
+                            blocklisted += 1
+                        except Exception as ex:
+                            print(f"[WARN] Queue auto-blocklist failed ({arr_type} #{r0['id']}): {ex}")
+                elif dl_id and (tstate in ("importblocked", "importpending") or (tstat == "warning" and smsgs)):
+                    # Stuck 'Manual Interaction Required' queue item -> offer Smart Import rescue!
+                    skey = f"stuck:{arr_type}:{dl_id}"
+                    active_keys.add(skey)
+                    s_rsn = " | ".join(smsgs[:2]) or f"Queue state: {tstate or tstat}"
+                    if upsert_arr_audit(skey, "stuck_queue", arr_type, "warn", title, tlbl, rel, f"Manual Import Required: {s_rsn}", queue_id=int(r0["id"]), download_id=dl_id, arr_file_id=parent.get("id")):
+                        stuck_cnt += 1
+        except Exception as e:
+            print(f"[WARN] {arr_type} queue scan failed: {e}")
+
+    with db.db_conn() as c:
+        open_q = c.execute("SELECT audit_key FROM arr_audits WHERE stage IN ('pre_rename','stuck_queue') AND status='open' AND updated_at < datetime('now', '-60 seconds')").fetchall()
+        stale = [(r["audit_key"],) for r in open_q if r["audit_key"] not in active_keys]
+        if stale:
+            c.executemany("DELETE FROM arr_audits WHERE audit_key=?", stale)
+    return flagged, blocklisted, stuck_cnt
+
+
+def rescue_stuck_queue_item(audit_key):
+    """Smart-import a stuck Sonarr/Radarr download using /api/v3/manualimport + Anitomy-style parser (preserves hardlinks)."""
+    with db.db_conn() as c:
+        r = c.execute("SELECT * FROM arr_audits WHERE audit_key=?", (audit_key,)).fetchone()
+    if not r:
+        raise RuntimeError("Stuck queue item not found")
+    arr_type, dl_id, parent_id = r["arr_type"], r["download_id"], r["arr_file_id"]
+    if not dl_id:
+        raise RuntimeError("No downloadId recorded on stuck item")
+
+    if arr_type == "sonarr":
+        qs = urllib.parse.urlencode({"downloadId": dl_id, **({"seriesId": int(parent_id)} if parent_id else {})})
+        items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?{qs}", timeout=25) or []
+        if not items:
+            raise RuntimeError("Sonarr returned 0 files for manualimport (may already be imported/removed)")
+        sid = parent_id or ((items[0].get("series") or {}).get("id"))
+        if not sid:
+            raise RuntimeError("Could not determine Sonarr seriesId for stuck download")
+        all_eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(sid)}", timeout=20) or []
+        by_se = {(int(e.get("seasonNumber") or 0), int(e.get("episodeNumber") or 0)): int(e["id"]) for e in all_eps}
+        by_abs = {int(e["absoluteEpisodeNumber"]): int(e["id"]) for e in all_eps if e.get("absoluteEpisodeNumber")}
+
+        files_payload = []
+        for it in items:
+            p = it.get("path") or ""
+            if not p:
+                continue
+            bn = os.path.basename(p.replace("\\", "/"))
+            parsed = parser.parse_anime_filename(bn)
+            if parsed["is_junk"]:
+                continue
+            ep_ids = [int(e["id"]) for e in (it.get("episodes") or []) if e.get("id")]
+            if not ep_ids:
+                if parsed["season"] is not None and parsed["episode"] is not None and (parsed["season"], parsed["episode"]) in by_se:
+                    ep_ids = [by_se[(parsed["season"], parsed["episode"])]]
+                elif parsed["episode"] is not None:
+                    if parsed["episode"] in by_abs:
+                        ep_ids = [by_abs[parsed["episode"]]]
+                    elif (1, parsed["episode"]) in by_se:
+                        ep_ids = [by_se[(1, parsed["episode"])]]
+            if not ep_ids:
+                continue
+            files_payload.append({
+                "path": p, "seriesId": int(sid), "episodeIds": ep_ids,
+                "quality": it.get("quality"), "languages": it.get("languages") or [],
+                "releaseGroup": it.get("releaseGroup") or parsed["group"] or "",
+                "downloadId": dl_id,
+            })
+        if not files_payload:
+            raise RuntimeError("Could not confidently map any files in this stuck download — use Sonarr Manual Import")
+        http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files_payload}, timeout=25)
+    else:
+        qs = urllib.parse.urlencode({"downloadId": dl_id, **({"movieId": int(parent_id)} if parent_id else {})})
+        items = http_pool.arr_req("radarr", "GET", f"/api/v3/manualimport?{qs}", timeout=25) or []
+        if not items:
+            raise RuntimeError("Radarr returned 0 files for manualimport")
+        mid = parent_id or ((items[0].get("movie") or {}).get("id"))
+        if not mid:
+            raise RuntimeError("Could not determine Radarr movieId")
+        files_payload = []
+        for it in items:
+            p = it.get("path") or ""
+            if not p or parser.parse_anime_filename(p)["is_junk"]:
+                continue
+            files_payload.append({
+                "path": p, "movieId": int(mid), "quality": it.get("quality"),
+                "languages": it.get("languages") or [], "releaseGroup": it.get("releaseGroup") or "",
+                "downloadId": dl_id,
+            })
+        if not files_payload:
+            raise RuntimeError("No valid movie files found in stuck download")
+        http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files_payload}, timeout=25)
+
+    with db.db_conn() as c:
+        c.execute("UPDATE arr_audits SET status='rescued', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (audit_key,))
+    msg = f"Queued Smart Import ({len(files_payload)} file(s)) in {arr_type} for {r['title']}!"
+    config.diag_log("RESCUE", msg)
+    return msg
+
+
+# ==============================================================================
+# STAGE 2: ALL-LOCATIONS SHOKO ED2K <-> *ARR AUDIT (ANIBRIDGE + OVERRIDES + RUNTIME)
+# ==============================================================================
+
+def _ignored_audit_titles():
+    return {ov["title"].lower() for ov in db.list_overrides() if ov["rule_type"] == "ignore_audit" and ov.get("title")}
+
+
+def _audit_single_shoko_file_vs_arr(shoko_file, arr_idx, mapping_idx, cache, ignored_titles=None):
+    locs = shoko_file.get("Locations") or []
+    hits = []
+    all_names = [os.path.basename((l.get("RelativePath") or l.get("AbsolutePath") or "").replace("\\", "/")) for l in locs]
+    for idx, loc in enumerate(locs):
+        rel_path = loc.get("RelativePath") or loc.get("AbsolutePath") or ""
+        if not rel_path:
+            continue
+        others = [n for j, n in enumerate(all_names) if j != idx and n]
+        h = _audit_one_shoko_loc(shoko_file, rel_path, others, arr_idx, mapping_idx, cache, ignored_titles or set())
+        if h:
+            hits.append(h)
+    return hits
+
+
+def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping_idx, cache, ignored_titles):
+    fid = int(shoko_file["ID"])
+    filename = os.path.basename(rel_path.replace("\\", "/"))
+    sids_list = shoko_file.get("SeriesIDs") or []
+    if not sids_list:
+        return None
+
+    anidb_entries = []
+    for sblk in sids_list:
+        s_meta = sblk.get("SeriesID") or {}
+        for ep in (sblk.get("EpisodeIDs") or []):
+            if str(ep.get("Source") or "").lower() == "anidb":
+                anidb_entries.append((s_meta, ep))
+    if not anidb_entries:
+        return None
+
+    path_ids = parser.extract_path_ids(rel_path)
+    arr_hint = arr_idx.lookup(rel_path, filename, path_ids)
+    if not arr_hint or arr_hint.get("arr") == "path_tags":
+        return None
+    if (arr_hint.get("title") or "").lower() in ignored_titles:
+        return None
+
+    arr_type = "radarr" if arr_hint.get("media_type") == "movie" else "sonarr"
+    arr_file_id = arr_hint.get("arr_file_id")
+    if not arr_file_id:
+        return None
+
+    s_meta, ep_meta = anidb_entries[0]
+    shoko_sid, shoko_aid = s_meta.get("ID"), s_meta.get("AniDB")
+    shoko_tmdb = s_meta.get("TMDB") or {}
+    shoko_tmdb_movies = [int(x) for x in (shoko_tmdb.get("Movie") or []) if str(x).isdigit()]
+    shoko_tmdb_shows = [int(x) for x in (shoko_tmdb.get("Show") or []) if str(x).isdigit()]
+    shoko_eid = ep_meta.get("ID")
+
+    shoko_series_name = f"AniDB #{shoko_aid}"
+    shoko_ep = None
+    if shoko_sid:
+        try:
+            eps = clients.shoko_list_episodes(int(shoko_sid), cache=cache)
+            shoko_ep = next((e for e in eps if e["episode_id"] == int(shoko_eid)), None)
+            shoko_series_name = cache.get_or_set(("shoko_series_name", int(shoko_sid)), lambda: (http_pool.shoko_req("GET", f"/api/v3/Series/{int(shoko_sid)}", timeout=10).get("Name") or f"Series #{shoko_sid}"))
+        except Exception:
+            pass
+
+    reasons = []
+    severity = "warn"
+    expected_tvdb_slots = []
+
+    if arr_type == "radarr":
+        arr_tmdb = arr_hint.get("tmdb_id")
+        if arr_tmdb and shoko_tmdb_movies and int(arr_tmdb) not in shoko_tmdb_movies:
+            if mapping_idx.anidb_matches_external(shoko_aid, tmdb_id=arr_tmdb, imdb_id=arr_hint.get("imdb_id")) is not True:
+                severity = "blatant"
+                reasons.append(f"Shoko ED2K matched '{shoko_series_name}' (TMDB {shoko_tmdb_movies}), NOT Radarr movie TMDB #{arr_tmdb}")
+        if shoko_ep and shoko_ep["type"] in ("Credits", "Trailer", "Parody"):
+            severity = "blatant"
+            reasons.append(f"Shoko ED2K says this is a {shoko_ep['type']} ('{shoko_ep['title']}'), not the main movie")
+    else:
+        arr_tmdb, arr_tvdb = arr_hint.get("tmdb_id"), arr_hint.get("tvdb_id")
+        if arr_tmdb and shoko_tmdb_shows and int(arr_tmdb) not in shoko_tmdb_shows:
+            if mapping_idx.anidb_matches_external(shoko_aid, tvdb_id=arr_tvdb, tmdb_id=arr_tmdb, imdb_id=arr_hint.get("imdb_id")) is not True:
+                severity = "blatant"
+                reasons.append(f"Shoko ED2K matched '{shoko_series_name}' (TMDB {shoko_tmdb_shows}), NOT Sonarr show TMDB #{arr_tmdb}")
+
+        arr_eps = arr_hint.get("episodes") or []
+        if len(arr_eps) == 1 and shoko_ep:
+            aep = arr_eps[0]
+            s_arr, e_arr = int(aep.get("season") or 0), int(aep.get("episode") or 0)
+            # Check AniBridge exact reverse mapping (eliminates false positives on split-cours & known date shifts!)
+            ab_matches = mapping_idx.resolve_anidb_to_tvdb(shoko_aid, shoko_ep["type"], shoko_ep.get("number"), tvdb_id=arr_tvdb)
+            for _, ab_s, ab_eps in ab_matches:
+                for ab_e in ab_eps:
+                    expected_tvdb_slots.append((ab_s, ab_e))
+            ab_exact_ok = (s_arr, e_arr) in expected_tvdb_slots
+
+            if s_arr > 0 and shoko_ep["type"] in ("Credits", "Trailer", "Parody"):
+                severity = "blatant"
+                reasons.append(f"Shoko ED2K says this is {shoko_ep['type']} {shoko_ep['number']} ('{shoko_ep['title']}'), but Sonarr filed it in S{s_arr:02d}E{e_arr:02d}")
+            elif not ab_exact_ok:
+                arr_dt = parser.parse_date(aep.get("air_date"))
+                shoko_dt = parser.parse_date(shoko_ep.get("air_date"))
+                today = datetime.date.today()
+                title_same = parser.titles_genuinely_match(aep.get("title"), shoko_ep.get("title"))
+                ep_num_same = shoko_ep.get("number") in (e_arr, aep.get("absolute"), aep.get("scene_episode"), aep.get("scene_absolute"))
+                if shoko_dt and arr_dt:
+                    gap = abs((arr_dt - shoko_dt).days)
+                    if arr_dt > today + datetime.timedelta(days=14) and shoko_dt <= today and not title_same:
+                        severity = "blatant"
+                        reasons.append(f"Shoko ED2K already aired {shoko_dt.isoformat()} ({shoko_ep['type']} {shoko_ep['number']} - {shoko_ep['title']}), but Sonarr filed it in future slot {arr_dt.isoformat()} (S{s_arr:02d}E{e_arr:02d} — {gap}d gap!)")
+                    elif not title_same:
+                        if gap > 30 and (not ep_num_same or s_arr > 1 or gap > 180 or bool(expected_tvdb_slots)):
+                            severity = "blatant"
+                            reasons.append(f"Shoko ED2K aired {shoko_dt.isoformat()} ({shoko_ep['type']} {shoko_ep['number']} - {shoko_ep['title']}), but Sonarr filed it under {arr_dt.isoformat()} (S{s_arr:02d}E{e_arr:02d} '{aep.get('title')}' — {gap}d gap)")
+                        elif gap >= 5 and not ep_num_same and not (arr_dt > today and (arr_dt - today).days <= 21):
+                            reasons.append(f"Shoko ED2K ({shoko_dt.isoformat()}, {shoko_ep['type']} {shoko_ep['number']} '{shoko_ep['title']}') disagrees with Sonarr S{s_arr:02d}E{e_arr:02d} ({arr_dt.isoformat()}, '{aep.get('title')}')")
+                elif shoko_dt and shoko_dt < (today - datetime.timedelta(days=14)) and not arr_dt and parser.norm_title(aep.get("title")) in ("", "tba", "tbd"):
+                    severity = "blatant"
+                    reasons.append(f"Shoko ED2K says episode already aired {shoko_dt.isoformat()} ('{shoko_ep['title']}'), but Sonarr filed it in undated TBA slot S{s_arr:02d}E{e_arr:02d}")
+
+    if reasons and arr_type == "sonarr" and shoko_ep and arr_hint.get("sonarr_series_id"):
+        real_slot = arr_idx.find_matching_sonarr_slot(arr_hint["sonarr_series_id"], shoko_ep, expected_tvdb_slots=expected_tvdb_slots)
+        aep0 = (arr_hint.get("episodes") or [{}])[0]
+        if real_slot and (real_slot.get("seasonNumber") != aep0.get("season") or real_slot.get("episodeNumber") != aep0.get("episode")):
+            reasons.append(f"Actually belongs in Sonarr S{int(real_slot.get('seasonNumber') or 0):02d}E{int(real_slot.get('episodeNumber') or 0):02d} ('{real_slot.get('title')}', {real_slot.get('airDate') or '?'})")
+
+    if not reasons:
+        return None
+
+    orig_snip = arr_hint.get("original_file_path") or arr_hint.get("torrent_name") or filename
+    if arr_type == "radarr":
+        target_lbl = f"{arr_hint.get('title')} ({arr_hint.get('year') or '?'}) — {filename}"
+    else:
+        aep = (arr_hint.get("episodes") or [{}])[0]
+        target_lbl = f"S{int(aep.get('season') or 0):02d}E{int(aep.get('episode') or 0):02d} (abs {aep.get('absolute')}) - {aep.get('title') or 'TBA'} [{aep.get('air_date') or 'no date'}]"
+    ep_lbl = f"{shoko_ep['type']} {shoko_ep['number']} - {shoko_ep['title']} [{shoko_ep['air_date']}]" if shoko_ep else f"Ep#{shoko_eid}"
+    actual_lbl = f"Shoko ED2K: {shoko_series_name} (AniDB #{shoko_aid}) | {ep_lbl} || Pre-import: {orig_snip}"
+    full_rsn = "; ".join(reasons) + (f" [Exact ED2K duplicate of: {dup_other_names[0][:75]}]" if dup_other_names else "")
+
+    return {
+        "audit_key": f"hash:{arr_type}:{arr_file_id}",
+        "stage": "post_hash", "arr_type": arr_type, "severity": severity,
+        "title": arr_hint.get("title") or filename,
+        "target_label": target_lbl, "actual_label": actual_lbl,
+        "reason": full_rsn, "arr_file_id": int(arr_file_id), "shoko_file_id": fid,
+    }
+
+
+# ==============================================================================
+# ATOMIC LOSSLESS REMAPPER
+# ==============================================================================
+
+def _remap_build_name(src_base, series_title, dst_s, dst_e):
+    stem, ext = os.path.splitext(src_base)
+    if _RE_SE_STRIP.search(stem):
+        new_stem = _RE_SE_STRIP.sub(f"S{dst_s:02d}E{dst_e:02d} ", stem, count=1)
+        new_stem = re.sub(r"\s+", " ", new_stem).strip(" -.")
+    else:
+        safe_t = re.sub(r'[\\/:*?"<>|]+', "", series_title).strip()
+        new_stem = f"{safe_t} - S{dst_s:02d}E{dst_e:02d}"
+    return new_stem + ext
+
+
+def _remap_find_sidecars(video_path):
+    d = os.path.dirname(video_path)
+    stem = os.path.splitext(os.path.basename(video_path))[0]
+    out = []
+    if not os.path.isdir(d):
+        return out
+    for fn in os.listdir(d):
+        p = os.path.join(d, fn)
+        if p != video_path and os.path.isfile(p) and fn.startswith(stem + "."):
+            out.append((p, fn[len(stem):]))
+    return out
+
+
+def _remap_resolve_slot(audit_row, eps):
+    ms = _RE_SHOKO_ED2K_LBL.search(audit_row["actual_label"] or "")
+    if ms:
+        s_type, s_num, s_title, s_air = ms.group(1), int(ms.group(2)), ms.group(3), ms.group(4)
+        s_dt = parser.parse_date(s_air)
+        is_sp = s_type.lower() != "episode"
+        best_ep, best_sc = None, 59
+        for ep in eps:
+            sc = 0
+            ep_dt = parser.parse_date(ep.get("airDate"))
+            if s_dt and ep_dt:
+                gap = abs((ep_dt - s_dt).days)
+                if gap <= 2:
+                    sc += 100
+                elif gap <= 8:
+                    sc += 55
+                elif gap <= 35:
+                    sc += 20
+                elif gap > 180:
+                    sc -= 60
+            ep_t = ep.get("title") or ""
+            if parser.norm_title(ep_t) and parser.norm_title(ep_t) == parser.norm_title(s_title):
+                sc += 60
+            elif parser.titles_genuinely_match(ep_t, s_title):
+                sc += 35
+            if s_num in (ep.get("episodeNumber"), ep.get("absoluteEpisodeNumber"), ep.get("sceneEpisodeNumber")):
+                sc += 25
+            if is_sp == (int(ep.get("seasonNumber") or 0) == 0):
+                sc += 10
+            if sc > best_sc:
+                best_sc, best_ep = sc, ep
+        if best_ep:
+            return (int(best_ep.get("seasonNumber") or 0), int(best_ep.get("episodeNumber") or 0))
+    m = _RE_TARGET_SLOT.search(audit_row["reason"] or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def build_remap_plan(series_title):
+    with db.db_conn() as c:
+        audit_rows = [dict(r) for r in c.execute("SELECT * FROM arr_audits WHERE status='open' AND stage='post_hash' AND arr_type='sonarr' AND title=?", (series_title,)).fetchall()]
+    if not audit_rows:
+        return {"error": f"No open Sonarr audit rows found for '{series_title}'", "mount_ok": False, "plan": [], "skipped": []}
+    sers = http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=30) or []
+    series = next((s for s in sers if s.get("title") == series_title), None)
+    if not series:
+        return {"error": f"Series '{series_title}' not found in Sonarr", "mount_ok": False, "plan": [], "skipped": []}
+
+    sid, spath = int(series["id"]), series.get("path") or ""
+    mount_ok = bool(spath and os.path.isdir(spath))
+    efiles = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=20) or []
+    eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=20) or []
+    ef_by_id = {int(ef["id"]): ef for ef in efiles}
+    eps_by_efid, slot_to_ep = {}, {}
+    for ep in eps:
+        slot = (int(ep.get("seasonNumber") or 0), int(ep.get("episodeNumber") or 0))
+        slot_to_ep[slot] = ep
+        if ep.get("episodeFileId"):
+            eps_by_efid.setdefault(int(ep["episodeFileId"]), []).append(ep)
+
+    candidates, skipped = [], []
+    for r in audit_rows:
+        dst_slot = _remap_resolve_slot(r, eps)
+        if not dst_slot:
+            skipped.append({"label": r["target_label"], "reason": "No confident target slot (use Delete, Blocklist & Search)"})
+            continue
+        ef_id = int(r["arr_file_id"]) if r.get("arr_file_id") else None
+        ef = ef_by_id.get(ef_id) if ef_id else None
+        if not ef:
+            skipped.append({"label": r["target_label"], "reason": f"EpisodeFile #{ef_id} no longer exists in Sonarr"})
+            continue
+        src_path = ef.get("path") or os.path.join(spath, ef.get("relativePath") or "")
+        if mount_ok and not os.path.exists(src_path):
+            skipped.append({"label": r["target_label"], "reason": f"Missing on disk: {src_path}"})
+            continue
+        cur_eps = eps_by_efid.get(ef_id) or []
+        if len(cur_eps) != 1:
+            skipped.append({"label": r["target_label"], "reason": f"Multi-episode file ({len(cur_eps)} eps)"})
+            continue
+        cur_slot = (int(cur_eps[0]["seasonNumber"]), int(cur_eps[0]["episodeNumber"]))
+        if cur_slot == dst_slot:
+            skipped.append({"label": r["target_label"], "reason": "Already in target slot"})
+            continue
+        if dst_slot not in slot_to_ep:
+            skipped.append({"label": r["target_label"], "reason": f"Target slot S{dst_slot[0]:02d}E{dst_slot[1]:02d} not in Sonarr"})
+            continue
+        candidates.append({"audit_key": r["audit_key"], "ef_id": ef_id, "src_path": src_path, "cur_slot": cur_slot, "dst_slot": dst_slot})
+
+    dst_counts = {}
+    for c in candidates:
+        dst_counts[c["dst_slot"]] = dst_counts.get(c["dst_slot"], 0) + 1
+    safe = [c for c in candidates if dst_counts[c["dst_slot"]] == 1]
+    for c in candidates:
+        if dst_counts[c["dst_slot"]] > 1:
+            skipped.append({"label": f"S{c['cur_slot'][0]:02d}E{c['cur_slot'][1]:02d}", "reason": f"CONFLICT: multiple files map to S{c['dst_slot'][0]:02d}E{c['dst_slot'][1]:02d}"})
+
+    changed = True
+    while changed:
+        changed = False
+        active_efids = {c["ef_id"] for c in safe}
+        nxt = []
+        for c in safe:
+            occ = slot_to_ep[c["dst_slot"]].get("episodeFileId")
+            if occ and int(occ) not in active_efids:
+                skipped.append({"label": f"S{c['cur_slot'][0]:02d}E{c['cur_slot'][1]:02d} -> S{c['dst_slot'][0]:02d}E{c['dst_slot'][1]:02d}", "reason": f"OCCUPIED by valid file #{occ} (duplicate — use Delete, Blocklist & Search)"})
+                changed = True
+            else:
+                nxt.append(c)
+        safe = nxt
+
+    plan, seen_dst = [], set()
+    moving_srcs = {c["src_path"] for c in safe}
+    for c in safe:
+        ds, de = c["dst_slot"]
+        occ = slot_to_ep[c["dst_slot"]].get("episodeFileId")
+        if occ and int(occ) in ef_by_id:
+            dst_dir = os.path.dirname(ef_by_id[int(occ)]["path"])
+        elif ds == c["cur_slot"][0]:
+            dst_dir = os.path.dirname(c["src_path"])
+        else:
+            cands = [os.path.join(spath, "Specials"), os.path.join(spath, "Season 00")] if ds == 0 else [os.path.join(spath, f"Season {ds:02d}"), os.path.join(spath, f"Season {ds}")]
+            dst_dir = next((d for d in cands if os.path.isdir(d)), spath)
+        dst_path = os.path.join(dst_dir, _remap_build_name(os.path.basename(c["src_path"]), series_title, ds, de))
+        if dst_path in seen_dst or (mount_ok and os.path.exists(dst_path) and dst_path not in moving_srcs):
+            skipped.append({"label": f"S{c['cur_slot'][0]:02d}E{c['cur_slot'][1]:02d}", "reason": f"Disk collision: {os.path.basename(dst_path)}"})
+            continue
+        seen_dst.add(dst_path)
+        plan.append({
+            "audit_key": c["audit_key"], "ef_id": c["ef_id"],
+            "cur": f"S{c['cur_slot'][0]:02d}E{c['cur_slot'][1]:02d}", "dst": f"S{ds:02d}E{de:02d}",
+            "src_path": c["src_path"], "dst_path": dst_path,
+            "src_name": os.path.basename(c["src_path"]), "dst_name": os.path.basename(dst_path),
+        })
+
+    return {
+        "series_id": sid, "title": series_title, "path": spath, "mount_ok": mount_ok,
+        "mount_msg": "" if mount_ok else f"Folder '{spath}' not accessible — mount /mnt/user/Anime -> /anime (RW).",
+        "plan": plan, "skipped": skipped,
+    }
+
+
+def build_all_remap_preview():
+    with db.db_conn() as c:
+        titles = [r["title"] for r in c.execute("SELECT DISTINCT title FROM arr_audits WHERE status='open' AND stage='post_hash' AND arr_type='sonarr' ORDER BY title").fetchall()]
+    shows, tot_safe, tot_skip, mount_ok, mount_msg = [], 0, 0, True, ""
+    for t in titles:
+        res = build_remap_plan(t)
+        if res.get("error"):
+            continue
+        if not res.get("mount_ok"):
+            mount_ok, mount_msg = False, res.get("mount_msg") or "Mount missing"
+        if res["plan"]:
+            shows.append({"title": t, "safe": len(res["plan"]), "skipped": len(res["skipped"]), "sample": res["plan"][:3]})
+            tot_safe += len(res["plan"])
+            tot_skip += len(res["skipped"])
+    return {"all": True, "mount_ok": mount_ok, "mount_msg": mount_msg, "shows": shows, "total_safe": tot_safe, "total_skipped": tot_skip}
+
+
+def _wait_sonarr_cmd(cmd_id, timeout_s=180):
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        st = http_pool.arr_req("sonarr", "GET", f"/api/v3/command/{int(cmd_id)}", timeout=15)
+        if str(st.get("status") or "").lower() in ("completed", "failed", "aborted", "cancelled"):
+            return str(st.get("status") or "").lower()
+        time.sleep(2)
+    return "timeout"
+
+
+def execute_sonarr_remap(series_title, batch_ctx=None):
+    if not config.audit_lock.acquire(blocking=False):
+        return False, "Another audit/remap is already running"
+    try:
+        def _rprog(step, txt, sub=""):
+            if batch_ctx:
+                config.set_state(running=True, stage="remap", cur=batch_ctx[0], total=batch_ctx[1], op_started=batch_ctx[2], sub=f"Show {batch_ctx[0]}/{batch_ctx[1]}: {series_title} — {sub or txt}", progress=txt)
+            else:
+                config.set_state(running=True, stage="remap", cur=step, total=4, sub=sub or txt, progress=txt)
+        if not batch_ctx:
+            config.set_state(op_started=time.time())
+        _rprog(1, f"Building remap plan for {series_title}...", "Step 1/4: Checking Sonarr & disk")
+        res = build_remap_plan(series_title)
+        if res.get("error"):
+            return False, res["error"]
+        if not res["mount_ok"]:
+            return False, res["mount_msg"]
+        plan = res["plan"]
+        if not plan:
+            return False, f"0 safe remaps for {series_title} ({len(res['skipped'])} skipped)"
+
+        spath, sid = res["path"], res["series_id"]
+        tmp_dir = os.path.join(spath, "_remap_tmp")
+        os.makedirs(tmp_dir, exist_ok=True)
+        _rprog(2, f"Remapping {series_title}: moving {len(plan)} file(s) atomically...", f"Step 2/4: Atomic move ({len(plan)} files)")
+        staged, journal = [], []
+        for idx, m in enumerate(plan):
+            sc_list = _remap_find_sidecars(m["src_path"])
+            tmp_vid = os.path.join(tmp_dir, f"{idx:04d}_{m['dst_name']}")
+            os.rename(m["src_path"], tmp_vid)
+            sc_staged, sc_journal = [], []
+            for sc_src, suffix in sc_list:
+                tmp_sc = os.path.join(tmp_dir, f"{idx:04d}_sc{suffix}")
+                os.rename(sc_src, tmp_sc)
+                sc_dst = os.path.splitext(m["dst_path"])[0] + suffix
+                sc_staged.append((tmp_sc, sc_dst))
+                sc_journal.append([sc_src, sc_dst])
+            staged.append((tmp_vid, m["dst_path"], sc_staged, m["audit_key"]))
+            journal.append({"src": m["src_path"], "dst": m["dst_path"], "sidecars": sc_journal, "audit_key": m["audit_key"]})
+
+        for tmp_vid, dst_path, sc_staged, _ in staged:
+            os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+            os.rename(tmp_vid, dst_path)
+            for tmp_sc, dst_sc in sc_staged:
+                os.rename(tmp_sc, dst_sc)
+        try:
+            os.rmdir(tmp_dir)
+        except OSError:
+            pass
+
+        _rprog(3, f"Remapped {len(staged)} files in {series_title} — running Sonarr RescanSeries...", "Step 3/4: Sonarr RescanSeries")
+        c1 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RescanSeries", "seriesId": sid}, timeout=20)
+        _wait_sonarr_cmd(c1["id"])
+        _rprog(4, f"Running Sonarr RenameSeries for {series_title}...", "Step 4/4: Sonarr RenameSeries")
+        c2 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RenameSeries", "seriesIds": [sid]}, timeout=20)
+        _wait_sonarr_cmd(c2["id"])
+
+        try:
+            http_pool.shoko_req("GET", "/api/v3/Action/RemoveMissingFiles/true", timeout=30)
+        except Exception as sx:
+            print(f"[WARN] Post-remap Shoko RemoveMissingFiles failed: {sx}")
+
+        with db.db_conn() as c:
+            c.executemany("UPDATE arr_audits SET status='remapped', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", [(x[3],) for x in staged])
+            c.execute("INSERT INTO remap_history (series_id, title, path, file_count, moves_json, status) VALUES (?, ?, ?, ?, ?, 'applied')",
+                      (sid, series_title, spath, len(journal), json.dumps(journal, ensure_ascii=False)))
+        msg = f"Remapped {len(staged)} file(s) for {series_title}, synced Sonarr & cleaned Shoko paths!"
+        config.set_state(progress=msg)
+        print(f"[REMAP] {msg}")
+        config.diag_log("REMAP", msg)
+        return True, msg
+    except Exception as e:
+        config.diag_log("ERROR", f"Remap failed ({series_title}): {e}")
+        config.set_state(progress=f"Remap error ({series_title}): {e}")
+        return False, f"Remap error: {e}"
+    finally:
+        if not batch_ctx and not config.scan_lock.locked():
+            config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0)
+        config.audit_lock.release()
+
+
+def undo_sonarr_remap(history_id):
+    """Atomically reverse a previously applied remap from remap_history & resync Sonarr + Shoko."""
+    if not config.audit_lock.acquire(blocking=False):
+        return False, "Another audit/remap is already running"
+    try:
+        with db.db_conn() as c:
+            row = c.execute("SELECT * FROM remap_history WHERE id=? AND status='applied'", (int(history_id),)).fetchone()
+        if not row:
+            return False, f"Remap history #{history_id} not found or already reverted"
+        title, sid, spath = row["title"], int(row["series_id"]), row["path"]
+        moves = json.loads(row["moves_json"] or "[]")
+        if not moves:
+            return False, "Empty remap journal"
+
+        # Verify files still exist at their post-remap destinations (note: Sonarr RenameSeries may have renamed them; match by SxxEyy in dst dir!)
+        resolved = []
+        for m in moves:
+            dst, orig_src = m["dst"], m["src"]
+            cur_actual = dst if os.path.exists(dst) else None
+            if not cur_actual:
+                # Sonarr RenameSeries likely added full episode title after SxxEyy — locate by exact SxxEyy tag!
+                ms = parser._RE_SE.search(os.path.basename(dst))
+                d_dir = os.path.dirname(dst)
+                if ms and os.path.isdir(d_dir):
+                    tag = f"s{int(ms.group(1)):02d}e{int(ms.group(2)):02d}"
+                    cands = [os.path.join(d_dir, fn) for fn in os.listdir(d_dir) if tag in fn.lower() and os.path.splitext(fn)[1].lower() == os.path.splitext(dst)[1].lower()]
+                    if len(cands) == 1:
+                        cur_actual = cands[0]
+            if not cur_actual:
+                return False, f"Cannot safely undo: file moved/deleted since remap ({os.path.basename(dst)})"
+            resolved.append((cur_actual, orig_src, m.get("audit_key")))
+
+        config.set_state(running=True, stage="remap", cur=1, total=3, op_started=time.time(), sub=f"Reverting {len(resolved)} files in {title}", progress=f"Undoing remap for {title} ({len(resolved)} files)...")
+        tmp_dir = os.path.join(spath, "_remap_undo_tmp")
+        os.makedirs(tmp_dir, exist_ok=True)
+        staged = []
+        for idx, (cur_p, orig_p, ak) in enumerate(resolved):
+            tmp_p = os.path.join(tmp_dir, f"{idx:04d}_{os.path.basename(orig_p)}")
+            os.rename(cur_p, tmp_p)
+            staged.append((tmp_p, orig_p, ak))
+        for tmp_p, orig_p, _ in staged:
+            os.makedirs(os.path.dirname(orig_p), exist_ok=True)
+            os.rename(tmp_p, orig_p)
+        try:
+            os.rmdir(tmp_dir)
+        except OSError:
+            pass
+
+        config.set_state(stage="remap", cur=2, total=3, sub="Sonarr RescanSeries...", progress=f"Reverted {len(staged)} files in {title} — rescanning Sonarr...")
+        c1 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RescanSeries", "seriesId": sid}, timeout=20)
+        _wait_sonarr_cmd(c1["id"])
+        config.set_state(stage="remap", cur=3, total=3, sub="Cleaning Shoko paths...", progress=f"Syncing Shoko paths for {title}...")
+        try:
+            http_pool.shoko_req("GET", "/api/v3/Action/RemoveMissingFiles/true", timeout=30)
+        except Exception:
+            pass
+
+        with db.db_conn() as c:
+            c.execute("UPDATE remap_history SET status='reverted' WHERE id=?", (int(history_id),))
+            aks = [(ak,) for _, _, ak in staged if ak]
+            if aks:
+                c.executemany("UPDATE arr_audits SET status='open', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", aks)
+        msg = f"Undid remap for {title} ({len(staged)} files restored & Sonarr rescanned)!"
+        config.diag_log("UNDO_REMAP", msg)
+        config.set_state(progress=msg)
+        return True, msg
+    except Exception as e:
+        config.diag_log("ERROR", f"Undo remap #{history_id} failed: {e}")
+        return False, f"Undo remap failed: {e}"
+    finally:
+        if not config.scan_lock.locked():
+            config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0)
+        config.audit_lock.release()
+
+
+def audit_single_file_id(file_id):
+    """Fast 1-file Stage 2 ED2K audit triggered immediately on Shoko SignalR FileMatched event."""
+    try:
+        mappings.MAPPINGS.refresh_if_needed()
+        full_f = http_pool.shoko_req("GET", f"/api/v3/File/{int(file_id)}?include=XRefs&include=AbsolutePaths", timeout=10)
+        if not full_f or not full_f.get("ID"):
+            return 0
+        arr_idx = clients.ArrIndex(load_history=True)
+        cache = clients.ScanCache()
+        ignored = _ignored_audit_titles()
+        hits = _audit_single_shoko_file_vs_arr(full_f, arr_idx, mappings.MAPPINGS, cache, ignored)
+        cnt = sum(1 for h in hits if upsert_arr_audit(**h))
+        if cnt:
+            config.diag_log("SIGNALR_AUDIT", f"FileMatched #{file_id} flagged {cnt} *Arr mismatch(es) in <1s!")
+        return cnt
+    except Exception as e:
+        print(f"[WARN] Single-file audit #{file_id} failed: {e}")
+        return 0
+
+
+def execute_all_sonarr_remaps():
+    config.set_state(running=True, stage="remap", cur=0, total=0, sub="Scanning all safe shows...", op_started=time.time(), progress="Building Remap All plan...")
+    prev = build_all_remap_preview()
+    if not prev["mount_ok"]:
+        config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0, progress="Remap All aborted: " + prev["mount_msg"])
+        return
+    shows, done_shows, done_files, t_start = prev["shows"], 0, 0, time.time()
+    for b_idx, s in enumerate(shows, 1):
+        ok, _ = execute_sonarr_remap(s["title"], batch_ctx=(b_idx, len(shows), t_start))
+        if ok:
+            done_shows += 1
+            done_files += s["safe"]
+    config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0, progress=f"Remap All complete: fixed {done_files} file(s) across {done_shows}/{len(shows)} show(s)!")
+
+
+# ==============================================================================
+# LLM SAFE TASK PLANNER (WITH SEADEX + ANIBRIDGE + SEARXNG)
+# ==============================================================================
+
+def run_ai_task_planner(only_title=None):
+    if not config.audit_lock.acquire(blocking=False):
+        return False, "Another audit/remap/planner job is already running"
+    used_llm = False
+    try:
+        mappings.MAPPINGS.refresh_if_needed()
+        with db.db_conn() as c:
+            if only_title:
+                rows = [dict(r) for r in c.execute("SELECT * FROM arr_audits WHERE status='open' AND title=?", (only_title,)).fetchall()]
+            else:
+                rows = [dict(r) for r in c.execute("SELECT * FROM arr_audits WHERE status='open' ORDER BY title").fetchall()]
+        if not rows:
+            return True, "No open Arr Guard items to plan."
+
+        groups = {}
+        for r in rows:
+            groups.setdefault((r["arr_type"], r["title"]), []).append(r)
+        glist = sorted(groups.items(), key=lambda x: -len(x[1]))
+        total_g = len(glist)
+        cache = clients.ScanCache()
+        config.set_state(running=True, stage="ai_plan", cur=0, total=total_g, sub="Preparing AI task plans...", op_started=time.time(), progress=f"AI Task Planner: analyzing {total_g} show(s)...")
+
+        planned = 0
+        for idx, ((atype, title), items) in enumerate(glist, 1):
+            config.set_state(stage="ai_plan", cur=idx, total=total_g, sub=f"{title} ({len(items)} alert(s))", progress=f"AI Task Planner ({idx}/{total_g}): {title}")
+            pre_items = [x for x in items if x["stage"] == "pre_rename"]
+            stuck_items = [x for x in items if x["stage"] == "stuck_queue"]
+            post_items = [x for x in items if x["stage"] == "post_hash"]
+
+            remap_info = {"safe": 0, "skipped": 0, "mount_ok": False, "sample_moves": [], "sample_skips": []}
+            if atype == "sonarr" and post_items:
+                try:
+                    rp = build_remap_plan(title)
+                    remap_info = {
+                        "safe": len(rp.get("plan") or []), "skipped": len(rp.get("skipped") or []),
+                        "mount_ok": bool(rp.get("mount_ok")),
+                        "sample_moves": [f"{m['cur']}->{m['dst']}" for m in (rp.get("plan") or [])[:5]],
+                        "sample_skips": [f"{s['label']}: {s['reason']}" for s in (rp.get("skipped") or [])[:4]],
+                    }
+                except Exception:
+                    pass
+
+            # SeaDex trust signal lookup via AniDB -> AniList ID from actual_label
+            seadex_groups = []
+            m_aid = re.search(r"AniDB #(\d+)", items[0].get("actual_label") or "")
+            if m_aid:
+                al_id = mappings.MAPPINGS.anidb_to_anilist(int(m_aid.group(1)))
+                if al_id:
+                    seadex_groups = clients.seadex_lookup(al_id, cache=cache)
+
+            sample_rsns = " ".join(x.get("reason") or "" for x in items[:5])
+            web_hits = []
+            if post_items and "Exact ED2K duplicate" not in sample_rsns:
+                web_hits = clients.searxng_search(f'"{title}" TVDB AniDB episode order DVD broadcast', mappings.MAPPINGS, cache=cache)[:3]
+
+            samples = [{"stage": x["stage"], "severity": x["severity"], "arr_thinks": x["target_label"], "shoko_truth": x["actual_label"][:220], "reason": (x["reason"] or "")[:240]} for x in items[:5]]
+            clients.wait_for_vram_budget()
+            used_llm = True
+            prompt = (
+                "You are a careful anime library advisor recommending ONE safe action for human approval.\n"
+                "Choose ONLY from:\n"
+                "- 'remap_show': Lossless atomic in-place remap in Sonarr (ONLY if remap_info.safe > 0 and files are genuinely swapped/shifted).\n"
+                "- 'delete_blocklist_search': Delete wrong/duplicate file(s), blocklist via /history/failed, and re-search (ONLY for <= 3 confirmed wrong/duplicate files; prefer keeping SeaDex best groups).\n"
+                "- 'blocklist_queue': Cancel & blocklist bad pre-rename download in queue.\n"
+                "- 'rescue_queue': Smart-import a stuck 'Manual Interaction Required' queue item.\n"
+                "- 'dismiss_alt_order': Leave files untouched & dismiss because TVDB vs AniDB intentionally use different orderings (e.g. Broadcast vs Chronological like Haruhi, DVD vs Aired).\n"
+                "- 'manual_review': Ambiguous, >3 deletions needed, or unsafe to automate.\n\n"
+                f"SHOW: {title} ({atype}) | OPEN ALERTS: {len(items)}\n"
+                f"DRY-RUN REMAP INFO: {json.dumps(remap_info, ensure_ascii=False)}\n"
+                f"SEADEX BEST GROUPS: {json.dumps(seadex_groups, ensure_ascii=False)}\n"
+                f"SAMPLE ALERTS: {json.dumps(samples, ensure_ascii=False)}\n"
+                f"WEB ORDERING CLUES: {json.dumps(web_hits, ensure_ascii=False)}\n"
+                'Respond ONLY with JSON: {"action":"remap_show"|"delete_blocklist_search"|"blocklist_queue"|"rescue_queue"|"dismiss_alt_order"|"manual_review","confidence":0-100,"summary":"1 concise sentence"}'
+            )
+
+            action, conf, summary = "manual_review", 40, "Needs manual review"
+            try:
+                resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
+                    "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
+                    "options": {"temperature": 0.1, "num_ctx": 5120, "num_predict": 300},
+                    "messages": [{"role": "user", "content": prompt}],
+                }, timeout=120)
+                txt = ((resp.get("message") or {}).get("content") or "").strip()
+                m = re.search(r"\{.*\}", txt, re.S)
+                if m:
+                    j = json.loads(m.group(0))
+                    cand = str(j.get("action") or "manual_review")
+                    if cand in ("remap_show", "delete_blocklist_search", "blocklist_queue", "rescue_queue", "dismiss_alt_order", "manual_review"):
+                        action = cand
+                    conf = max(0, min(100, int(j.get("confidence") or 0)))
+                    summary = str(j.get("summary") or "")[:320]
+            except Exception as ex:
+                summary = f"Planner error: {ex}"[:220]
+
+            # Hard safety guardrails
+            payload = {"audit_keys": [x["audit_key"] for x in items]}
+            if action == "remap_show":
+                if remap_info["safe"] <= 0:
+                    action, conf = "manual_review", min(conf, 50)
+                    summary = f"[Guardrail: 0 safe remaps] {summary}"
+                else:
+                    payload["safe_count"] = remap_info["safe"]
+            elif action == "delete_blocklist_search":
+                del_targets = [x for x in post_items if x.get("arr_file_id")]
+                if not del_targets or len(del_targets) > 3:
+                    action, conf = "manual_review", min(conf, 50)
+                    summary = f"[Guardrail: bulk delete >3 files blocked ({len(del_targets)} files)] {summary}"
+                else:
+                    payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in del_targets]
+            elif action == "blocklist_queue" and not pre_items:
+                action, conf = "manual_review", min(conf, 50)
+            elif action == "rescue_queue":
+                if not stuck_items:
+                    action, conf = "manual_review", min(conf, 50)
+                else:
+                    payload["audit_keys"] = [x["audit_key"] for x in stuck_items]
+
+            tkey = f"{atype}|{title}"
+            with db.db_conn() as c:
+                c.execute("""
+                INSERT INTO ai_tasks (task_key, arr_type, title, action, confidence, summary, payload_json, status, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'proposed', CURRENT_TIMESTAMP)
+                ON CONFLICT(task_key) DO UPDATE SET
+                  action=excluded.action, confidence=excluded.confidence, summary=excluded.summary,
+                  payload_json=excluded.payload_json, status='proposed', updated_at=CURRENT_TIMESTAMP
+                """, (tkey, atype, title, action, conf, summary, json.dumps(payload, ensure_ascii=False)))
+            planned += 1
+
+        if used_llm:
+            clients.unload_ollama()
+        msg = f"AI Task Planner finished: proposed safe tasks for {planned} show(s)."
+        config.diag_log("AI_PLAN", msg)
+        config.set_state(progress=msg)
+        return True, msg
+    except Exception as e:
+        config.diag_log("ERROR", f"AI Task Planner failed: {e}")
+        config.set_state(progress=f"AI Planner error: {e}")
+        if used_llm:
+            clients.unload_ollama()
+        return False, str(e)
+    finally:
+        if not config.scan_lock.locked():
+            config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0)
+        config.audit_lock.release()
+
+
+def execute_approved_ai_task(task_key):
+    with db.db_conn() as c:
+        t = c.execute("SELECT * FROM ai_tasks WHERE task_key=?", (task_key,)).fetchone()
+    if not t:
+        raise RuntimeError("AI task not found")
+    act, atype, title = t["action"], t["arr_type"], t["title"]
+    payload = json.loads(t["payload_json"] or "{}")
+
+    if act == "remap_show":
+        threading.Thread(target=execute_sonarr_remap, args=(title,), daemon=True).start()
+        with db.db_conn() as c:
+            c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
+        return f"Approved & started atomic remap for {title}!"
+    if act == "dismiss_alt_order":
+        with db.db_conn() as c:
+            cur = c.execute("UPDATE arr_audits SET status='alt_order', updated_at=CURRENT_TIMESTAMP WHERE status='open' AND title=? AND arr_type=?", (title, atype))
+            c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
+            cnt = cur.rowcount
+        return f"Approved: cleared {cnt} alternate-ordering alert(s) for {title}."
+    if act == "delete_blocklist_search":
+        targets = payload.get("targets") or []
+        if not targets or len(targets) > 3:
+            raise RuntimeError("Task exceeds safe delete limit (max 3 files)")
+        msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=True, blocklist=True) for tg in targets]
+        with db.db_conn() as c:
+            c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
+        return " | ".join(msgs)
+    if act == "blocklist_queue":
+        done = 0
+        for ak in (payload.get("audit_keys") or []):
+            with db.db_conn() as c:
+                r = c.execute("SELECT * FROM arr_audits WHERE audit_key=?", (ak,)).fetchone()
+            if r:
+                blocklist_arr_queue_item(r["arr_type"], queue_id=r["queue_id"], download_id=r["download_id"], release_title=r["actual_label"], audit_key=ak)
+                done += 1
+        with db.db_conn() as c:
+            c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
+        return f"Blocklisted & removed {done} queued grab(s) for {title}."
+    if act == "rescue_queue":
+        msgs = [rescue_stuck_queue_item(ak) for ak in (payload.get("audit_keys") or [])]
+        with db.db_conn() as c:
+            c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
+        return " | ".join(msgs)
+    raise RuntimeError(f"Task action '{act}' requires manual review")
+
+
+def execute_all_safe_nondestructive_tasks():
+    with db.db_conn() as c:
+        tasks = [dict(r) for r in c.execute("SELECT * FROM ai_tasks WHERE status='proposed' AND confidence >= 90 AND action IN ('remap_show', 'dismiss_alt_order') ORDER BY action, title").fetchall()]
+    if not tasks:
+        config.set_state(progress="No safe non-destructive AI tasks (>=90%) to approve.")
+        return
+    dismissed, remaps = 0, []
+    for t in tasks:
+        if t["action"] == "dismiss_alt_order":
+            with db.db_conn() as c:
+                c.execute("UPDATE arr_audits SET status='alt_order', updated_at=CURRENT_TIMESTAMP WHERE status='open' AND title=? AND arr_type=?", (t["title"], t["arr_type"]))
+                c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (t["task_key"],))
+            dismissed += 1
+        elif t["action"] == "remap_show":
+            remaps.append(t)
+    t_start, remapped = time.time(), 0
+    for idx, t in enumerate(remaps, 1):
+        ok, _ = execute_sonarr_remap(t["title"], batch_ctx=(idx, len(remaps), t_start))
+        if ok:
+            remapped += 1
+            with db.db_conn() as c:
+                c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (t["task_key"],))
+    config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0, progress=f"Approved safe AI tasks: {remapped}/{len(remaps)} remapped, {dismissed} alt-order dismissed.")
+
+
+def run_arr_audit(full_library=False, arr_idx=None, cache=None):
+    if not config.audit_lock.acquire(blocking=False):
+        return False, "Audit already running"
+    try:
+        was_running = config.get_state_snapshot().get("running")
+        if not was_running:
+            config.set_state(running=True, stage="audit_full" if full_library else "audit_recent", cur=0, total=0, sub="Checking Sonarr/Radarr queues...", op_started=time.time(), progress="Auditing Sonarr/Radarr queues (Stage 1 Pre-Rename & Stuck Queue)...")
+
+        q_flag, q_bl, q_stuck = scan_arr_queues()
+        mappings.MAPPINGS.refresh_if_needed()
+        mapping_idx = mappings.MAPPINGS
+        arr_idx = arr_idx or clients.ArrIndex(load_history=(not full_library))
+        cache = cache or clients.ScanCache(max_entries=250 if full_library else 0)
+        ignored_titles = _ignored_audit_titles()
+
+        checked, found = 0, 0
+        seen_hash_keys = set()
+
+        if full_library:
+            page = 1
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                while True:
+                    qs = urllib.parse.urlencode([("include", "XRefs"), ("include", "AbsolutePaths"), ("pageSize", 100), ("page", page)])
+                    data = http_pool.shoko_req("GET", f"/api/v3/File?{qs}", timeout=45)
+                    batch = data.get("List", []) if isinstance(data, dict) else (data or [])
+                    if not batch:
+                        break
+                    for res_list in pool.map(lambda f: _audit_single_shoko_file_vs_arr(f, arr_idx, mapping_idx, cache, ignored_titles), batch):
+                        checked += 1
+                        for res in res_list:
+                            seen_hash_keys.add(res["audit_key"])
+                            if upsert_arr_audit(**res):
+                                found += 1
+                    total = data.get("Total", checked) if isinstance(data, dict) else checked
+                    config.set_state(stage="audit_full", cur=checked, total=total, sub=f"Page {page} (4x parallel) • {found} mismatch(es) found", progress=f"Full *Arr Audit: {checked:,} / {total:,} files ({found} issue(s))")
+                    if checked >= total or len(batch) < 100:
+                        break
+                    if page % 5 == 0:
+                        gc.collect()
+                    page += 1
+            with db.db_conn() as c:
+                open_h = c.execute("SELECT audit_key FROM arr_audits WHERE stage='post_hash' AND status='open'").fetchall()
+                stale = [(r["audit_key"],) for r in open_h if r["audit_key"] not in seen_hash_keys]
+                if stale:
+                    c.executemany("DELETE FROM arr_audits WHERE audit_key=?", stale)
+        else:
+            if not was_running:
+                config.set_state(progress="Auditing recent Sonarr/Radarr imports against Shoko ED2K hashes...")
+            recent_fnames = []
+            for atype, limit in (("sonarr", 50), ("radarr", 25)):
+                try:
+                    if (atype == "sonarr" and not config.ANIME_SONARR_URL) or (atype == "radarr" and not config.ANIME_RADARR_URL):
+                        continue
+                    hraw = http_pool.arr_req(atype, "GET", f"/api/v3/history?page=1&pageSize={limit}&sortKey=date&sortDirection=descending", timeout=20)
+                    recs = hraw.get("records", []) if isinstance(hraw, dict) else (hraw or [])
+                    for r in recs:
+                        if str(r.get("eventType") or "").lower() not in ("downloadfolderimported", "3"):
+                            continue
+                        imp = ((r.get("data") or {}).get("importedPath") or "").replace("\\", "/")
+                        bn = os.path.basename(imp) if imp else ""
+                        if bn and bn.lower() not in {x.lower() for x in recent_fnames}:
+                            recent_fnames.append(bn)
+                except Exception as e:
+                    print(f"[WARN] Recent {atype} history audit fetch failed: {e}")
+
+            for bn in recent_fnames[:60]:
+                try:
+                    res = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(bn, safe='')}", timeout=10)
+                    items = res.get("List", []) if isinstance(res, dict) else (res or [])
+                    for it in items[:2]:
+                        full_f = http_pool.shoko_req("GET", f"/api/v3/File/{int(it['ID'])}?include=XRefs&include=AbsolutePaths", timeout=10)
+                        checked += 1
+                        for aud in _audit_single_shoko_file_vs_arr(full_f, arr_idx, mapping_idx, cache, ignored_titles):
+                            if upsert_arr_audit(**aud):
+                                found += 1
+                except Exception:
+                    pass
+
+        msg = f"Arr Audit ({'Full' if full_library else 'Queue+Recent'}): {q_flag} bad grab(s)" + (f" ({q_bl} auto-blocklisted)" if q_bl else "") + (f", {q_stuck} stuck" if q_stuck else "") + f", {found} hash mismatch(es) across {checked:,} file(s)"
+        if not was_running:
+            config.set_state(progress=msg)
+        print(f"[ARR-AUDIT] {msg}")
+        config.diag_log("AUDIT", msg)
+        return True, msg
+    except Exception as e:
+        print(f"[WARN] run_arr_audit failed: {e}")
+        return False, f"Audit error: {e}"
+    finally:
+        if not config.scan_lock.locked():
+            config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0)
+        config.audit_lock.release()

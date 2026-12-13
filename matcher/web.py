@@ -1,0 +1,461 @@
+"""HTTP Server & REST API routes for Shoko AI Matcher v7.0."""
+import json
+import os
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import audit, clients, config, db, engine, http_pool, mappings, signalr, ui
+
+
+def _get_avdump_info():
+    def _fetch():
+        try:
+            avs = http_pool.shoko_req("GET", "/api/v3/AVDump/Status", timeout=4)
+            return f"{'Installed' if avs.get('Installed') else 'Not Installed'} (active={len(avs.get('Sessions') or [])})"
+        except Exception:
+            return "unknown"
+    return config.ttl_cached("avdump_status", 5.0, _fetch)
+
+
+def get_api_state(tab="pending"):
+    clients.check_jellyfin_vram()
+    with db.db_conn() as c:
+        counts = dict(c.execute("SELECT status, count(*) FROM proposals GROUP BY status").fetchall())
+        flagged_cnt = c.execute("SELECT count(*) FROM proposals WHERE status='pending' AND COALESCE(meta_flag,'') != ''").fetchone()[0]
+        audit_open_cnt = c.execute("SELECT count(*) FROM arr_audits WHERE status='open'").fetchone()[0]
+        ov_cnt = c.execute("SELECT count(*) FROM overrides").fetchone()[0]
+        rows, ai_tasks_map, remap_hist = [], {}, []
+        if tab in ("pending", "approved", "ignored", "anidb_upgraded"):
+            rows = [dict(r) for r in c.execute("SELECT * FROM proposals WHERE status=? ORDER BY COALESCE(series_name,'zzz'), confidence DESC, filename", (tab,)).fetchall()]
+        elif tab == "audit":
+            remap_hist = db.list_remap_history(10)
+            for t in c.execute("SELECT * FROM ai_tasks WHERE status='proposed'"):
+                ai_tasks_map[t["task_key"]] = dict(t)
+            rows = [dict(r) for r in c.execute("""
+                SELECT * FROM arr_audits
+                WHERE status IN ('open', 'blocklisted', 'deleted', 'alt_order', 'remapped', 'rescued')
+                ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END,
+                         CASE severity WHEN 'blatant' THEN 0 ELSE 1 END,
+                         updated_at DESC
+                LIMIT 2000
+            """).fetchall()]
+        elif tab == "overrides":
+            rows = [dict(r) for r in c.execute("SELECT * FROM overrides ORDER BY id DESC").fetchall()]
+
+    if tab == "manual":
+        try:
+            for f in clients.get_shoko_files("ManualLinks"):
+                fid = int(f["ID"])
+                locs = f.get("Locations") or []
+                rp = (locs[0].get("RelativePath") or locs[0].get("AbsolutePath") or f"File#{fid}") if locs else f"File#{fid}"
+                rows.append({"file_id": fid, "rel_path": rp})
+        except Exception as e:
+            rows = [{"file_id": 0, "rel_path": f"Error loading manual links: {e}"}]
+
+    return {
+        "version": config.VERSION, "model": config.OLLAMA_MODEL, "vram_limit_mb": config.VRAM_PAUSE_MB,
+        "anibridge_edges": mappings.MAPPINGS.anibridge_edges,
+        "state": config.get_state_snapshot(), "avdump": _get_avdump_info(),
+        "settings": {
+            "auto_approve_tier1": db.get_setting("auto_approve_tier1", "true").lower() == "true",
+            "auto_blocklist_arr": db.get_setting("auto_blocklist_arr", "false").lower() == "true",
+        },
+        "counts": {
+            "pending": counts.get("pending", 0), "approved": counts.get("approved", 0),
+            "anidb_upgraded": counts.get("anidb_upgraded", 0), "ignored": counts.get("ignored", 0),
+            "flagged": flagged_cnt, "audit": audit_open_cnt, "overrides": ov_cnt,
+        },
+        "tab": tab, "rows": rows, "ai_tasks": ai_tasks_map, "remap_history": remap_hist,
+    }
+
+
+def run_health_check():
+    checks = []
+    def _probe(name, fn):
+        t0 = time.monotonic()
+        try:
+            detail = fn()
+            checks.append({"name": name, "ok": True, "ms": round((time.monotonic() - t0) * 1000), "detail": str(detail)})
+        except Exception as e:
+            checks.append({"name": name, "ok": False, "ms": round((time.monotonic() - t0) * 1000), "detail": str(e)[:180]})
+
+    _probe("Shoko Server", lambda: f"v{http_pool.shoko_req('GET', '/api/v3/Init/Version', timeout=5).get('Server', {}).get('Version', '?')} (SignalR={'Live' if config.get_state_snapshot().get('signalr_connected') else 'Offline'})")
+    if config.ANIME_SONARR_URL:
+        _probe("anime-sonarr", lambda: f"v{http_pool.arr_req('sonarr', 'GET', '/api/v3/system/status', timeout=5).get('version', '?')}")
+    if config.ANIME_RADARR_URL:
+        _probe("anime-radarr", lambda: f"v{http_pool.arr_req('radarr', 'GET', '/api/v3/system/status', timeout=5).get('version', '?')}")
+    _probe("Ollama LLM", lambda: (lambda d: f"{config.OLLAMA_MODEL} ({'installed' if any(m.get('name','').startswith(config.OLLAMA_MODEL) for m in (d.get('models') or [])) else 'NOT FOUND!'})")(http_pool.http_json("GET", f"{config.OLLAMA_URL}/api/tags", timeout=5)))
+    if config.JELLYFIN_URL:
+        _probe("Jellyfin", lambda: f"Connected (VRAM ~{clients.check_jellyfin_vram(force=True)[0]} MiB)")
+    if config.SEARXNG_URL:
+        _probe("SearXNG", lambda: f"OK ({len(http_pool.http_json('GET', f'{config.SEARXNG_URL}/search?q=anime&format=json', timeout=6).get('results') or [])} results)")
+    _probe("SeaDex (releases.moe)", lambda: f"OK ({len(http_pool.http_json('GET', 'https://releases.moe/api/collections/entries/records?perPage=1', timeout=6).get('items') or [])} record)")
+
+    mounts = {}
+    for mp in ("/data", "/anime", "/Anime Movies"):
+        mounts[mp] = {"exists": os.path.isdir(mp), "writable": os.access(mp, os.W_OK) if os.path.isdir(mp) else False}
+    rss_mb = None
+    try:
+        for ln in open("/proc/self/status", "r"):
+            if ln.startswith("VmRSS:"):
+                rss_mb = round(int(ln.split()[1]) / 1024.0, 1)
+                break
+    except Exception:
+        pass
+    ab_age_h = round((time.time() - os.path.getmtime(config.ANIBRIDGE_PATH)) / 3600.0, 1) if os.path.exists(config.ANIBRIDGE_PATH) else None
+    return {
+        "version": config.VERSION, "checks": checks, "mounts": mounts,
+        "rss_mb": rss_mb, "db_mb": round(os.path.getsize(config.DB_PATH) / (1024 * 1024), 2) if os.path.exists(config.DB_PATH) else 0,
+        "anibridge_edges": mappings.MAPPINGS.anibridge_edges, "anibridge_age_h": ab_age_h,
+    }
+
+
+def queue_watcher_loop():
+    """Lightweight 2-minute watcher for stuck Manual Import downloads & missed bad grabs."""
+    time.sleep(35)
+    while True:
+        try:
+            if not config.scan_lock.locked() and not config.audit_lock.locked():
+                fl, bl, st = audit.scan_arr_queues()
+                if fl or bl or st:
+                    config.diag_log("QUEUE_WATCH", f"2m watcher: {fl} bad grab(s), {bl} auto-blocklisted, {st} stuck")
+        except Exception as e:
+            print(f"[WARN] Queue watcher error: {e}")
+        time.sleep(120)
+
+
+class WebHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send_json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        if parsed.path == "/api/state":
+            tab = (qs.get("tab") or ["pending"])[0]
+            if tab not in ("pending", "audit", "overrides", "approved", "anidb_upgraded", "ignored", "manual"):
+                tab = "pending"
+            self._send_json(200, get_api_state(tab))
+            return
+        if parsed.path == "/api/shoko/search":
+            q = (qs.get("q") or [""])[0].strip()
+            is_global = (qs.get("global") or ["0"])[0] in ("1", "true", "yes")
+            self._send_json(200, {"items": clients.shoko_search_series(q, local_only=(not is_global)) if q else []})
+            return
+        if parsed.path == "/api/shoko/episodes":
+            sid_raw = (qs.get("series_id") or [""])[0]
+            if not sid_raw.isdigit():
+                self._send_json(400, {"error": "Invalid series_id"})
+                return
+            try:
+                self._send_json(200, {"series_id": int(sid_raw), "episodes": clients.shoko_list_episodes(int(sid_raw))})
+            except Exception as e:
+                self._send_json(500, {"error": str(e), "episodes": []})
+            return
+        if parsed.path == "/api/audit/remap_preview":
+            is_all = (qs.get("all") or ["0"])[0] in ("1", "true")
+            title = (qs.get("series") or [""])[0].strip()
+            try:
+                self._send_json(200, audit.build_all_remap_preview() if is_all else audit.build_remap_plan(title))
+            except Exception as e:
+                self._send_json(500, {"error": str(e), "mount_ok": False, "plan": [], "skipped": []})
+            return
+        if parsed.path == "/api/health":
+            self._send_json(200, run_health_check())
+            return
+        if parsed.path == "/api/debug/report":
+            n_tr = (qs.get("traces") or ["15"])[0]
+            dl = (qs.get("download") or ["0"])[0] in ("1", "true")
+            rep = engine.build_debug_report(int(n_tr) if n_tr.isdigit() else 15)
+            body = json.dumps(rep, indent=2, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            if dl:
+                self.send_header("Content-Disposition", f'attachment; filename="shoko-matcher-debug-{time.strftime("%Y%m%d-%H%M")}.json"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if parsed.path.startswith("/api/trace/"):
+            arg = parsed.path.split("/api/trace/", 1)[1].strip("/")
+            with db.db_conn() as c:
+                if arg == "failed":
+                    rows = c.execute("SELECT t.trace_json FROM traces t JOIN proposals p ON p.file_id=t.file_id WHERE p.status='pending' AND p.confidence < 90 ORDER BY t.updated_at DESC LIMIT 10").fetchall()
+                    out = [json.loads(r["trace_json"]) for r in rows]
+                elif arg.isdigit():
+                    row = c.execute("SELECT trace_json FROM traces WHERE file_id=?", (int(arg),)).fetchone()
+                    out = json.loads(row["trace_json"]) if row else {"error": "No trace recorded yet"}
+                else:
+                    out = {"error": "Use /api/trace/<file_id> or /api/trace/failed"}
+            body = json.dumps(out, indent=2, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        body = ui.UI_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode("utf-8", errors="replace")
+        form = urllib.parse.parse_qs(raw)
+
+        if self.path.split("?", 1)[0] == "/webhook/arr":
+            try:
+                body = json.loads(raw) if raw.strip() else {}
+            except Exception:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
+            ev = str(body.get("eventType") or body.get("event") or "Import")
+            if ev.lower() == "test":
+                self._send_json(200, {"ok": True, "msg": f"Shoko AI Matcher v{config.VERSION} webhook test OK"})
+                return
+            if ev.lower() == "grab":
+                self._send_json(200, {"ok": True, "msg": audit.handle_arr_grab_webhook(body)})
+                return
+            title = (body.get("series") or {}).get("title") or (body.get("movie") or {}).get("title") or ev
+            fnames = []
+            for key in ("movieFile", "episodeFile"):
+                obj = body.get(key)
+                if isinstance(obj, dict) and (obj.get("relativePath") or obj.get("path")):
+                    fnames.append(obj.get("relativePath") or obj.get("path"))
+            for obj in (body.get("episodeFiles") or []):
+                if isinstance(obj, dict) and (obj.get("relativePath") or obj.get("path")):
+                    fnames.append(obj.get("relativePath") or obj.get("path"))
+            engine.schedule_webhook_scan(f"{ev}: {str(title)[:35]}", filenames=fnames)
+            print(f"[WEBHOOK] {ev} ({title}) -> tracking {len(fnames)} file(s) until Shoko finishes hashing")
+            self._send_json(200, {"ok": True, "msg": f"Waiting for Shoko to hash {len(fnames) or 1} file(s) ({ev})"})
+            return
+
+        if self.path == "/api/shoko/import_anidb":
+            try:
+                aid = int(form["anidb_id"][0])
+                sid, sname = clients.shoko_ensure_anidb_series(aid)
+                eps = clients.shoko_list_episodes(sid)
+                self._send_json(200, {"series_id": sid, "name": sname, "episodes": eps, "msg": f"Imported AniDB #{aid} -> {sname} ({len(eps)} eps)"})
+            except Exception as e:
+                self._send_json(500, {"error": str(e)})
+            return
+
+        msg = ""
+        try:
+            fid = int(form["file_id"][0]) if "file_id" in form and form["file_id"][0] else None
+            if self.path == "/scan":
+                threading.Thread(target=engine.run_scan, args=(False,), daemon=True).start()
+                msg = "Started background scan + *Arr Guard audit."
+            elif self.path == "/scan_all":
+                threading.Thread(target=engine.run_scan, args=(True,), daemon=True).start()
+                msg = "Started full re-analysis of all pending files."
+            elif self.path == "/audit_arr":
+                full = (form.get("full") or ["0"])[0] in ("1", "true")
+                threading.Thread(target=audit.run_arr_audit, args=(full,), daemon=True).start()
+                msg = "Started Full Library Audit..." if full else "Started Queue + Recent Imports Audit..."
+            elif self.path == "/audit_remap":
+                if (form.get("all") or ["0"])[0] in ("1", "true"):
+                    threading.Thread(target=audit.execute_all_sonarr_remaps, daemon=True).start()
+                    msg = "Started atomic lossless remap across all safe shows!"
+                else:
+                    title = (form.get("series") or [""])[0].strip()
+                    threading.Thread(target=audit.execute_sonarr_remap, args=(title,), daemon=True).start()
+                    msg = f"Started atomic lossless remap for '{title}'!"
+            elif self.path == "/audit_undo_remap":
+                hid = int((form.get("history_id") or ["0"])[0])
+                threading.Thread(target=audit.undo_sonarr_remap, args=(hid,), daemon=True).start()
+                msg = f"Started atomic undo for remap #{hid} — watch progress bar!"
+            elif self.path == "/audit_dismiss_show":
+                title = (form.get("series") or [""])[0].strip()
+                atype = (form.get("arr_type") or [""])[0].strip()
+                with db.db_conn() as c:
+                    cnt = c.execute("UPDATE arr_audits SET status='dismissed', updated_at=CURRENT_TIMESTAMP WHERE status='open' AND title=? AND arr_type=?", (title, atype)).rowcount
+                msg = f"Dismissed {cnt} alert(s) for {title}."
+            elif self.path == "/audit_blocklist":
+                akey = (form.get("audit_key") or [""])[0]
+                with db.db_conn() as c:
+                    r = c.execute("SELECT * FROM arr_audits WHERE audit_key=?", (akey,)).fetchone()
+                if not r:
+                    raise RuntimeError("Audit entry not found")
+                qid = audit.blocklist_arr_queue_item(r["arr_type"], queue_id=r["queue_id"], download_id=r["download_id"], release_title=r["actual_label"], audit_key=akey)
+                msg = f"Removed & blocklisted {r['arr_type']} queue #{qid} ({r['title']})."
+            elif self.path == "/audit_rescue_queue":
+                akey = (form.get("audit_key") or [""])[0]
+                msg = audit.rescue_stuck_queue_item(akey)
+            elif self.path == "/audit_delete_file":
+                akey = (form.get("audit_key") or [""])[0]
+                with db.db_conn() as c:
+                    r = c.execute("SELECT * FROM arr_audits WHERE audit_key=?", (akey,)).fetchone()
+                if not r:
+                    raise RuntimeError("Audit entry not found")
+                msg = audit.delete_arr_bad_file(r["arr_type"], r["arr_file_id"], audit_key=akey, trigger_search=False, blocklist=True)
+            elif self.path == "/audit_delete_search":
+                akey = (form.get("audit_key") or [""])[0]
+                with db.db_conn() as c:
+                    r = c.execute("SELECT * FROM arr_audits WHERE audit_key=?", (akey,)).fetchone()
+                if not r:
+                    raise RuntimeError("Audit entry not found")
+                msg = audit.delete_arr_bad_file(r["arr_type"], r["arr_file_id"], audit_key=akey, trigger_search=True, blocklist=True)
+            elif self.path == "/audit_dismiss":
+                akey = (form.get("audit_key") or [""])[0]
+                with db.db_conn() as c:
+                    c.execute("UPDATE arr_audits SET status='dismissed', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (akey,))
+                msg = "Dismissed audit alert."
+            elif self.path == "/audit_clear_resolved":
+                with db.db_conn() as c:
+                    c.execute("DELETE FROM arr_audits WHERE status IN ('blocklisted', 'deleted', 'alt_order', 'remapped', 'rescued')")
+                msg = "Cleared resolved audit entries."
+            elif self.path == "/ai_plan_tasks":
+                only_t = (form.get("series") or [""])[0].strip() or None
+                threading.Thread(target=audit.run_ai_task_planner, args=(only_t,), daemon=True).start()
+                msg = f"Started AI Safe Task Planner ({only_t or 'all open shows'})!"
+            elif self.path == "/ai_approve_task":
+                msg = audit.execute_approved_ai_task((form.get("task_key") or [""])[0].strip())
+            elif self.path == "/ai_approve_safe":
+                threading.Thread(target=audit.execute_all_safe_nondestructive_tasks, daemon=True).start()
+                msg = "Approving all safe non-destructive AI tasks (>=90%)..."
+            elif self.path == "/override_add":
+                rt = (form.get("rule_type") or [""])[0].strip()
+                title = (form.get("title") or [""])[0].strip()
+                def _opt_int(k):
+                    v = (form.get(k) or [""])[0].strip()
+                    return int(v) if v.lstrip("-").isdigit() else None
+                db.add_override(rt, title=title, tvdb_id=_opt_int("tvdb_id"), tmdb_id=_opt_int("tmdb_id"), season=_opt_int("season"), anidb_id=_opt_int("anidb_id"), ep_offset=_opt_int("ep_offset") or 0, note=(form.get("note") or [""])[0])
+                if rt == "ignore_audit" and title:
+                    with db.db_conn() as c:
+                        c.execute("UPDATE arr_audits SET status='dismissed', updated_at=CURRENT_TIMESTAMP WHERE status='open' AND LOWER(title)=LOWER(?)", (title,))
+                msg = f"Saved override ({rt}) for {title or 'ID rule'}."
+            elif self.path == "/override_delete":
+                db.delete_override(int((form.get("id") or ["0"])[0]))
+                msg = "Deleted override."
+            elif self.path == "/set_setting":
+                k, v = (form.get("k") or [""])[0], (form.get("v") or [""])[0]
+                db.set_setting(k, v)
+                msg = f"Saved {k} = {v}"
+            elif self.path == "/manual_link" and fid:
+                sid = int(form["series_id"][0])
+                sname = (form.get("series_name") or [""])[0].strip()
+                eids = sorted({int(x.strip()) for x in (form.get("episode_ids") or [""])[0].split(",") if x.strip().isdigit()})
+                if not eids:
+                    raise ValueError("No valid episode_ids provided")
+                http_pool.shoko_req("POST", f"/api/v3/File/{fid}/Link", payload={"EpisodeIDs": eids})
+                ep_map = {}
+                try:
+                    for e in clients.shoko_list_episodes(sid):
+                        ep_map[e["episode_id"]] = f"{e['type']} {e['number']} - {e['title']}".strip(" -")
+                except Exception:
+                    pass
+                if not sname:
+                    try:
+                        sname = http_pool.shoko_req("GET", f"/api/v3/Series/{sid}", timeout=10).get("Name") or f"Series #{sid}"
+                    except Exception:
+                        sname = f"Series #{sid}"
+                label = " + ".join(ep_map.get(eid, f"Ep#{eid}") for eid in eids)
+                with db.db_conn() as c:
+                    prev = c.execute("SELECT rel_path, series_name, episode_label, confidence, source FROM proposals WHERE file_id=?", (fid,)).fetchone()
+                    if prev:
+                        c.execute("INSERT INTO feedback_log (file_id, action, rel_path, prev_series, prev_episode, prev_conf, prev_source, new_series, new_episode) VALUES (?, 'manual_pick', ?, ?, ?, ?, ?, ?, ?)",
+                                  (fid, prev["rel_path"], prev["series_name"], prev["episode_label"], prev["confidence"], prev["source"], sname, label))
+                        c.execute("UPDATE proposals SET series_id=?, series_name=?, episode_id=?, episode_ids_json=?, anidb_id=NULL, range_start=NULL, range_end=NULL, episode_label=?, confidence=100, source='Manual Pick', meta_flag='', reason='Manually linked via Episode Picker', status='approved', updated_at=CURRENT_TIMESTAMP WHERE file_id=?",
+                                  (sid, sname, eids[0], json.dumps(eids), label, fid))
+                    else:
+                        c.execute("INSERT INTO proposals (file_id, rel_path, filename, series_id, series_name, episode_id, episode_ids_json, episode_label, confidence, source, meta_flag, reason, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 100, 'Manual Pick', '', 'Manually linked via Episode Picker', 'approved', CURRENT_TIMESTAMP)",
+                                  (fid, f"File#{fid}", f"File#{fid}", sid, sname, eids[0], json.dumps(eids), label))
+                msg = f"Manually linked File #{fid} -> {sname} ({label})"
+            elif self.path == "/avdump_all":
+                cnt = sum(1 for f in clients.get_shoko_files("Unrecognized") if clients.queue_avdump_file(int(f["ID"]), force=True))
+                msg = f"Queued {cnt} unrecognized file(s) for AVDump."
+            elif self.path == "/avdump_one" and fid:
+                clients.queue_avdump_file(fid, force=True)
+                msg = f"Queued AVDump for File #{fid}."
+            elif self.path == "/rescan_manual_all":
+                tm, qm, _ = clients.rescan_manual_links(force_all=True)
+                msg = f"Queued {qm}/{tm} manual link(s) for AniDB hash check."
+            elif self.path == "/rescan_manual_one" and fid:
+                http_pool.shoko_req("POST", f"/api/v3/File/{fid}/Rescan?priority=true")
+                msg = f"Queued AniDB hash check for File #{fid}."
+            elif self.path == "/unlink_manual" and fid:
+                http_pool.shoko_req("DELETE", f"/api/v3/File/{fid}/Link")
+                msg = f"Unlinked File #{fid}."
+            elif self.path == "/import_anidb":
+                aid = int(form["anidb_id"][0])
+                sid, sname = clients.shoko_ensure_anidb_series(aid)
+                threading.Thread(target=engine.run_scan, args=(True,), daemon=True).start()
+                msg = f"Imported AniDB #{aid} -> Shoko #{sid} ({sname}) & started re-analysis!"
+            elif self.path == "/approve" and fid:
+                with db.db_conn() as c:
+                    r = c.execute("SELECT * FROM proposals WHERE file_id=?", (fid,)).fetchone()
+                if r:
+                    msg = engine.approve_proposal_row(r)
+                    with db.db_conn() as c:
+                        c.execute("UPDATE proposals SET status='approved', updated_at=CURRENT_TIMESTAMP WHERE file_id=?", (fid,))
+            elif self.path == "/approve_high":
+                with db.db_conn() as c:
+                    rows = c.execute("SELECT * FROM proposals WHERE status='pending' AND confidence >= 95 AND COALESCE(meta_flag,'') != 'wrong_metadata' AND (episode_id IS NOT NULL OR (anidb_id IS NOT NULL AND range_start IS NOT NULL))").fetchall()
+                ok, skipped, failed, used_eids, used_ranges, approved_ids = 0, 0, 0, set(), set(), []
+                for r in rows:
+                    eids = json.loads(r["episode_ids_json"]) if r["episode_ids_json"] else ([int(r["episode_id"])] if r["episode_id"] else [])
+                    rng_key = (r["anidb_id"], r["range_start"], r["range_end"] or r["range_start"]) if (not eids and r["anidb_id"] and r["range_start"]) else None
+                    if (eids and any(e in used_eids for e in eids)) or (rng_key and rng_key in used_ranges):
+                        skipped += 1
+                        continue
+                    try:
+                        engine.approve_proposal_row(r)
+                        used_eids.update(eids)
+                        if rng_key:
+                            used_ranges.add(rng_key)
+                        approved_ids.append((r["file_id"],))
+                        ok += 1
+                    except Exception as ex:
+                        failed += 1
+                        print(f"[WARN] approve_high failed for File #{r['file_id']}: {ex}")
+                if approved_ids:
+                    with db.db_conn() as c:
+                        c.executemany("UPDATE proposals SET status='approved', updated_at=CURRENT_TIMESTAMP WHERE file_id=?", approved_ids)
+                msg = f"Approved & linked {ok} high-confidence (>=95%) file(s)." + (f" (Skipped {skipped} dup)" if skipped else "") + (f" ({failed} failed)" if failed else "")
+            elif self.path == "/undo" and fid:
+                http_pool.shoko_req("DELETE", f"/api/v3/File/{fid}/Link")
+                with db.db_conn() as c:
+                    prev = c.execute("SELECT rel_path, series_name, episode_label, confidence, source FROM proposals WHERE file_id=?", (fid,)).fetchone()
+                    if prev:
+                        c.execute("INSERT INTO feedback_log (file_id, action, rel_path, prev_series, prev_episode, prev_conf, prev_source) VALUES (?, 'undo', ?, ?, ?, ?, ?)",
+                                  (fid, prev["rel_path"], prev["series_name"], prev["episode_label"], prev["confidence"], prev["source"]))
+                    c.execute("UPDATE proposals SET status='pending', updated_at=CURRENT_TIMESTAMP WHERE file_id=?", (fid,))
+                msg = f"Unlinked File #{fid} and moved back to Pending."
+            elif self.path == "/rescan" and fid:
+                http_pool.shoko_req("POST", f"/api/v3/File/{fid}/Rescan?priority=true")
+                msg = f"Queued AniDB hash rescan for File #{fid}."
+            elif self.path == "/ignore" and fid:
+                with db.db_conn() as c:
+                    c.execute("UPDATE proposals SET status='ignored', updated_at=CURRENT_TIMESTAMP WHERE file_id=?", (fid,))
+                msg = f"Ignored File #{fid}."
+            elif self.path == "/requeue" and fid:
+                with db.db_conn() as c:
+                    c.execute("UPDATE proposals SET status='pending', updated_at=CURRENT_TIMESTAMP WHERE file_id=?", (fid,))
+                msg = f"Moved File #{fid} back to Pending."
+        except Exception as e:
+            msg = f"Action failed: {e}"
+        self._send_json(200, {"msg": msg})
+
+
+def start_server():
+    db.init_db()
+    threading.Thread(target=engine.scheduler_loop, daemon=True).start()
+    threading.Thread(target=queue_watcher_loop, daemon=True).start()
+    signalr.start_signalr_listener()
+    print(f"shoko-ai-matcher v{config.VERSION} ready on http://0.0.0.0:{config.PORT} (model={config.OLLAMA_MODEL}, vram_budget={config.VRAM_PAUSE_MB}MiB)")
+    ThreadingHTTPServer(("0.0.0.0", config.PORT), WebHandler).serve_forever()

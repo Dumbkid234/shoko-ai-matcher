@@ -1,0 +1,87 @@
+import os
+import socket
+import threading
+import time
+
+# Force IPv4-only DNS resolution (IPv4-only ISP & Docker bridge)
+_orig_getaddrinfo = socket.getaddrinfo
+def _ipv4_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
+socket.getaddrinfo = _ipv4_getaddrinfo
+
+VERSION = "7.1"
+SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
+SHOKO_KEY = os.environ["SHOKO_API_KEY"]
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:8b")
+ANIME_SONARR_URL = os.environ.get("ANIME_SONARR_URL", "").rstrip("/")
+ANIME_SONARR_KEY = os.environ.get("ANIME_SONARR_API_KEY", "")
+ANIME_RADARR_URL = os.environ.get("ANIME_RADARR_URL", "").rstrip("/")
+ANIME_RADARR_KEY = os.environ.get("ANIME_RADARR_API_KEY", "")
+JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "").rstrip("/")
+JELLYFIN_KEY = os.environ.get("JELLYFIN_API_KEY", "")
+SEARXNG_URL = os.environ.get("SEARXNG_URL", "http://SearXNG:8080").rstrip("/")
+VRAM_PAUSE_MB = int(os.environ.get("VRAM_PAUSE_THRESHOLD_MB", "1100"))
+AUTO_AVDUMP = os.environ.get("AUTO_AVDUMP", "true").lower() == "true"
+PRE_RESCAN_COOLDOWN_HOURS = float(os.environ.get("PRE_RESCAN_COOLDOWN_HOURS", "12"))
+SCAN_HOURS = float(os.environ.get("SCAN_INTERVAL_HOURS", "6"))
+WEBHOOK_DELAY_SEC = int(os.environ.get("WEBHOOK_DELAY_SEC", "90"))
+WEBHOOK_MAX_WAIT_SEC = int(os.environ.get("WEBHOOK_MAX_WAIT_SEC", "900"))
+PORT = int(os.environ.get("PORT", "8766"))
+
+DB_PATH = "/data/queue.db"
+ANIBRIDGE_PATH = "/data/anibridge_mappings.min.json"
+ANIBRIDGE_URL = "https://github.com/anibridge/anibridge-mappings/releases/latest/download/mappings.min.json"
+ANIME_IDS_PATH = "/data/anime_ids.json"
+ANIME_IDS_URL = "https://raw.githubusercontent.com/Kometa-Team/Anime-IDs/master/anime_ids.json"
+
+TIER1_SOURCES = {"AniBridge+Arr", "Override+Arr", "IDs+Arr", "IDs+Arr ±1d", "Arr Title", "Auto-Import+Arr"}
+ALLOWED_SETTINGS = {"auto_approve_tier1", "auto_blocklist_arr"}
+
+scan_lock = threading.Lock()
+audit_lock = threading.Lock()
+state_lock = threading.Lock()
+scan_state = {
+    "running": False, "paused_vram": False, "jf_vram_mb": 0, "jf_transcodes": 0,
+    "last_run": None, "progress": "Idle", "last_error": None,
+    "stage": "", "cur": 0, "total": 0, "sub": "", "op_started": 0.0, "signalr_connected": False,
+}
+
+_ttl_cache_lock = threading.Lock()
+_ttl_cache = {}
+_diag_lock = threading.Lock()
+_diag_logs = []
+
+
+def set_state(**kwargs):
+    with state_lock:
+        scan_state.update(kwargs)
+
+
+def get_state_snapshot():
+    with state_lock:
+        return dict(scan_state)
+
+
+def ttl_cached(key, ttl_sec, fn):
+    now = time.monotonic()
+    with _ttl_cache_lock:
+        entry = _ttl_cache.get(key)
+        if entry and (now - entry[0]) < ttl_sec:
+            return entry[1]
+    val = fn()
+    with _ttl_cache_lock:
+        _ttl_cache[key] = (now, val)
+    return val
+
+
+def diag_log(level, msg):
+    with _diag_lock:
+        _diag_logs.append({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "level": level, "msg": str(msg)[:300]})
+        if len(_diag_logs) > 80:
+            del _diag_logs[:-80]
+
+
+def get_diag_logs(limit=40):
+    with _diag_lock:
+        return list(_diag_logs[-limit:])
