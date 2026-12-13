@@ -805,7 +805,7 @@ def build_remap_plan(series_title):
         audit_rows = [dict(r) for r in c.execute("SELECT * FROM arr_audits WHERE status='open' AND stage='post_hash' AND arr_type='sonarr' AND title=?", (series_title,)).fetchall()]
     if not audit_rows:
         return {"error": f"No open Sonarr audit rows found for '{series_title}'", "mount_ok": False, "plan": [], "skipped": []}
-    sers = http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=30) or []
+    sers = clients.sonarr_series_list()
     series = next((s for s in sers if s.get("title") == series_title), None)
     if not series:
         return {"error": f"Series '{series_title}' not found in Sonarr", "mount_ok": False, "plan": [], "skipped": []}
@@ -1245,7 +1245,7 @@ def execute_all_sonarr_remaps():
 
 def build_cross_series_plan(source_title, items):
     mappings.MAPPINGS.refresh_if_needed()
-    sers = http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=20) or []
+    sers = clients.sonarr_series_list()
     src_ser = next((s for s in sers if s.get("title") == source_title), None)
     if not src_ser:
         return None
@@ -1620,11 +1620,17 @@ def run_ai_task_planner(only_title=None):
             elif action == "delete_extra_dup":
                 cand_fid = inv_extra.get("delete_arr_file_id")
                 dup_cands = [x for x in dup_same_items if x.get("arr_file_id")]
-                chosen = next((x for x in dup_cands if cand_fid and int(x["arr_file_id"]) == int(cand_fid)), dup_cands[0] if len(dup_cands) == 1 else None)
+                chosen = next((x for x in dup_cands if cand_fid and int(x["arr_file_id"]) == int(cand_fid)), None)
+                if chosen is None and not cand_fid and len(dup_cands) == 1:
+                    chosen = dup_cands[0]
                 if not chosen:
+                    # e.g. xxxHOLiC: the model argued for deleting the copy the audit keeps
                     action, conf = "manual_review", min(conf, 55)
+                    summary = f"[Guardrail: AI picked a file that is not the audit's extra copy; compare both copies yourself] {summary}"
                 else:
                     payload["targets"] = [{"audit_key": chosen["audit_key"], "arr_file_id": int(chosen["arr_file_id"])}]
+                    # Deterministic text: the model's own wording has contradicted the file actually deleted
+                    summary = f"Delete the extra copy in {chosen.get('target_label') or 'this slot'} (Sonarr file #{int(chosen['arr_file_id'])}). Audit: {chosen.get('reason') or ''}"
             elif action == "propose_override":
                 radarr_yr_conflict = False
                 if atype == "radarr" and post_items:
@@ -1687,6 +1693,7 @@ def execute_approved_ai_task(task_key):
         raise RuntimeError("AI task not found")
     act, atype, title = t["action"], t["arr_type"], t["title"]
     payload = json.loads(t["payload_json"] or "{}")
+    clients.invalidate_arr_lists()   # plans must see Sonarr/Radarr exactly as they are now
 
     if act == "remap_show":
         # Runs inside the job queue; only mark executed when the remap really succeeded
@@ -1932,7 +1939,7 @@ def _audit_duplicate_episode_groups(ep_groups, arr_idx, mapping_idx, cache, igno
                 keeper = good[0]
                 for extra in good[1:]:
                     same_slot = extra["tlbl"].split(" - ")[0] == keeper["tlbl"].split(" - ")[0]
-                    why = (f"Duplicate files linked to same Shoko episode ({ep_lbl}): keeping larger {keeper['fn'][:80]} or delete this extra copy."
+                    why = (f"Duplicate files linked to same Shoko episode ({ep_lbl}): keeping {keeper['fn'][:80]}; this extra copy can be deleted."
                            if same_slot else
                            f"Two different slots hold {ep_lbl}: {keeper['tlbl']} matches it best (score {keeper['score']} vs {extra['score']}). This slot ({extra['tlbl']}) likely holds the wrong file; verify before deleting.")
                     hits.append({

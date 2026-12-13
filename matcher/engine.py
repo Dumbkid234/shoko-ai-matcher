@@ -751,6 +751,47 @@ def _persist_result(fid, rel_path, filename, match, row_status, row_source, trac
         c.execute("DELETE FROM traces WHERE file_id NOT IN (SELECT file_id FROM traces ORDER BY updated_at DESC LIMIT 200)")
 
 
+_RE_FILE_SE = re.compile(r"S(\d{1,2})E(\d{1,4})(?:\s*-\s*(\d{1,4}))?", re.I)
+_RE_GENERIC_LABEL = re.compile(r"^Episode (\d+) - (?:Episode \d+|TBA|TBD)?$", re.I)
+
+
+def _suspect_generic_links(limit=40):
+    """Linked files whose Shoko episode only has a placeholder title and whose number disagrees with the
+    filename (SxxEyy / absolute). These are the date-only mismatches from before v8.3."""
+    out = []
+    try:
+        with db.db_conn() as c:
+            rows = c.execute("SELECT file_id, rel_path, episode_label, source, status FROM proposals WHERE status IN ('approved','pending') AND source LIKE 'IDs+Arr%'").fetchall()
+    except Exception:
+        return out
+    for r in rows:
+        m_l = _RE_GENERIC_LABEL.match((r["episode_label"] or "").strip())
+        m_f = _RE_FILE_SE.search(os.path.basename(r["rel_path"] or ""))
+        if not m_l or not m_f:
+            continue
+        nums = {int(m_f.group(2))} | ({int(m_f.group(3))} if m_f.group(3) else set())
+        if int(m_l.group(1)) not in nums:
+            out.append({"file_id": r["file_id"], "status": r["status"], "rel_path": r["rel_path"], "linked_to": r["episode_label"], "source": r["source"]})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _apply_undo_memory(fid, match):
+    """User undid this exact file->episode link before: keep it out of auto/bulk approval."""
+    try:
+        with db.db_conn() as c:
+            undone = {r["prev_episode"] for r in c.execute("SELECT prev_episode FROM feedback_log WHERE action='undo' AND file_id=?", (int(fid),))}
+    except Exception:
+        return match
+    if match.get("episode_label") and match["episode_label"] in undone:
+        match = dict(match)
+        match["confidence"] = min(int(match.get("confidence") or 0), 60)
+        match["meta_flag"] = match.get("meta_flag") or "user_undone"
+        match["reason"] = f"[You undid this exact link before: check it] {match.get('reason') or ''}"
+    return match
+
+
 def _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache):
     row_status, row_source = "pending", match["source"]
     eids = match.get("episode_ids") or []
@@ -976,6 +1017,7 @@ def run_scan(force_rescan_pending=False):
                     pass1_imported = True
                 if match is not None:
                     det_count += 1
+                    match = _apply_undo_memory(fid, match)
                     row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)
                     if did_auto:
                         auto_linked += 1
@@ -994,6 +1036,7 @@ def run_scan(force_rescan_pending=False):
                     match, _ = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
                     if match is not None:
                         det_count += 1
+                        match = _apply_undo_memory(fid, match)
                         row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)
                         if did_auto:
                             auto_linked += 1
@@ -1028,6 +1071,7 @@ def run_scan(force_rescan_pending=False):
                             time.sleep(60)
                         match = {"series_id": None, "series_name": None, "episode_ids": [], "anidb_id": None, "range_start": None, "range_end": None, "episode_label": None, "confidence": 0, "source": "AI Agent", "meta_flag": "", "reason": f"Agent error: {ex}"[:1000]}
 
+                match = _apply_undo_memory(fid, match)
                 row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)
                 if did_auto:
                     auto_linked += 1
@@ -1098,7 +1142,7 @@ def build_debug_report(max_traces=15):
         audit_counts = [dict(r) for r in c.execute("SELECT stage, status, severity, count(*) AS cnt FROM arr_audits GROUP BY stage, status, severity").fetchall()]
         audit_by_show = [dict(r) for r in c.execute("SELECT arr_type, stage, title, count(*) AS cnt, sum(CASE WHEN severity='blatant' THEN 1 ELSE 0 END) AS blatant, min(target_label) AS sample_target, min(reason) AS sample_reason FROM arr_audits WHERE status='open' GROUP BY arr_type, stage, title ORDER BY cnt DESC").fetchall()]
         audit_dismissed = [dict(r) for r in c.execute("SELECT stage, arr_type, severity, title, target_label, actual_label, reason, updated_at FROM arr_audits WHERE status='dismissed' ORDER BY updated_at DESC LIMIT 20").fetchall()]
-        trace_rows = c.execute("SELECT t.file_id, t.trace_json, p.status AS p_status, p.confidence AS p_conf, p.meta_flag AS p_flag FROM traces t LEFT JOIN proposals p ON p.file_id=t.file_id ORDER BY t.updated_at DESC LIMIT 120").fetchall()
+        trace_rows = c.execute("SELECT t.file_id, t.trace_json, t.updated_at AS t_at, p.status AS p_status, p.confidence AS p_conf, p.meta_flag AS p_flag FROM traces t LEFT JOIN proposals p ON p.file_id=t.file_id ORDER BY t.updated_at DESC LIMIT 120").fetchall()
 
     det_times, ai_times, slowest, problem_traces = [], [], [], []
     ai_turns_sum, ai_ptok, ai_etok, ai_rejects, ai_files = 0, [], [], 0, 0
@@ -1127,7 +1171,7 @@ def build_debug_report(max_traces=15):
         has_reject = any("REJECTED:" in str(cl.get("result_preview") or "") for t in turns for cl in (t.get("calls") or []))
         if ((tr["p_status"] == "pending" and (tr["p_conf"] or 0) < 95) or bool(tr["p_flag"]) or has_reject or (fm.get("confidence") or 0) < 85) and len(problem_traces) < max_traces:
             problem_traces.append({
-                "file_id": obj.get("file_id"), "rel_path": obj.get("rel_path"), "elapsed_s": el,
+                "file_id": obj.get("file_id"), "rel_path": obj.get("rel_path"), "elapsed_s": el, "traced_at": tr["t_at"],
                 "status": tr["p_status"] or obj.get("status"), "arr_hint": obj.get("arr_hint"),
                 "agent_turns": [{"turn": t.get("turn"), "ptok": t.get("prompt_tokens"), "etok": t.get("eval_tokens"), "calls": [{"fn": cl.get("fn"), "args": cl.get("args"), "res": str(cl.get("result_preview") or "")[:160]} for cl in (t.get("calls") or [])]} for t in turns],
                 "final_match": fm,
@@ -1195,6 +1239,7 @@ def build_debug_report(max_traces=15):
         "overrides": overrides,
         "human_overrides": feedback,
         "arr_audit": {"counts": audit_counts, "by_show": audit_by_show, "dismissed_false_positives": audit_dismissed, "ai_tasks": audit_tasks},
+        "suspect_links": _suspect_generic_links(),
         "problem_traces": problem_traces,
         "recent_events": config.get_diag_logs(80),
     }

@@ -127,12 +127,12 @@ _INV_TOOLS = [
 def _tool_inspect_arr(atype, title, season=None):
     try:
         if atype == "radarr":
-            movies = http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=20) or []
+            movies = clients.radarr_movie_list()
             m = next((x for x in movies if (x.get("title") or "").lower() == title.lower()), None)
             if not m:
                 return {"error": f"Movie '{title}' not found in Radarr"}
             return {"id": m.get("id"), "title": m.get("title"), "originalTitle": m.get("originalTitle"), "year": m.get("year"), "tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId"), "hasFile": m.get("hasFile"), "file_path": (m.get("movieFile") or {}).get("relativePath"), "overview": (m.get("overview") or "")[:240]}
-        sers = http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=20) or []
+        sers = clients.sonarr_series_list()
         s = next((x for x in sers if (x.get("title") or "").lower() == title.lower()), None)
         if not s:
             return {"error": f"Series '{title}' not found in Sonarr"}

@@ -266,6 +266,7 @@ class WebHandler(BaseHTTPRequestHandler):
             if ev.lower() == "grab":
                 self._send_json(200, {"ok": True, "msg": audit.handle_arr_grab_webhook(body)})
                 return
+            clients.invalidate_arr_lists()   # series/movie added, renamed or moved: drop the 2-min list cache
             title = (body.get("series") or {}).get("title") or (body.get("movie") or {}).get("title") or ev
             fnames = []
             for key in ("movieFile", "episodeFile"):

@@ -68,6 +68,23 @@ class ScanCache:
                             e["has_file"] = True
 
 
+_ARR_LIST_TTL = 120.0
+
+
+def sonarr_series_list():
+    """Full Sonarr series list, shared for 2 min (invalidated by *Arr webhooks and after moves/remaps)."""
+    return config.ttl_cached("sonarr_series", _ARR_LIST_TTL, lambda: http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=30) or [])
+
+
+def radarr_movie_list():
+    return config.ttl_cached("radarr_movies", _ARR_LIST_TTL, lambda: http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=30) or [])
+
+
+def invalidate_arr_lists():
+    config.ttl_invalidate("sonarr_series")
+    config.ttl_invalidate("radarr_movies")
+
+
 _jf_auth_fail_until = 0.0
 
 
@@ -286,7 +303,7 @@ def rescan_manual_links(force_all=False, max_per_cycle=40):
 def detect_anidb_graduations(manual_id_set, unrec_id_set):
     with db.db_conn() as c:
         approved = [int(r["file_id"]) for r in c.execute("SELECT file_id FROM proposals WHERE status='approved'").fetchall()]
-    graduated_ids = []
+    graduated_ids, gone_ids = [], []
     for fid in approved:
         if fid in manual_id_set or fid in unrec_id_set:
             continue
@@ -294,8 +311,13 @@ def detect_anidb_graduations(manual_id_set, unrec_id_set):
             finfo = http_pool.shoko_req("GET", f"/api/v3/File/{fid}?include=XRefs", timeout=10)
             if finfo and finfo.get("ID"):
                 graduated_ids.append((fid,))
-        except Exception:
-            pass
+        except Exception as e:
+            if "HTTP 404" in str(e):
+                gone_ids.append((fid,))   # deleted/upgraded in Sonarr/Radarr: stop checking it every scan
+    if gone_ids:
+        with db.db_conn() as c:
+            c.executemany("UPDATE proposals SET status='file_gone', updated_at=CURRENT_TIMESTAMP WHERE file_id=?", gone_ids)
+        config.diag_log("GRAD", f"{len(gone_ids)} approved file(s) no longer exist in Shoko (deleted or replaced): archived")
     if graduated_ids:
         with db.db_conn() as c:
             c.executemany("UPDATE proposals SET status='anidb_upgraded', updated_at=CURRENT_TIMESTAMP WHERE file_id=?", graduated_ids)

@@ -20,10 +20,22 @@ def _get_pool():
     return p
 
 
+# Servers drop idle keep-alive sockets (Kestrel/uvicorn/Cloudflare: 5-120 s). Reusing one after a long
+# idle gap costs a failed request + retry (v8.3 report: RemoteDisconnected on 5 services), so reconnect.
+_IDLE_REUSE_S = 20.0
+
+
 def _get_conn(scheme, host, port, timeout):
     pool = _get_pool()
     key = (scheme, host, port)
     conn = pool.get(key)
+    if conn is not None and (time.monotonic() - getattr(conn, "_last_used", 0.0)) > _IDLE_REUSE_S:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        pool.pop(key, None)
+        conn = None
     if conn is not None:
         conn.timeout = timeout
         if conn.sock is not None:
@@ -82,6 +94,7 @@ def http_bytes(method, url, headers=None, body=None, timeout=60, max_redirects=5
                 conn.request(method.upper(), path, body=body, headers=hdrs)
                 resp = conn.getresponse()
                 raw = resp.read()
+                conn._last_used = time.monotonic()
                 status = resp.status
                 telemetry.record_http(host, port, method, path, (time.monotonic() - t0) * 1000.0, status=status,
                                       error=(f"http_{status}" if status >= 400 else None))
@@ -105,12 +118,12 @@ def http_bytes(method, url, headers=None, body=None, timeout=60, max_redirects=5
                 return raw
             except (http.client.RemoteDisconnected, http.client.BadStatusLine, http.client.CannotSendRequest,
                     http.client.ResponseNotReady, BrokenPipeError, ConnectionResetError, OSError) as e:
-                telemetry.record_http(host, port, method, path, (time.monotonic() - t0) * 1000.0,
-                                      error=type(e).__name__ + (" (retried)" if attempt == 0 else ""))
                 _drop_conn(scheme, host, port)
                 last_err = e
                 if attempt == 0:
+                    telemetry.bump("http_stale_reconnects")   # harmless: retried on a fresh socket
                     continue
+                telemetry.record_http(host, port, method, path, (time.monotonic() - t0) * 1000.0, error=type(e).__name__)
                 raise
         if last_err is not None:
             raise last_err
