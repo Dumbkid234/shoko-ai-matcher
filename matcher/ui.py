@@ -447,11 +447,11 @@ function renderTable(){
     document.getElementById('grp-sum').textContent=lastData.groups_summary||'';
     const pt=document.getElementById('grp-pref-txt'); if(pt&&document.activeElement!==pt&&lastData.settings&&lastData.settings.group_preferences!=null&&!pt.dataset.dirty) pt.value=lastData.settings.group_preferences;
     th.innerHTML='<tr><th>Series</th><th>Suggestion</th><th>Why</th><th>Actions</th></tr>';
-    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',main:'Collection poster/description',ai:'AI: move into collection',ai_split:'AI: separate collection'};
+    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',main:'Collection poster/description',ai:'AI: move into collection',ai_split:'AI: separate show'};
     const rows=(lastData.rows||[]).filter(r=>!q||(r.title+' '+r.reason+' '+JSON.stringify(r.detail)).toLowerCase().includes(q));
     if(!rows.length){tb.innerHTML='<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">No suggestions. Click Check Groups to analyse your Shoko groups.</td></tr>';return;}
     tb.innerHTML=rows.map(r=>{const d=r.detail||{};
-      const sugg=r.kind==='main'?`Represent <b>${esc(d.to_name||'')}</b> with <b>${esc(d.series)}</b>`:((d.to_group||d.own)?`<small class="dim">${esc(d.from_name||'')}</small> &rarr; <b>${esc(d.to_name||'')}</b>`:'<span class="dim">Move it by hand (no related collection)</span>');
+      const sugg=r.kind==='main'?`Represent <b>${esc(d.to_name||'')}</b> with <b>${esc(d.series)}</b>`:((d.to_group||d.own)?`<small class="dim">${esc(d.from_name||'')}</small> &rarr; <b>${esc(d.to_name||'')}</b>${(d.cluster||[]).length>1?'<br><small class="dim">moves together: '+esc(d.cluster.join(', '))+'</small>':''}`:'<span class="dim">Move it by hand (no related collection)</span>');
       let acts='';
       if(r.status==='applied') acts=`<span class="b hi">Applied</span> <button data-k="${esc(r.fix_key)}" onclick="doAction('/groups_undo',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Put this series/collection back the way it was">Undo</button>`;
       else{ if(r.kind==='main'||d.to_group||d.own) acts+=`<button class="ok" data-k="${esc(r.fix_key)}" onclick="doAction('/groups_apply',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Apply this change in Shoko (can be undone)">Apply</button>`;

@@ -36,6 +36,7 @@ _REL_ALIASES = {"mainstory": "parentstory", "sharedcharacters": "character", "20
 LABELS = {"allowdissimilartitleexclusion": "Dissimilar Titles", "samesetting": "Same Setting", "alternativesetting": "Alternative Setting",
           "alternativeversion": "Alternative Version", "character": "Character", "other": "Other", "movie": "Movie", "ova": "OVA",
           "prequel": "Prequel", "sequel": "Sequel", "parentstory": "Parent Story", "sidestory": "Side Story", "fullstory": "Full Story", "summary": "Summary"}
+_SERIES_TYPES = {"tv", "tvseries", "web", "1", "5"}
 _REVERSE = {"prequel": "sequel", "sequel": "prequel", "sidestory": "parentstory", "parentstory": "sidestory",
             "fullstory": "summary", "summary": "fullstory"}
 _SECONDARY = {"alternativesetting", "alternativeversion", "samesetting", "character", "other"}
@@ -126,7 +127,15 @@ def _rel_kind(t, rules=None, a=None, b=None):
             return "loose"
         if rules.get("dissimilar_test") and r in _SECONDARY and not _titles_similar(a.get("title"), b.get("title")):
             return "loose"
-    return "opinion" if r in _SECONDARY else "strong"
+    if r in _SECONDARY:
+        return "opinion"
+    if r in ("sidestory", "parentstory") and a and b:
+        # Western show/season model: a side-story OVA, film or special is watched inside the show (a special),
+        # but a side story that is a full series of its own (TV/web) is usually a spin-off show -> taste, AI decides
+        side = b if r == "sidestory" else a
+        if str(side.get("type") or "").lower() in _SERIES_TYPES:
+            return "opinion"
+    return "strong"
 
 
 # ----------------------------------------------------------------------------------------------- load
@@ -308,10 +317,12 @@ AI_MIN_CONF = 75
 AI_MAX_PER_RUN = 40
 _AI_KINDS = ("ambiguous", "stray")
 OWN = -1   # AI/target meaning "its own collection"
-DEFAULT_PREFS = ("Remakes, reboots and retellings of the same story are SEPARATE collections (e.g. Fullmetal Alchemist (2003) vs "
-                 "Fullmetal Alchemist: Brotherhood, Hunter x Hunter 1999 vs 2011, Fruits Basket 2001 vs 2019, Trigun vs Trigun Stampede). "
-                 "Sequels, side stories, recaps, OVAs and films of the same continuity go TOGETHER. Big franchises stay split the way I "
-                 "named my collections (e.g. Gundam timelines). Crossovers, parodies and chibi spin-offs stay separate.")
+DEFAULT_PREFS = ("Group like Western TV: one show = one story meant to be watched in order, its series as seasons and its films, "
+                 "OVAs and recaps as specials of that show. Spin-offs are SEPARATE shows: a series centred on different main characters "
+                 "or its own storyline (e.g. A Certain Scientific Railgun vs A Certain Magical Index, Attack on Titan: Junior High). "
+                 "Remakes, reboots and retellings are SEPARATE shows (e.g. Fullmetal Alchemist (2003) vs Brotherhood, Hunter x Hunter "
+                 "1999 vs 2011). Big franchises stay split the way I named my collections (e.g. Gundam timelines). Crossovers, "
+                 "parodies and chibi spin-offs stay separate.")
 
 
 def preferences():
@@ -325,7 +336,8 @@ def _lone_fn(series, groups):
 
 
 def _ai_candidates(series, groups, anime, edges, fixes):
-    """Cases the rules can't settle -> {sid: (kind, [candidate group ids], why, may_split)}:
+    """Cases the rules can't settle -> {sid: (kind, [candidate group ids], why, split)} where split is False or the
+    series ids that would leave together as their own show:
     review rows; lone series tied only by 'opinion'/excluded relations; series sharing an auto group only through
     such relations (e.g. a remake grouped with the original); later entries sharing a TVDB show with another collection."""
     lone = _lone_fn(series, groups)
@@ -343,7 +355,7 @@ def _ai_candidates(series, groups, anime, edges, fixes):
     for kind, sid, tgt, safe, reason in fixes:
         if kind in _AI_KINDS:
             cands = {series[y]["group"] for y in edges.get(sid, {})} | ({tgt} if tgt else set())
-            out[sid] = (kind, cands, reason, kind == "stray")
+            out[sid] = (kind, cands, reason, [sid] if kind == "stray" else False)
     handled = {sid for k, sid, *_ in fixes if k in ("gather", "move")}
     for sid, s in series.items():
         if sid in out or sid in handled:
@@ -359,14 +371,43 @@ def _ai_candidates(series, groups, anime, edges, fixes):
             if all(lone(series[y]["group"]) for y in soft) and all(air(sid) < air(y) for y in soft):
                 continue
             out[sid] = ("loose", {series[y]["group"] for y in soft},
-                        f"Its own collection; related to other collections only by {rels(sid, soft)} (a matter of preference, not continuity)", False)
-        elif len(members[s["group"]]) > 1 and not (groups.get(s["group"]) or {}).get("custom"):
-            mates = [y for y in e if y in members[s["group"]]]
-            # the earliest entry keeps the group; ask about the later ones (the remake, not the original)
-            if mates and all(e[y] != "strong" for y in mates) and not all(air(sid) < air(y) for y in mates):
-                elsewhere = {series[y]["group"] for y in e if y not in members[s["group"]]}
-                out[sid] = ("split", elsewhere, f"Shares '{(groups.get(s['group']) or {}).get('name')}' only through {rels(sid, mates)} "
-                            f"with {', '.join(series[y]['name'] for y in mates[:3])} (e.g. a remake grouped with its original)", True)
+                        f"A show of its own; related to other shows only by {rels(sid, soft)} (a matter of preference, not continuity)", False)
+    # Auto groups holding more than one story (Shoko joined them through a taste link: a spin-off show with
+    # its own seasons, or a remake): every strand that isn't the group's main story may become its own show.
+    for gid, mem in members.items():
+        g = groups.get(gid) or {}
+        if len(mem) < 2 or g.get("custom"):
+            continue
+        comps, seen = [], set()
+        for x in sorted(mem, key=lambda y: (air(y), y)):
+            if x in seen:
+                continue
+            comp, stack = [], [x]
+            seen.add(x)
+            while stack:
+                y = stack.pop()
+                comp.append(y)
+                for z, k in edges.get(y, {}).items():
+                    if k == "strong" and z in mem and z not in seen:
+                        seen.add(z)
+                        stack.append(z)
+            comps.append(sorted(comp, key=lambda y: (air(y), y)))
+        if len(comps) < 2:
+            continue
+        main_sid = int(g.get("preferred") or g.get("main") or 0)
+        core = next((c for c in comps if main_sid in c), None) or max(comps, key=lambda c: (len(c), -air(c[0]).toordinal()))
+        for comp in comps:
+            first = comp[0]
+            if comp is core or first in out or first in handled:
+                continue
+            links = [y for x in comp for y in edges.get(x, {}) if y in mem and y not in comp]
+            if not links:
+                continue   # no relation at all: the stray rule already flags it
+            elsewhere = {series[y]["group"] for x in comp for y in edges.get(x, {}) if y not in mem}
+            strand = f" together with its own {len(comp) - 1} follow-up(s)" if len(comp) > 1 else ""
+            out[first] = ("split", elsewhere, f"Shares '{g.get('name')}' with {series[core[0]]['name']} only through "
+                          f"{rels(first, [y for y in edges.get(first, {}) if y in mem and y not in comp]) or 'a related entry'}{strand} "
+                          f"(a spin-off or remake inside another show?)", comp)
     try:
         from .anidata import kometa_index
         kom = kometa_index()["by_aid"]
@@ -408,7 +449,7 @@ def _record_feedback(detail, decision):
     ai = (detail or {}).get("ai")
     if not ai:
         return
-    tgt = "its own collection" if detail.get("own") else f"'{detail.get('to_name')}'"
+    tgt = "its own show" if detail.get("own") else f"'{detail.get('to_name')}'"
     note = f"moving '{detail.get('series')}' from '{detail.get('from_name')}' into {tgt}"
     with db.db_conn() as c:
         c.execute("INSERT INTO group_feedback (decision, note) VALUES (?, ?)", (decision, note[:300]))
@@ -466,15 +507,19 @@ def _ai_context(sid, kind, cands, why, may_split, series, groups, anime, edges, 
     rels = [f"{LABELS.get(rt.get(sid, {}).get(y), 'Related')}: {ent(y)} (in '{(groups.get(series[y]['group']) or {}).get('name')}')" for y in edges.get(sid, {})][:16]
     ctx = {"series": ent(sid), "why_asked": why, "current_collection": gdesc(s["group"]), "anidb_relations": rels,
            "candidates": [gdesc(g) for g in cands[:5]], "may_split": bool(may_split)}
+    if may_split and len(may_split) > 1:
+        ctx["would_split_together"] = [ent(x) for x in may_split]
     ctx.update(_research(sid, series, groups, anime, edges, cache))
     return ctx
 
 
 def _ask_llm(ctx):
     past = _feedback_examples()
-    opts = '"move" (into a candidate group_id)' + (', "own" (split it out into its own collection)' if ctx.get("may_split") else "") + ', or "keep"'
+    opts = '"move" (into a candidate group_id)' + (', "own" (make it a separate show of its own)' if ctx.get("may_split") else "") + ', or "keep"'
     prompt = (
-        "You organise an anime library. Each Shoko group becomes one Jellyfin show (its series are seasons) via Shokofin.\n"
+        "You organise an anime library like Western TV. Each Shoko group becomes one Jellyfin show via Shokofin: its series are the "
+        "seasons and its films/OVAs are specials. Put a series in a show only if it is part of that story's watch order; spin-offs "
+        "(different main characters / own storyline), remakes and crossovers are separate shows.\n"
         "Grouping is partly taste: follow THE OWNER'S PREFERENCES and their past decisions over relation data.\n"
         f"OWNER'S PREFERENCES: {preferences()[:1200]}\n"
         + (f"OWNER'S PAST DECISIONS ON YOUR SUGGESTIONS: {json.dumps(past, ensure_ascii=False)[:1200]}\n" if past else "")
@@ -562,28 +607,30 @@ def check():
     verdicts = _ai_verdicts(series, cands)
     rows, n_ai = [], 0
 
-    def detail_of(sid, tgt):
+    def detail_of(sid, tgt, cluster=None):
         s = series[sid]
         d = {"series_id": sid, "series": s["name"], "from_group": s["group"], "from_name": (groups.get(s["group"]) or {}).get("name"),
              "to_group": tgt, "to_name": (groups.get(tgt) or {}).get("name")}
         if tgt == OWN:
-            d.update(to_group=0, own=True, to_name="its own collection")
+            d.update(to_group=0, own=True, to_name="its own show")
+            if cluster and len(cluster) > 1:
+                d.update(cluster_ids=list(cluster), cluster=[series[x]["name"] for x in cluster], to_name=f"its own show ({len(cluster)} entries)")
         return d
     for kind, sid, tgt, safe, reason in fixes:
         detail = detail_of(sid, tgt)
         v = verdicts.get(sid) if kind in _AI_KINDS else None
         if v:
             if v["action"] in ("move", "own") and v["confidence"] >= AI_MIN_CONF:
-                detail = detail_of(sid, v["target"] if v["action"] == "move" else OWN)
+                detail = detail_of(sid, v["target"] if v["action"] == "move" else OWN, (cands.get(sid) or (0, 0, 0, None))[3])
             detail["ai"] = v
         key = f"{kind}:{sid}" if kind != "main" else f"main:{tgt}"
         rows.append((key, kind, series[sid]["name"], reason, json.dumps(detail, ensure_ascii=False), 1 if safe else 0))
     # AI-only suggestions: cases no rule flagged, where the model is confident it belongs elsewhere
     for sid, v in verdicts.items():
-        kind, cl, why, _split = cands[sid]
+        kind, cl, why, split = cands[sid]
         if kind in _AI_KINDS or v["action"] not in ("move", "own") or v["confidence"] < AI_MIN_CONF:
             continue
-        detail = detail_of(sid, v["target"] if v["action"] == "move" else OWN)
+        detail = detail_of(sid, v["target"] if v["action"] == "move" else OWN, split)
         detail["ai"] = v
         rows.append((f"ai:{sid}", "ai_split" if v["action"] == "own" else "ai", series[sid]["name"], why, json.dumps(detail, ensure_ascii=False), 0))
         n_ai += 1
@@ -644,9 +691,10 @@ def apply_fix(fix_key):
         msg = f"'{d['to_name']}' is now represented by '{d['series']}'"
     elif d.get("own"):
         # a fresh group holding just this series (Shoko takes it out of its old group)
-        http_pool.shoko_req("POST", "/api/v3/Group", payload={"SeriesIDs": [int(d["series_id"])]}, timeout=30)
-        undo = {"op": "move", "series": d["series_id"], "group": d["from_group"]}
-        msg = f"'{d['series']}' now has its own collection (was in '{d['from_name']}')"
+        ids = [int(x) for x in (d.get("cluster_ids") or [d["series_id"]])]
+        http_pool.shoko_req("POST", "/api/v3/Group", payload={"SeriesIDs": ids}, timeout=30)
+        undo = {"op": "move", "series": d["series_id"], "group": d["from_group"], "also": ids[1:] if len(ids) > 1 else []}
+        msg = f"'{d['series']}'" + (f" and {len(ids) - 1} follow-up(s)" if len(ids) > 1 else "") + f" now form their own show (was in '{d['from_name']}')"
     else:
         if not d.get("to_group"):
             return False, "No target group: move it by hand in Shoko"
@@ -672,11 +720,12 @@ def undo_fix(fix_key):
     else:
         try:
             http_pool.shoko_req("GET", f"/api/v3/Group/{int(u['group'])}", timeout=10)
-            _move(u["series"], u["group"])
-            msg = f"Moved '{d['series']}' back to '{d['from_name']}'"
+            for x in [u["series"]] + list(u.get("also") or []):
+                _move(x, u["group"])
+            msg = f"Moved '{d['series']}'" + (f" and {len(u['also'])} follow-up(s)" if u.get("also") else "") + f" back to '{d['from_name']}'"
         except Exception:
-            # Its old single-series group was removed when it emptied: give it a fresh one
-            http_pool.shoko_req("POST", "/api/v3/Group", payload={"SeriesIDs": [int(u["series"])]}, timeout=30)
+            # Its old group was removed when it emptied: give them a fresh one
+            http_pool.shoko_req("POST", "/api/v3/Group", payload={"SeriesIDs": [int(x) for x in [u["series"]] + list(u.get("also") or [])]}, timeout=30)
             msg = f"Moved '{d['series']}' back into a group of its own"
     _record_feedback(d, "rejected (undone after applying)")
     with db.db_conn() as c:
