@@ -129,10 +129,11 @@ def gather(row, cache=None):
 
     fid, shoko_eid = row.get("shoko_file_id"), None
     if fid:
+        fobj = _shoko_file(fid)
         mi = clients.shoko_mediainfo(int(fid), cache=cache) or {}
-        ev["file_min"] = mi.get("duration_min")
+        ev["file_min"] = mi.get("duration_min") or clients._parse_dur_min(fobj.get("Duration"))
         ev["link_source"] = _link_source(fid)
-        _, ep = _linked_episode(_shoko_file(fid), cache)
+        _, ep = _linked_episode(fobj, cache)
         if ep:
             shoko_eid = ep["episode_id"]
             ev["shoko_ep_min"] = ep.get("duration_min")
@@ -263,13 +264,12 @@ def as_lines(ev, wrong, warn, row):
     """Short human-readable evidence lines for the UI and the Debug Report."""
     out = [f"{(row.get('target_label') or '')[:60]}"]
     fm, em, sm = ev.get("file_min"), ev.get("shoko_ep_min"), ev.get("slot_min")
-    if fm:
-        parts = [f"file {fm:.0f} min"]
-        if em:
-            parts.append(f"Shoko episode {em:.0f} min")
-        if sm:
-            parts.append(f"slot ~{sm:.0f} min" + ("" if ev.get("slot_min_reliable") else " (series average)"))
-        out.append("Runtime: " + ", ".join(parts))
+    parts = [f"file {fm:.0f} min" if fm else "file length unknown"]
+    if em:
+        parts.append(f"Shoko episode {em:.0f} min")
+    if sm:
+        parts.append(f"slot ~{sm:.0f} min" + ("" if ev.get("slot_min_reliable") else " (series average, not used)"))
+    out.append("Runtime: " + ", ".join(parts))
     if ev.get("link_source"):
         out.append("Shoko link: " + ("AniDB hash" if ev["link_source"] == "anidb_hash" else "made by this app (no AniDB hash)"))
     rel = ev.get("release") or {}

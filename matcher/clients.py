@@ -476,9 +476,15 @@ def _parse_dur_min(dur):
     if isinstance(dur, (int, float)) and dur > 0:
         return round(dur / 60000.0 if dur > 18000 else dur / 60.0, 1)
     if isinstance(dur, str):
-        m = re.match(r"(\d+):(\d+):(\d+)", dur)
+        m = re.match(r"^\s*(?:(\d+)\.)?(\d+):(\d+):(\d+)", dur)
         if m:
-            return round(int(m.group(1)) * 60 + int(m.group(2)) + int(m.group(3)) / 60.0, 1)
+            days = int(m.group(1) or 0)
+            mins = days * 1440 + int(m.group(2)) * 60 + int(m.group(3)) + int(m.group(4)) / 60.0
+            return round(mins, 1) if mins > 0 else None
+        try:
+            return _parse_dur_min(float(dur))
+        except ValueError:
+            return None
     return None
 
 
@@ -556,7 +562,7 @@ def shoko_mediainfo(file_id, cache=None):
             alangs = [str(a.get("LanguageCode") or a.get("Language") or "").lower() for a in auds if a.get("LanguageCode") or a.get("Language")]
             slangs = [str(s.get("LanguageCode") or s.get("Language") or "").lower() for s in subs if s.get("LanguageCode") or s.get("Language")]
             return {
-                "duration_min": _parse_dur_min(gen.get("Duration")),
+                "duration_min": _parse_dur_min(gen.get("Duration") or mi.get("Duration")),
                 "width": v0.get("Width"), "height": v0.get("Height"),
                 "audio_count": len(auds), "audio_langs": sorted(set(alangs))[:6],
                 "sub_langs": sorted(set(slangs))[:6],
