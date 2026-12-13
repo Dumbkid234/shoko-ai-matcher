@@ -39,8 +39,54 @@ def _mismatch(a, b, rel=0.4, abs_min=6.0):
     return abs(a - b) >= abs_min and abs(a - b) / max(a, b) >= rel
 
 
+_RE_LANG_TAG = re.compile(r"\[((?:[A-Z]{2,3})(?:\+[A-Z]{2,3})*)\]")
+_ORIGINAL = {"JA", "JP", "JPN", "ZH", "CHI", "ZHO", "KO", "KOR"}
+_ENGLISH = {"EN", "ENG"}
+
+
+def audio_langs(name):
+    """Audio languages from Sonarr/Radarr-renamed files ('[JA+EN]', '[ZH]') or release words."""
+    tags = set()
+    for m in _RE_LANG_TAG.finditer(name or ""):
+        tags.update(m.group(1).split("+"))
+    n = (name or "").lower()
+    if not tags:
+        if re.search(r"dual[ ._-]?audio|\bdual\b|\bmulti\b", n):
+            tags.update({"JA", "EN"})
+        elif re.search(r"\b(eng(lish)?[ ._-]?dub|dubbed)\b", n):
+            tags.add("EN")
+    return tags
+
+
+def origin_of(names):
+    """'zh'/'ko' when any copy carries a Chinese/Korean track (donghua / Korean animation), else 'ja'."""
+    tags = set().union(*(audio_langs(n) for n in names)) if names else set()
+    if tags & {"ZH", "CHI", "ZHO"}:
+        return "zh"
+    if tags & {"KO", "KOR"}:
+        return "ko"
+    return "ja"
+
+
+def audio_rank(name, origin="ja"):
+    """Your profile's order: original + English (3) > original only (2) > unknown (1) > dub without the original (0).
+    For donghua (origin zh/ko) a Japanese-only track is a dub."""
+    tags = audio_langs(name)
+    if not tags:
+        return 1
+    orig_codes = {"ja": {"JA", "JP", "JPN"}, "zh": {"ZH", "CHI", "ZHO"}, "ko": {"KO", "KOR"}}.get(origin, _ORIGINAL)
+    has_orig = bool(tags & orig_codes) or (origin == "zh" and bool(tags & {"JA"}) and bool(tags & {"ZH"}))
+    has_en = bool(tags & _ENGLISH)
+    if has_orig and has_en:
+        return 3
+    if has_orig:
+        return 2
+    return 0
+
+
 def quality_rank(name):
-    """(resolution, source) from a filename's quality tags, e.g. [Bluray-576p] -> (576, 6)."""
+    """(resolution, source) from a filename's quality tags, e.g. [Bluray-576p] -> (576, 6). Audio is ranked separately
+    and first: a dual-audio WEB-DL beats a sub-only Bluray."""
     n = (name or "").lower()
     m = re.search(r"(2160|1080|720|576|480)p", n)
     res = int(m.group(1)) if m else (480 if "sdtv" in n or "dvd" in n else 0)

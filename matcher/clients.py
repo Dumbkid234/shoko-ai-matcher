@@ -83,9 +83,31 @@ def radarr_movie_list():
     return config.ttl_cached("radarr_movies", _ARR_LIST_TTL, lambda: http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=30) or [])
 
 
+_DEFAULT_ORDERS = {"", "default", "aired", "airedorder", "official", "standard", "none", "0"}
+
+
+def sonarr_series_orders():
+    """{sonarr_series_id: 'dvd'|'streaming'|...} for series not using TVDB's default (aired) order.
+    Needs Sonarr v5's API v5 (series orders are a v5 feature); returns {} anywhere else."""
+    def _run():
+        try:
+            lst = http_pool.arr_req("sonarr", "GET", "/api/v5/series", timeout=30) or []
+        except Exception:
+            return {}
+        out = {}
+        for s in (lst if isinstance(lst, list) else []):
+            for k, v in s.items():
+                if "order" in k.lower() and isinstance(v, (str, int)) and str(v).strip().lower() not in _DEFAULT_ORDERS:
+                    out[int(s.get("id") or 0)] = str(v)
+                    break
+        return out
+    return config.ttl_cached("sonarr_orders", 3600.0, _run)
+
+
 def invalidate_arr_lists():
     config.ttl_invalidate("sonarr_series")
     config.ttl_invalidate("radarr_movies")
+    config.ttl_invalidate("sonarr_orders")
 
 
 _jf_auth_fail_until = 0.0

@@ -39,7 +39,10 @@ def inspect_shoko_file_quality(shoko_file_id, cache=None):
         acodecs = sorted({(_fmt_name(a.get("Format")) or _fmt_name(a.get("Codec")) or str(a.get("Title") or "").split()[0]).upper()[:10] for a in auds if a.get("Format") or a.get("Codec") or a.get("Title")})
         lossless_a = any(str(a.get("CompressionMode") or "").lower() == "lossless" for a in auds)
         slangs = sorted({str(s.get("LanguageCode") or s.get("Language") or "").lower()[:3] for s in subs if s.get("LanguageCode") or s.get("Language")})
-        dual = any(x.startswith("en") for x in alangs) and any(x.startswith("ja") or x.startswith("jp") for x in alangs)
+        has_orig = any(x.startswith(("ja", "jp", "zh", "chi", "ko")) for x in alangs)
+        has_en = any(x.startswith("en") for x in alangs)
+        dual = has_en and has_orig
+        foreign_only = bool(alangs) and not has_orig and not has_en
         pfn = parser.parse_anime_filename(fn)
         grp = pfn.get("group") or pfn.get("release_group") or ""
         fn_l = fn.lower()
@@ -68,7 +71,8 @@ def inspect_shoko_file_quality(shoko_file_id, cache=None):
         sc = 0
         if seadex_rank == "Best": sc += 45
         elif seadex_rank == "Alt": sc += 25
-        if dual: sc += 22
+        if dual: sc += 60          # Dual Audio outranks any sub-only source tier (WEB dual > BD sub-only)
+        if foreign_only: sc -= 60  # e.g. FR/DE dub without the original track
         sc += {"Remux": 20, "BluRay": 14, "WEBDL": 8, "DVD": 2, "TV": 0}.get(src, 0)
         sc += {"2160p": 12, "1080p": 10, "720p": 4}.get(res, 0)
         if lossless_a or any(any(k in c for k in ("FLAC", "TRUEHD", "DTS", "MLP", "OPUS")) for c in acodecs): sc += 10

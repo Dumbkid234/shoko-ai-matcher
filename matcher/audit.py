@@ -683,6 +683,12 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
         if real_slot and (real_slot.get("seasonNumber") != aep0.get("season") or real_slot.get("episodeNumber") != aep0.get("episode")):
             reasons.append(f"Actually belongs in Sonarr S{int(real_slot.get('seasonNumber') or 0):02d}E{int(real_slot.get('episodeNumber') or 0):02d} ('{real_slot.get('title')}', {real_slot.get('airDate') or '?'})")
 
+    if reasons and arr_type == "sonarr" and arr_hint.get("sonarr_series_id"):
+        order = clients.sonarr_series_orders().get(int(arr_hint["sonarr_series_id"]))
+        if order:
+            severity = "warn"
+            reasons.append(f"Note: Sonarr uses the '{order}' episode order for this show; AniDB/AniBridge follow TVDB's default order, so slot differences may be expected")
+
     if not reasons:
         return None
 
@@ -2097,7 +2103,8 @@ def _audit_duplicate_episode_groups(ep_groups, arr_idx, mapping_idx, cache, igno
                     is_complete_movie_split = True
             if not is_complete_movie_split:
                 # Best slot match first (Violet Evergarden: S01E13 must beat a bigger S00 movie file), then size
-                good.sort(key=lambda x: (x["score"], evidence.quality_rank(x["fn"]), x["ent"].get("size") or 0), reverse=True)
+                _origin = evidence.origin_of([x["fn"] for x in good])
+                good.sort(key=lambda x: (x["score"], evidence.audio_rank(x["fn"], _origin), evidence.quality_rank(x["fn"]), x["ent"].get("size") or 0), reverse=True)
                 keeper = good[0]
                 for extra in good[1:]:
                     same_slot = extra["tlbl"].split(" - ")[0] == keeper["tlbl"].split(" - ")[0]
