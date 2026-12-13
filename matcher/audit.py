@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.parse
 
-from . import clients, config, db, http_pool, mappings, parser
+from . import llm_agent, clients, config, db, http_pool, mappings, parser
 
 _RE_TARGET_SLOT = re.compile(r"Actually belongs in Sonarr S(\d+)E(\d+)", re.I)
 _RE_SHOKO_ED2K_LBL = re.compile(r"Shoko ED2K:\s*.+?\|\s*(Episode|Special|Credits|Trailer|Parody|Other)\s+(\d+)\s*-\s*(.*?)\s*\[([0-9-]*)\]\s*\|\|", re.I)
@@ -400,6 +400,9 @@ def scan_arr_queues():
                     title = parent.get("title") or "Radarr Download"
                     sev, rsn = evaluate_grab_rules("radarr", rel, title, target_year=parent.get("year"), target_ids={"tmdb_id": parent.get("tmdbId"), "imdb_id": parent.get("imdbId")}, movie_meta=parent) if parent and rel else ("", "")
                     tlbl = f"{title} ({parent.get('year') or '?'})"
+
+                if not sev and parent and rel:
+                    sev, rsn = llm_agent.verify_suspicious_queue_grab(arr_type, rel, title, target_year=parent.get("year"), tlbl=tlbl, episodes=eps if arr_type == "sonarr" else None)
 
                 if sev:
                     akey = f"grab:{arr_type}:{dl_id or parser.norm_title(rel)[:60]}"
@@ -1231,12 +1234,28 @@ def run_ai_task_planner(only_title=None):
                 if 1 <= len(del_targets) <= 3:
                     action, conf = "delete_unmonitor", 95
                     lbl = dup_cross_items[0]["target_label"]
-                    summary = (
-                        f"Cross-app movie duplicate in both Sonarr ({lbl}) and Radarr; delete & unmonitor Sonarr S00 copy to keep Radarr movie."
-                        if len(del_targets) == 1 else
-                        f"{len(del_targets)} cross-app movie duplicates in Sonarr S00 and Radarr; delete & unmonitor Sonarr copies to keep Radarr movies."
-                    )
-                    payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in del_targets]
+                    qual_note, sonarr_better = "", False
+                    if len(del_targets) == 1 and del_targets[0].get("shoko_file_id"):
+                        try:
+                            m_r = re.search(r"Also in Radarr:\s*(.+?)\s*\|\|", del_targets[0].get("actual_label") or "")
+                            if m_r:
+                                sr = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(m_r.group(1).strip(), safe='')}", timeout=10)
+                                rlst = sr.get("List", []) if isinstance(sr, dict) else (sr or [])
+                                if rlst:
+                                    _, _, qual_note, sonarr_better = llm_agent.compare_duplicate_quality(int(del_targets[0]["shoko_file_id"]), int(rlst[0]["ID"]), cache=cache)
+                        except Exception:
+                            pass
+                    if sonarr_better:
+                        action, conf = "manual_review", 75
+                        summary = f"Sonarr S00 copy appears HIGHER quality than Radarr ({qual_note}) — verify before deleting Sonarr S00!"
+                    else:
+                        q_sfx = f" [{qual_note}]" if qual_note else ""
+                        summary = (
+                            f"Cross-app movie duplicate in both Sonarr ({lbl}) and Radarr; delete & unmonitor Sonarr S00 copy to keep Radarr movie.{q_sfx}"
+                            if len(del_targets) == 1 else
+                            f"{len(del_targets)} cross-app movie duplicates in Sonarr S00 and Radarr; delete & unmonitor Sonarr copies to keep Radarr movies."
+                        )
+                        payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in del_targets]
                 else:
                     action, conf, summary = "manual_review", 50, f"Cross-app duplicate ({len(del_targets)} files) requires manual review."
                 tkey = f"{atype}|{title}"
@@ -1316,22 +1335,27 @@ def run_ai_task_planner(only_title=None):
                 'Respond ONLY with JSON: {"action":"remap_show"|"delete_blocklist_search"|"delete_unmonitor"|"blocklist_queue"|"rescue_queue"|"dismiss_alt_order"|"manual_review","confidence":0-100,"summary":"1 concise sentence"}'
             )
 
-            action, conf, summary = "manual_review", 40, "Needs manual review"
+            action, conf, summary, inv_extra = "manual_review", 40, "Needs manual review", {}
+            dup_same_items = [x for x in items if x["stage"] == "dup_same"]
+            need_investigate = (atype == "radarr") or bool(dup_same_items) or (bool(post_items) and remap_info["safe"] == 0 and "Wrong Duplicate Episode!" not in sample_rsns)
             try:
-                resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
-                    "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
-                    "options": {"temperature": 0.1, "num_ctx": 5120, "num_predict": 300},
-                    "messages": [{"role": "user", "content": prompt}],
-                }, timeout=120)
-                txt = ((resp.get("message") or {}).get("content") or "").strip()
-                idx_j = txt.find("{")
-                if idx_j >= 0:
-                    j, _ = json.JSONDecoder().raw_decode(txt, idx_j)
-                    cand = str(j.get("action") or "manual_review")
-                    if cand in ("remap_show", "delete_blocklist_search", "delete_unmonitor", "blocklist_queue", "rescue_queue", "dismiss_alt_order", "manual_review"):
-                        action = cand
-                    conf = max(0, min(100, int(j.get("confidence") or 0)))
-                    summary = str(j.get("summary") or "")[:320]
+                if need_investigate:
+                    j = llm_agent.investigate_arr_show(atype, title, items, remap_info, seadex_groups, cache=cache) or {}
+                else:
+                    resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
+                        "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
+                        "options": {"temperature": 0.1, "num_ctx": 5120, "num_predict": 300},
+                        "messages": [{"role": "user", "content": prompt}],
+                    }, timeout=120)
+                    txt = ((resp.get("message") or {}).get("content") or "").strip()
+                    idx_j = txt.find("{")
+                    j = json.JSONDecoder().raw_decode(txt, idx_j)[0] if idx_j >= 0 else {}
+                cand = str(j.get("action") or "manual_review")
+                if cand in ("remap_show", "delete_blocklist_search", "delete_unmonitor", "delete_extra_dup", "blocklist_queue", "rescue_queue", "dismiss_alt_order", "propose_override", "manual_review"):
+                    action = cand
+                conf = max(0, min(100, int(j.get("confidence") or 0)))
+                summary = str(j.get("summary") or "")[:340]
+                inv_extra = j
             except Exception as ex:
                 summary = f"Planner error: {ex}"[:220]
 
@@ -1387,6 +1411,20 @@ def run_ai_task_planner(only_title=None):
                     payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in del_targets]
             elif action == "blocklist_queue" and not pre_items:
                 action, conf = "manual_review", min(conf, 50)
+            elif action == "delete_extra_dup":
+                cand_fid = inv_extra.get("delete_arr_file_id")
+                dup_cands = [x for x in dup_same_items if x.get("arr_file_id")]
+                chosen = next((x for x in dup_cands if cand_fid and int(x["arr_file_id"]) == int(cand_fid)), dup_cands[0] if len(dup_cands) == 1 else None)
+                if not chosen:
+                    action, conf = "manual_review", min(conf, 55)
+                else:
+                    payload["targets"] = [{"audit_key": chosen["audit_key"], "arr_file_id": int(chosen["arr_file_id"])}]
+            elif action == "propose_override":
+                ov = inv_extra.get("override_rule") if isinstance(inv_extra.get("override_rule"), dict) else {}
+                rt = str(ov.get("rule_type") or "ignore_audit")
+                if rt not in ("ignore_audit", "map_series"):
+                    rt = "ignore_audit"
+                payload["override_rule"] = {"rule_type": rt, "title": str(ov.get("title") or title), "tvdb_id": ov.get("tvdb_id"), "season": ov.get("season"), "anidb_id": ov.get("anidb_id"), "ep_offset": int(ov.get("ep_offset") or 0), "note": str(ov.get("note") or summary)[:200]}
             elif action == "rescue_queue":
                 if not stuck_items:
                     action, conf = "manual_review", min(conf, 50)
@@ -1476,6 +1514,24 @@ def execute_approved_ai_task(task_key):
         with db.db_conn() as c:
             c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
         return " | ".join(msgs)
+    if act == "delete_extra_dup":
+        targets = payload.get("targets") or []
+        if not targets or len(targets) > 3:
+            raise RuntimeError("Task exceeds safe delete limit (max 3 files)")
+        msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=False, blocklist=False) for tg in targets]
+        with db.db_conn() as c:
+            c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
+        return " | ".join(msgs)
+    if act == "propose_override":
+        ov = payload.get("override_rule") or {}
+        rt = ov.get("rule_type") or "ignore_audit"
+        ov_t = ov.get("title") or title
+        db.add_override(rt, title=ov_t, tvdb_id=ov.get("tvdb_id"), season=ov.get("season"), anidb_id=ov.get("anidb_id"), ep_offset=int(ov.get("ep_offset") or 0), note=ov.get("note") or "")
+        with db.db_conn() as c:
+            if rt == "ignore_audit":
+                c.execute("UPDATE arr_audits SET status='dismissed', updated_at=CURRENT_TIMESTAMP WHERE status='open' AND LOWER(title)=LOWER(?)", (ov_t,))
+            c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
+        return f"Saved permanent override ({rt}) for {ov_t}!"
     raise RuntimeError(f"Task action '{act}' requires manual review")
 
 

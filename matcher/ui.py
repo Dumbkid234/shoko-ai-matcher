@@ -154,6 +154,7 @@ tr.subrow td{background:var(--input)}
     </span>
     <input type="text" id="ov-note" placeholder="Note (optional)" style="flex:1;min-width:140px">
     <button class="pri" onclick="submitOverride(this)" title="Save this permanent mapping override or Arr Audit ignore rule">Add Override</button>
+    <button class="imp" title="Have local AI inspect your Undo/Pick history and ALT_ORDER shows to propose reusable override rules" onclick="suggestAiOverrides(this)">AI Suggest Overrides</button>
   </div>
 
   <div class="tbl-wrap">
@@ -197,6 +198,7 @@ tr.subrow td{background:var(--input)}
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <b>Diagnostics &amp; Optimization Report</b>
       <div style="display:flex;gap:8px">
+        <button class="pri" title="Have local AI analyze this Debug Report and write a prioritized plain-English triage digest" onclick="runAiTriage(this)">AI Triage</button>
         <button class="ok" onclick="copyDebugReport()" title="Copy full Debug Report JSON to clipboard">Copy JSON</button>
         <button class="imp" onclick="window.location='/api/debug/report?download=1'" title="Download Debug Report as a .json file">Download .json</button>
         <button onclick="window.open('/api/debug/report','_blank')" title="Open raw Debug Report JSON in a new browser tab">Raw Tab</button>
@@ -281,6 +283,9 @@ async function openDebugModal(){
     document.getElementById('dbg-pre').textContent=lastDebugText;
   }catch(e){document.getElementById('dbg-pre').textContent='Error: '+e;}
 }
+async function runAiTriage(btn){btn.disabled=true;const pre=document.getElementById("dbg-pre");pre.textContent="Running AI Library Triage via Ollama (respects Jellyfin VRAM)...";try{const r=await fetch("/api/debug/triage");const j=await r.json();pre.textContent=j.triage||j.msg||"No output";}catch(e){pre.textContent="Triage error: "+e;}finally{btn.disabled=false;}}
+async function suggestAiOverrides(btn){btn.disabled=true;toast("Analyzing history & ALT_ORDER shows with AI...");try{const r=await fetch("/ai_suggest_overrides",{method:"POST"});const j=await r.json();const sugs=j.suggestions||[];if(!sugs.length){toast("AI found no new overrides to suggest.");return;}let box=document.getElementById("ov-ai-box");if(!box){box=document.createElement("div");box.id="ov-ai-box";box.className="panel";box.style.display="flex";box.style.flexDirection="column";box.style.gap="6px";document.getElementById("ov-bar").after(box);}box.innerHTML="<b>AI Suggested Overrides (click Apply to save):</b>"+sugs.map((s,i)=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px"><span><b>${esc(s.title)}</b> (${esc(s.rule_type)}) — ${esc(s.note)}</span><button class="ok" title="Save this AI-suggested override rule permanently" onclick="applySugOv(${i},this)">Apply</button></div>`).join("");window._aiOvSugs=sugs;toast(j.msg||"Done");}catch(e){toast("Error: "+e);}finally{btn.disabled=false;}}
+async function applySugOv(idx,btn){const s=(window._aiOvSugs||[])[idx];if(!s)return;const body=new URLSearchParams({rule_type:s.rule_type,title:s.title,tvdb_id:s.tvdb_id||"",season:s.season!=null?s.season:"",anidb_id:s.anidb_id||"",ep_offset:s.ep_offset||0,note:s.note||""});await doAction("/override_add",null,body.toString(),btn);}
 async function copyDebugReport(){
   if(!lastDebugText)return;
   try{await navigator.clipboard.writeText(lastDebugText);toast('Copied debug JSON!');}
@@ -440,19 +445,21 @@ function renderTable(){
 
       let aiHtml='', acts='';
       if(task){
-        const aLbl={remap_show:'Remap Show',delete_blocklist_search:'Delete, Blocklist & Search',delete_unmonitor:'Delete & Unmonitor S00',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',manual_review:'Manual Review'}[task.action]||task.action;
-        const aCls=(task.action==='delete_blocklist_search'||task.action==='delete_unmonitor'||task.action==='blocklist_queue')?'lo':(task.action==='dismiss_alt_order'||task.action==='rescue_queue'?'hi':(task.action==='remap_show'?'newb':'md'));
+        const aLbl={remap_show:'Remap Show',delete_blocklist_search:'Delete, Blocklist & Search',delete_unmonitor:'Delete & Unmonitor S00',delete_extra_dup:'Delete Inferior Copy',propose_override:'Save Permanent Override',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',manual_review:'Manual Review'}[task.action]||task.action;
+        const aCls=(task.action==='delete_blocklist_search'||task.action==='delete_unmonitor'||task.action==='delete_extra_dup'||task.action==='blocklist_queue')?'lo':(task.action==='dismiss_alt_order'||task.action==='rescue_queue'?'hi':(task.action==='remap_show'?'newb':'md'));
         aiHtml=`<div class="aibox"><span class="b ${aCls}">AI Plan: ${esc(aLbl)} (${task.confidence}%)</span><br><small>${esc(task.summary)}</small></div>`;
         if(task.action==='remap_show') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Atomically rename shifted files in place, sync Sonarr & retry search for monitored vacated slots">Approve Remap</button>`;
         else if(task.action==='dismiss_alt_order') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Leave files untouched and mark all open alerts for this show as intentional alt-ordering">Approve Dismiss</button>`;
         else if(task.action==='rescue_queue') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Smart-import this stuck download into Sonarr/Radarr">Approve Smart Import</button>`;
         else if(task.action==='delete_blocklist_search') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Delete confirmed wrong/duplicate file(s), blocklist the release & trigger replacement search">Approve Delete+Blocklist</button>`;
         else if(task.action==='delete_unmonitor') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Delete Sonarr S00 duplicate & unmonitor so it never re-downloads (keeps Radarr copy)">Approve Delete &amp; Unmonitor</button>`;
+        else if(task.action==='delete_extra_dup') acts+=`<button class="warn" title="Delete the lower-quality duplicate file identified by MediaInfo & SeaDex (no re-search)" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Delete Inferior</button>`;
+        else if(task.action==='propose_override') acts+=`<button class="ok" title="Save this AI-recommended permanent rule into Overrides" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Override</button>`;
         else if(task.action==='blocklist_queue') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Cancel bad queued download, blocklist release & search for another">Approve Blocklist</button>`;
       }
       if(g.stage==='stuck_queue' && !(task && task.action==='rescue_queue')) acts+=`<button class="ok" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_rescue_queue',this)" title="Smart-import this stuck Manual Interaction Required download">Smart Import</button>`;
       else if(g.stage==='dup_cross_app' && cnt===1 && s0.arr_file_id && !(task && task.action==='delete_unmonitor')) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" title="Delete Sonarr S00 duplicate & unmonitor so it never re-downloads (keeps Radarr copy)" onclick="auditAct('/audit_delete_unmonitor',this)">Delete &amp; Unmonitor S00</button>`;
-      else if(g.stage==='dup_same' && cnt===1 && s0.arr_file_id) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" title="Delete extra duplicate copy only (no re-search)" onclick="auditAct('/audit_delete_file',this)">Delete Extra Copy</button>`;
+      else if(g.stage==='dup_same' && cnt===1 && s0.arr_file_id && !(task && task.action==='delete_extra_dup')) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" title="Delete extra duplicate copy only (no re-search)" onclick="auditAct('/audit_delete_file',this)">Delete Extra Copy</button>`;
       else if(isSwapped) acts+=`<button class="imp" data-title="${esc(g.title)}" onclick="openRemapModal(this.dataset.title)">Preview Remap</button>`;
       else if(!task && cnt===1 && g.stage==='pre_rename') acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_blocklist',this)" title="Cancel bad queued grab, blocklist release & search again">Blocklist &amp; Remove</button>`;
       else if(!task && cnt===1 && s0.arr_file_id) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_delete_search',this)" title="Delete wrong file from disk/Arr, blocklist release & trigger replacement search">Delete, Blocklist &amp; Search</button>`;

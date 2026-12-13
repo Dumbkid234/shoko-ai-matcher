@@ -6,7 +6,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import audit, clients, config, db, engine, http_pool, mappings, signalr, ui
+from . import llm_agent, audit, clients, config, db, engine, http_pool, mappings, signalr, ui
 
 
 def _get_avdump_info():
@@ -186,6 +186,9 @@ class WebHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if parsed.path == "/api/debug/triage":
+            self._send_json(200, {"ok": True, "triage": llm_agent.generate_library_triage(engine.build_debug_report(15))})
+            return
         if parsed.path.startswith("/api/trace/"):
             arg = parsed.path.split("/api/trace/", 1)[1].strip("/")
             with db.db_conn() as c:
@@ -361,6 +364,10 @@ class WebHandler(BaseHTTPRequestHandler):
             elif self.path == "/override_delete":
                 db.delete_override(int((form.get("id") or ["0"])[0]))
                 msg = "Deleted override."
+            elif self.path == "/ai_suggest_overrides":
+                sugs = llm_agent.suggest_overrides_from_history()
+                self._send_json(200, {"ok": True, "msg": f"AI proposed {len(sugs)} override rule(s).", "suggestions": sugs})
+                return
             elif self.path == "/set_setting":
                 k, v = (form.get("k") or [""])[0], (form.get("v") or [""])[0]
                 db.set_setting(k, v)

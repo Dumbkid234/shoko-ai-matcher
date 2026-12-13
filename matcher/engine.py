@@ -256,7 +256,7 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
     def ep_num_safe(e):
         if is_s00 or parser.titles_genuinely_match(target_title, e["title"]):
             return True
-        if len(id_verified) == 1 and aep.get("season") == 1 and e.get("number") is not None:
+        if aep.get("season") == 1 and e.get("type") == "Episode" and e.get("number") is not None:
             return e["number"] in (aep.get("episode"), aep.get("absolute"))
         return True
 
@@ -347,6 +347,8 @@ SUBMIT_TOOL = {
                 "matched": {"type": "boolean"},
                 "series_id": {"type": ["integer", "null"]},
                 "episode_ids": {"type": "array", "items": {"type": "integer"}},
+                "episode_numbers": {"type": "array", "items": {"type": "integer"}, "description": "Optional fallback: episode number(s) like [1] if unsure of Shoko episode_id."},
+                "episode_type": {"type": "string", "enum": ["Episode", "Special", "Other"]},
                 "anidb_id": {"type": ["integer", "null"]},
                 "range_start": {"type": ["string", "null"]},
                 "range_end": {"type": ["string", "null"]},
@@ -441,6 +443,28 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         "- PRE-IMPORT / TORRENT CHECK: If arr_warning is set or original_file_path/torrent_name contradicts Sonarr/Radarr, match what the file ACTUALLY is and set metadata_flag='wrong_metadata'.\n"
         "- NEVER invent IDs; ONLY pass series_id, episode_ids (FIRST number before '|'), or anidb_id returned by tools or prompts."
     )
+    sib_lines = []
+    try:
+        folder_dir = os.path.dirname(rel_path.replace("\\", "/")).lower()
+        if folder_dir:
+            for s in initial_series[:2]:
+                sf = http_pool.shoko_req("GET", f"/api/v3/Series/{int(s['series_id'])}/File?include=XRefs&pageSize=30&page=1", timeout=10)
+                for fobj in (sf.get("List", []) if isinstance(sf, dict) else []):
+                    locs = fobj.get("Locations") or []
+                    if not locs:
+                        continue
+                    lrp = (locs[0].get("RelativePath") or "").replace("\\", "/")
+                    if os.path.dirname(lrp).lower() != folder_dir:
+                        continue
+                    ep0 = next((ep for sb in (fobj.get("SeriesIDs") or []) if (sb.get("SeriesID") or {}).get("ID") == s["series_id"] for ep in (sb.get("EpisodeIDs") or [])), None)
+                    if ep0 and (int(s["series_id"]), int(ep0.get("ID") or 0)) in valid_eps:
+                        elbl = valid_eps[(int(s["series_id"]), int(ep0["ID"]))][1]
+                        sib_lines.append(f"{os.path.basename(lrp)[:80]} -> Series #{s['series_id']} ({s['name']}) | {elbl}")
+                    if len(sib_lines) >= 6:
+                        break
+    except Exception:
+        pass
+
     user_msg = (
         f"FILE_ID: {file_id}\nREL_PATH: {rel_path}\nFILENAME: {filename}\n"
         f"PARSED_FILENAME: {json.dumps(parsed_fn, ensure_ascii=False)}\n"
@@ -448,6 +472,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         f"ARR/TAG HINT: {json.dumps(arr_hint, ensure_ascii=False) if arr_hint else 'None'}\n"
         f"ANILIST PRELOAD: {json.dumps(anilist_hits[:5], ensure_ascii=False) if anilist_hits else 'None'}\n"
         f"GLOBAL_UNADDED_ANIDB: {json.dumps(global_unadded[:12], ensure_ascii=False)}\n"
+        f"SIBLING FILES IN SAME FOLDER: {json.dumps(sib_lines, ensure_ascii=False) if sib_lines else 'None'}\n"
         f"LOCAL SERIES CANDIDATES: {json.dumps(initial_series[:12], ensure_ascii=False)}\n\n"
         f"PRELOADED LOCAL EPISODES:\n" + ("\n\n".join(preloaded) if preloaded else "None")
     )
@@ -507,6 +532,19 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
             if fn == "submit_proposal":
                 p_sid = args.get("series_id")
                 p_eids = [int(x) for x in (args.get("episode_ids") or ([args["episode_id"]] if args.get("episode_id") else [])) if x is not None]
+                if p_sid is not None and (not p_eids or any((int(p_sid), eid) not in valid_eps for eid in p_eids)):
+                    want_nums = [int(x) for x in (args.get("episode_numbers") or p_eids) if str(x).isdigit()]
+                    want_t = str(args.get("episode_type") or "Episode").lower()
+                    resolved = []
+                    for wn in want_nums:
+                        hits = [k[1] for k, v in valid_eps.items() if k[0] == int(p_sid) and (v[1].lower().startswith(f"{want_t} {wn} ") or v[1].lower() == f"{want_t} {wn}")]
+                        if not hits:
+                            hits = [k[1] for k, v in valid_eps.items() if k[0] == int(p_sid) and re.search(rf"\b{wn}\b", v[1].split(" - ")[0])]
+                        if len(hits) == 1:
+                            resolved.append(hits[0])
+                    if resolved and len(resolved) == len(want_nums):
+                        p_eids = resolved
+                        args["episode_ids"] = resolved
                 p_aid = args.get("anidb_id")
                 if turn < max_turns - 1 and args.get("matched"):
                     reject_msg = None

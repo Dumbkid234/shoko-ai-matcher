@@ -1,0 +1,342 @@
+"""v8.0 Active LLM Investigator, MediaInfo+SeaDex Quality Judge, Pre-Grab Semantic Guard & Library Triage."""
+import json
+import os
+import re
+import threading
+import time
+import urllib.parse
+
+from . import clients, config, db, http_pool, mappings, parser
+
+_QUEUE_LLM_CACHE = {}
+_QUEUE_LLM_LOCK = threading.Lock()
+
+
+def inspect_shoko_file_quality(shoko_file_id, cache=None):
+    """Fetch Shoko MediaInfo + XRefs + SeaDex status and compute a transparent quality score."""
+    fid = int(shoko_file_id)
+    def _run():
+        f = http_pool.shoko_req("GET", f"/api/v3/File/{fid}?include=MediaInfo&include=XRefs&include=AbsolutePaths", timeout=15) or {}
+        locs = f.get("Locations") or []
+        rp = (locs[0].get("RelativePath") or locs[0].get("AbsolutePath") or "") if locs else ""
+        fn = os.path.basename(rp.replace("\\", "/"))
+        mi = f.get("MediaInfo") or {}
+        vids = mi.get("Video") or []
+        auds = mi.get("Audio") or []
+        subs = mi.get("Text") or []
+        v0 = vids[0] if vids else {}
+        h = int(v0.get("Height") or 0)
+        res = "2160p" if h >= 2000 else ("1080p" if h >= 1000 else ("720p" if h >= 680 else (f"{h}p" if h else "?")))
+        vcodec = str(v0.get("Format") or v0.get("CodecID") or "")[:16]
+        bit_depth = int(v0.get("BitDepth") or 8)
+        alangs = sorted({str(a.get("LanguageCode") or a.get("Language") or "").lower()[:3] for a in auds if a.get("LanguageCode") or a.get("Language")})
+        acodecs = sorted({str(a.get("Format") or "").upper()[:10] for a in auds if a.get("Format")})
+        slangs = sorted({str(s.get("LanguageCode") or s.get("Language") or "").lower()[:3] for s in subs if s.get("LanguageCode") or s.get("Language")})
+        dual = any(x.startswith("en") for x in alangs) and any(x.startswith("ja") or x.startswith("jp") for x in alangs)
+        pfn = parser.parse_anime_filename(fn)
+        grp = pfn.get("release_group") or ""
+        fn_l = fn.lower()
+        src = "Remux" if "remux" in fn_l else ("BluRay" if any(k in fn_l for k in ("bluray", "bdrip", "bdmv")) else ("WEBDL" if "web" in fn_l else ("DVD" if "dvd" in fn_l else "TV")))
+        is_v2 = bool(re.search(r"\b(v[2-9]|proper|repack)\b", fn_l))
+        size_mb = round(int(f.get("Size") or 0) / (1024 * 1024), 1)
+
+        s0 = (f.get("SeriesIDs") or [{}])[0]
+        sm = s0.get("SeriesID") or {}
+        aid = sm.get("AniDB")
+        seadex_rank = None
+        if aid:
+            al_id = mappings.MAPPINGS.anidb_to_anilist(int(aid))
+            if al_id:
+                sdx = clients.seadex_lookup(al_id, cache=cache) or []
+                gl = grp.lower()
+                for g in sdx:
+                    gn = str(g.get("group") or g).lower()
+                    if gl and gn and (gl == gn or gl in gn or gn in gl):
+                        seadex_rank = "Best" if (isinstance(g, dict) and g.get("isBest")) else "Alt"
+                        break
+                    elif isinstance(g, str) and gl and (gl == gn or gl in gn):
+                        seadex_rank = "Best"
+                        break
+
+        sc = 0
+        if seadex_rank == "Best": sc += 45
+        elif seadex_rank == "Alt": sc += 25
+        if dual: sc += 22
+        sc += {"Remux": 20, "BluRay": 14, "WEBDL": 8, "DVD": 2, "TV": 0}.get(src, 0)
+        sc += {"2160p": 12, "1080p": 10, "720p": 4}.get(res, 0)
+        if any(c in ("FLAC", "TRUEHD", "DTS", "MLP", "OPUS") for c in acodecs): sc += 10
+        if bit_depth >= 10: sc += 4
+        if is_v2: sc += 5
+        return {
+            "shoko_file_id": fid, "filename": fn, "size_mb": size_mb, "source": src,
+            "resolution": res, "vcodec": vcodec, "bit_depth": bit_depth, "dual_audio": dual,
+            "audio_langs": alangs, "audio_codecs": acodecs, "sub_count": len(subs), "sub_langs": slangs,
+            "release_group": grp, "is_v2": is_v2, "seadex": seadex_rank, "quality_score": sc,
+            "anidb_id": aid, "shoko_series_id": sm.get("ID"),
+        }
+    return cache.get_or_set(("file_qual", fid), _run) if cache else _run()
+
+
+def compare_duplicate_quality(s_fid, r_fid, cache=None):
+    """Compare two Shoko file IDs (e.g. Sonarr S00 vs Radarr) and return (sonarr_info, radarr_info, verdict_str, sonarr_is_better)."""
+    try:
+        sq = inspect_shoko_file_quality(s_fid, cache=cache)
+        rq = inspect_shoko_file_quality(r_fid, cache=cache)
+        def _fmt(q):
+            sd = f" SeaDex:{q['seadex']}" if q["seadex"] else ""
+            da = " Dual" if q["dual_audio"] else ""
+            return f"{q['release_group'] or '?'} ({q['source']} {q['resolution']} {q['vcodec']} {'/'.join(q['audio_codecs'][:2])}{da}{sd}, score={q['quality_score']})"
+        diff = sq["quality_score"] - rq["quality_score"]
+        verdict = f"Radarr {_fmt(rq)} vs Sonarr {_fmt(sq)}"
+        return sq, rq, verdict, (diff >= 15)
+    except Exception:
+        return None, None, "", False
+
+
+_INV_TOOLS = [
+    {"type": "function", "function": {"name": "inspect_arr_details", "description": "Fetch Sonarr episodes (S00 specials + seasons) or Radarr movie metadata for this show/movie.", "parameters": {"type": "object", "properties": {"season": {"type": ["integer", "null"], "description": "Optional season filter (0 for Specials)."}}}}},
+    {"type": "function", "function": {"name": "inspect_shoko_files", "description": "Fetch MediaInfo, codec, audio/sub languages, release group, SeaDex rank, quality_score & Shoko episode links for Shoko file IDs.", "parameters": {"type": "object", "properties": {"file_ids": {"type": "array", "items": {"type": "integer"}}}, "required": ["file_ids"]}}},
+    {"type": "function", "function": {"name": "inspect_arr_history", "description": "Fetch original grabbed torrent/scene release name from Sonarr/Radarr history for an arr_file_id.", "parameters": {"type": "object", "properties": {"arr_file_id": {"type": "integer"}}, "required": ["arr_file_id"]}}},
+    {"type": "function", "function": {"name": "search_anilist", "description": "Search AniList to verify anime/movie/OVA titles, years, formats, episode counts & AniDB IDs.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "search_web", "description": "Search SearXNG for TMDB/TVDB/AniDB IDs, broadcast vs DVD orderings, or special editions.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {
+        "name": "submit_plan",
+        "description": "Submit your final researched action plan for human approval.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["remap_show", "delete_blocklist_search", "delete_unmonitor", "delete_extra_dup", "blocklist_queue", "rescue_queue", "dismiss_alt_order", "propose_override", "manual_review"]},
+                "confidence": {"type": "integer", "minimum": 0, "maximum": 100},
+                "summary": {"type": "string", "description": "1-2 concise evidence-backed sentences naming the exact movies/episodes/quality facts found."},
+                "delete_arr_file_id": {"type": ["integer", "null"], "description": "For delete_extra_dup: specific inferior arr_file_id to delete."},
+                "override_rule": {"type": ["object", "null"], "description": "For propose_override: {rule_type:'ignore_audit'|'map_series', title, tvdb_id, season, anidb_id, ep_offset, note}."}
+            },
+            "required": ["action", "confidence", "summary"]
+        }
+    }}
+]
+
+
+def _tool_inspect_arr(atype, title, season=None):
+    try:
+        if atype == "radarr":
+            movies = http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=20) or []
+            m = next((x for x in movies if (x.get("title") or "").lower() == title.lower()), None)
+            if not m:
+                return {"error": f"Movie '{title}' not found in Radarr"}
+            return {"id": m.get("id"), "title": m.get("title"), "originalTitle": m.get("originalTitle"), "year": m.get("year"), "tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId"), "hasFile": m.get("hasFile"), "file_path": (m.get("movieFile") or {}).get("relativePath"), "overview": (m.get("overview") or "")[:240]}
+        sers = http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=20) or []
+        s = next((x for x in sers if (x.get("title") or "").lower() == title.lower()), None)
+        if not s:
+            return {"error": f"Series '{title}' not found in Sonarr"}
+        eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}", timeout=20) or []
+        out = []
+        for e in eps:
+            sn = int(e.get("seasonNumber") or 0)
+            if season is not None and sn != int(season):
+                continue
+            out.append({"slot": f"S{sn:02d}E{int(e.get('episodeNumber') or 0):02d}", "title": (e.get("title") or "TBA")[:65], "airDate": e.get("airDate") or "", "hasFile": bool(e.get("hasFile")), "arr_file_id": e.get("episodeFileId")})
+        return {"series_id": s["id"], "tvdbId": s.get("tvdbId"), "year": s.get("year"), "episodes": out[:45]}
+    except Exception as ex:
+        return {"error": str(ex)[:180]}
+
+
+def _tool_inspect_history(atype, arr_file_id):
+    try:
+        ep = f"/api/v3/episodefile/{int(arr_file_id)}" if atype == "sonarr" else f"/api/v3/moviefile/{int(arr_file_id)}"
+        fobj = http_pool.arr_req(atype, "GET", ep, timeout=12) or {}
+        out = {"relativePath": fobj.get("relativePath"), "sceneName": fobj.get("sceneName"), "originalFilePath": fobj.get("originalFilePath"), "releaseGroup": fobj.get("releaseGroup")}
+        sid = fobj.get("seriesId") if atype == "sonarr" else fobj.get("movieId")
+        if sid:
+            hp = f"/api/v3/history/series?seriesId={int(sid)}" if atype == "sonarr" else f"/api/v3/history/movie?movieId={int(sid)}"
+            hist = http_pool.arr_req(atype, "GET", hp, timeout=12) or []
+            out["recent_grabs"] = [{"sourceTitle": h.get("sourceTitle"), "eventType": h.get("eventType"), "date": str(h.get("date") or "")[:10]} for h in hist[:8] if h.get("sourceTitle")]
+        return out
+    except Exception as ex:
+        return {"error": str(ex)[:180]}
+
+
+def investigate_arr_show(atype, title, items, remap_info, seadex_groups, cache=None):
+    # Multi-turn tool-calling research agent for ambiguous Arr Guard shows (Radarr, dup_same, S00, etc.)
+    samples = [{"stage": x["stage"], "severity": x["severity"], "arr_file_id": x.get("arr_file_id"), "shoko_file_id": x.get("shoko_file_id"), "arr_thinks": x["target_label"], "shoko_truth": (x["actual_label"] or "")[:240], "reason": (x["reason"] or "")[:300]} for x in items[:6]]
+    sys_p = (
+        "You are an expert anime library investigator with live read-only tools. Research BEFORE deciding.\n"
+        "RULES:\n"
+        "- NEVER guess or call something an 'ED2K duplicate' unless two copies of the same file actually exist.\n"
+        "- RADARR mismatches: call inspect_arr_details + search_anilist/search_web to check whether Shoko matched a DIFFERENT movie (choose 'delete_blocklist_search') OR a duplicate TMDB entry for the SAME movie (choose 'propose_override' with rule_type='ignore_audit'). NEVER choose 'dismiss_alt_order' for radarr.\n"
+        "- dup_same: call inspect_shoko_files on the Shoko file IDs to compare resolution, codec, dual_audio, SeaDex & quality_score. If one copy is clearly inferior, choose 'delete_extra_dup' with delete_arr_file_id.\n"
+        "- S00/post_hash mismatches: use inspect_arr_details(season=0) or inspect_arr_history to distinguish a wrong grab from an intentional special/alt-ordering.\n"
+        "- Always finish by calling submit_plan with specific facts you verified."
+    )
+    user_p = f"SHOW: {title} ({atype}) | OPEN ALERTS: {len(items)}\nREMAP INFO: {json.dumps(remap_info, ensure_ascii=False)}\nSEADEX: {json.dumps(seadex_groups, ensure_ascii=False)}\nALERTS: {json.dumps(samples, ensure_ascii=False)}\nUse tools to verify facts, then call submit_plan."
+    msgs = [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}]
+    result = None
+    for turn in range(4):
+        clients.wait_for_vram_budget()
+        tools = [_INV_TOOLS[-1]] if turn == 3 else _INV_TOOLS
+        if turn == 3:
+            msgs.append({"role": "user", "content": "Final turn: call submit_plan now with your verified conclusion."})
+        resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
+            "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
+            "options": {"temperature": 0.1, "num_ctx": 8192, "num_predict": 450},
+            "messages": msgs, "tools": tools,
+        }, timeout=120)
+        m = resp.get("message") or {}
+        msgs.append(m)
+        tcalls = m.get("tool_calls") or []
+        if not tcalls:
+            txt = (m.get("content") or "").strip()
+            ij = txt.find("{")
+            if ij >= 0:
+                try:
+                    j, _ = json.JSONDecoder().raw_decode(txt, ij)
+                    if j.get("action"):
+                        result = j
+                        break
+                except Exception:
+                    pass
+            continue
+        for tc in tcalls:
+            fn = (tc.get("function") or {}).get("name") or ""
+            ra = (tc.get("function") or {}).get("arguments") or {}
+            args = json.loads(ra) if isinstance(ra, str) else ra
+            if fn == "submit_plan":
+                result = args
+                msgs.append({"role": "tool", "content": "recorded"})
+                break
+            elif fn == "inspect_arr_details":
+                out = _tool_inspect_arr(atype, title, season=args.get("season"))
+            elif fn == "inspect_shoko_files":
+                fids = [int(x) for x in (args.get("file_ids") or [])[:4] if str(x).isdigit()]
+                out = [inspect_shoko_file_quality(fid, cache=cache) for fid in fids]
+            elif fn == "inspect_arr_history":
+                out = _tool_inspect_history(atype, args.get("arr_file_id") or 0)
+            elif fn == "search_anilist":
+                out = clients.anilist_search(str(args.get("query") or ""), mappings.MAPPINGS, cache=cache)[:4]
+            elif fn == "search_web":
+                out = clients.searxng_search(str(args.get("query") or ""), mappings.MAPPINGS, cache=cache)[:4]
+            else:
+                out = {"error": f"Unknown tool {fn}"}
+            msgs.append({"role": "tool", "content": json.dumps(out, ensure_ascii=False)[:2400]})
+        if result:
+            break
+    return result
+
+
+def _token_overlap(a, b):
+    ta = {w for w in parser.norm_title(a).split() if len(w) >= 3}
+    tb = {w for w in parser.norm_title(b).split() if len(w) >= 3}
+    return 1.0 if (not ta or not tb) else len(ta & tb) / max(1, min(len(ta), len(tb)))
+
+
+def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl="", episodes=None):
+    # LLM Pre-Grab Semantic Guard: catch wrong movies / S00 specials / low-overlap grabs while downloading
+    ckey = (arr_type, rel[:140], tlbl[:80])
+    with _QUEUE_LLM_LOCK:
+        if ckey in _QUEUE_LLM_CACHE:
+            return _QUEUE_LLM_CACHE[ckey]
+    is_s00 = bool(episodes and any(int(e.get("season") or 0) == 0 for e in episodes))
+    if not ((arr_type == "radarr") or is_s00 or (_token_overlap(rel, title) < 0.45)):
+        return "", ""
+    res = ("", "")
+    try:
+        clients.wait_for_vram_budget()
+        al_hits = clients.anilist_search(title, mappings.MAPPINGS)[:3] if arr_type == "radarr" else []
+        prompt = (
+            "You are a pre-import anime download guard. Decide if this torrent release ACTUALLY matches the target Sonarr/Radarr slot.\n"
+            "Flag match=false ONLY when strongly sure it is the WRONG movie/OVA/special/show (e.g. Memory Snow grabbed for Frozen Bond, recap/PV instead of movie).\n"
+            "Allow Japanese/romaji titles, fansub tags, Dual Audio, BD/WEB tags.\n"
+            f"APP: {arr_type} | TARGET: {title} ({target_year or '?'}) | SLOT: {tlbl}\nTORRENT: {rel}\nANILIST: {json.dumps(al_hits, ensure_ascii=False)[:800]}\n"
+            'Respond ONLY with JSON: {"match": true|false, "confidence": 0-100, "reason": "1 concise sentence"}'
+        )
+        resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
+            "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
+            "options": {"temperature": 0.05, "num_ctx": 4096, "num_predict": 180},
+            "messages": [{"role": "user", "content": prompt}],
+        }, timeout=60)
+        txt = ((resp.get("message") or {}).get("content") or "").strip()
+        ij = txt.find("{")
+        if ij >= 0:
+            j, _ = json.JSONDecoder().raw_decode(txt, ij)
+            conf = int(j.get("confidence") or 0)
+            if j.get("match") is False and conf >= 85:
+                sev = "blatant" if (arr_type == "radarr" and conf >= 95) else "warn"
+                res = (sev, f"AI Semantic Guard ({conf}%): {str(j.get('reason') or 'Release mismatches target')[:220]}")
+    except Exception as ex:
+        print(f"[WARN] Queue LLM semantic guard skipped: {ex}")
+    with _QUEUE_LLM_LOCK:
+        if len(_QUEUE_LLM_CACHE) > 300:
+            _QUEUE_LLM_CACHE.clear()
+        _QUEUE_LLM_CACHE[ckey] = res
+    return res
+
+
+def suggest_overrides_from_history():
+    with db.db_conn() as c:
+        fb = [dict(r) for r in c.execute("SELECT action, rel_path, prev_series, prev_episode, prev_source, new_series, new_episode FROM feedback_log ORDER BY id DESC LIMIT 30").fetchall()]
+        alt = [dict(r) for r in c.execute("SELECT title, arr_type, COUNT(*) as cnt, MIN(reason) as sample FROM arr_audits WHERE status='alt_order' GROUP BY title, arr_type ORDER BY cnt DESC LIMIT 20").fetchall()]
+        existing = [dict(r) for r in c.execute("SELECT rule_type, title, tvdb_id, season, anidb_id, ep_offset FROM overrides").fetchall()]
+    if not fb and not alt:
+        return []
+    clients.wait_for_vram_budget()
+    prompt = (
+        "Propose concrete, non-duplicate Override rules from human Undo/Pick corrections & ALT_ORDER shows.\n"
+        "- 'ignore_audit': skip Arr Audit for intentional TVDB-vs-AniDB alt-ordering shows (title, note).\n"
+        "- 'map_series': map TVDB season -> AniDB ID + offset (ONLY if tvdb_id & anidb_id are known).\n"
+        f"EXISTING: {json.dumps(existing, ensure_ascii=False)}\nALT_ORDER: {json.dumps(alt, ensure_ascii=False)}\nFEEDBACK: {json.dumps(fb[:15], ensure_ascii=False)}\n"
+        'Respond ONLY with JSON: {"suggestions":[{"rule_type":"ignore_audit"|"map_series","title":"...","tvdb_id":null,"season":null,"anidb_id":null,"ep_offset":0,"note":"1 concise sentence"}]}'
+    )
+    out = []
+    try:
+        resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
+            "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
+            "options": {"temperature": 0.1, "num_ctx": 6144, "num_predict": 700},
+            "messages": [{"role": "user", "content": prompt}],
+        }, timeout=90)
+        txt = ((resp.get("message") or {}).get("content") or "").strip()
+        ij = txt.find("{")
+        if ij >= 0:
+            j, _ = json.JSONDecoder().raw_decode(txt, ij)
+            exist_t = {(e["rule_type"], (e.get("title") or "").lower()) for e in existing}
+            for s in (j.get("suggestions") or [])[:10]:
+                rt, t = str(s.get("rule_type") or ""), str(s.get("title") or "").strip()
+                if rt not in ("ignore_audit", "map_series") or not t or (rt, t.lower()) in exist_t:
+                    continue
+                if rt == "map_series" and not (s.get("tvdb_id") and s.get("anidb_id")):
+                    continue
+                out.append({"rule_type": rt, "title": t, "tvdb_id": s.get("tvdb_id"), "season": s.get("season"), "anidb_id": s.get("anidb_id"), "ep_offset": int(s.get("ep_offset") or 0), "note": str(s.get("note") or "")[:200]})
+    finally:
+        clients.unload_ollama()
+    return out
+
+
+def generate_library_triage(debug_report):
+    slim = {
+        "version": (debug_report.get("meta") or {}).get("version"),
+        "health": debug_report.get("system_health"),
+        "perf": {k: v for k, v in (debug_report.get("performance") or {}).items() if k != "recent_scans"},
+        "human_overrides": (debug_report.get("human_overrides") or [])[:10],
+        "overrides": debug_report.get("overrides") or [],
+        "arr_counts": (debug_report.get("arr_audit") or {}).get("counts"),
+        "open_shows": ((debug_report.get("arr_audit") or {}).get("by_show") or [])[:25],
+        "proposed_tasks": [t for t in ((debug_report.get("arr_audit") or {}).get("ai_tasks") or []) if t.get("status") == "proposed"][:25],
+    }
+    clients.wait_for_vram_budget()
+    prompt = (
+        "You are an expert anime media server engineer reviewing this Shoko AI Matcher Debug Report.\n"
+        "Write a crisp, plain-text Triage Digest with 4 short sections:\n"
+        "1. PRIORITY ACTIONS (exact top duplicates/remaps/wrong movies)\n"
+        "2. RECURRING PATTERNS & OVERRIDES (from human_overrides & alt-order shows)\n"
+        "3. QUALITY / RELEASE GROUP NOTES (bad grabs, early releases, metadata drift)\n"
+        "4. PERFORMANCE & HEALTH (AI latency, cache hit rate, RAM/DB)\n"
+        f"DATA: {json.dumps(slim, ensure_ascii=False)[:9000]}"
+    )
+    try:
+        resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
+            "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
+            "options": {"temperature": 0.2, "num_ctx": 8192, "num_predict": 800},
+            "messages": [{"role": "user", "content": prompt}],
+        }, timeout=120)
+        return ((resp.get("message") or {}).get("content") or "No triage output.").strip()
+    finally:
+        clients.unload_ollama()
