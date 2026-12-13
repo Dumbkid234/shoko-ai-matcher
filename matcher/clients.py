@@ -1,5 +1,6 @@
 """Service clients: Shoko v3, slim ArrIndex, Jellyfin VRAM, Ollama, AniList, SearXNG, SeaDex."""
 import collections
+import json
 import shutil
 import subprocess
 import gc
@@ -335,10 +336,77 @@ def rescan_manual_links(force_all=False, max_per_cycle=40):
     return len(files), len(queued_rows), {int(f["ID"]) for f in files}
 
 
+def _anidb_episode_ids(finfo):
+    out = []
+    for blk in (finfo.get("SeriesIDs") or []):
+        sid = (blk.get("SeriesID") or {}).get("ID")
+        for ep in (blk.get("EpisodeIDs") or []):
+            if ep.get("ID"):
+                out.append((int(sid) if sid else None, int(ep["ID"])))
+    return out
+
+
+def series_name(series_id):
+    try:
+        return http_pool.shoko_req("GET", f"/api/v3/Series/{int(series_id)}", timeout=10).get("Name") or f"Series #{series_id}"
+    except Exception:
+        return f"Series #{series_id}"
+
+
+def _episode_label(series_id, episode_id):
+    try:
+        for e in shoko_list_episodes(int(series_id)):
+            if int(e["episode_id"]) == int(episode_id):
+                return f"{e['type']} {e['number']} - {e['title']}".strip(" -")
+    except Exception:
+        pass
+    return f"Episode #{episode_id}"
+
+
+def compare_with_anidb(fid, finfo):
+    """After AniDB recognises a file the app linked, check that AniDB agrees with the app's episode.
+    Returns None (agrees / nothing to compare) or a dict describing the correction."""
+    with db.db_conn() as c:
+        p = c.execute("SELECT * FROM proposals WHERE file_id=?", (int(fid),)).fetchone()
+    if not p:
+        return None
+    ours = set(json.loads(p["episode_ids_json"]) if p["episode_ids_json"] else ([int(p["episode_id"])] if p["episode_id"] else []))
+    theirs = _anidb_episode_ids(finfo)
+    their_ids = {e for _, e in theirs}
+    flag = "anidb_agrees" if (not ours or not their_ids or ours == their_ids) else "anidb_corrected"
+    corr = None
+    if flag == "anidb_corrected":
+        sid, eid = theirs[0]
+        new_series = series_name(sid) if sid else ""
+        new_lbl = _episode_label(sid, eid) if sid else f"Episode #{eid}"
+        corr = {"file_id": int(fid), "rel_path": p["rel_path"], "ours": f"{p['series_name']} | {p['episode_label']}", "anidb": f"{new_series} | {new_lbl}", "source": p["source"]}
+        with db.db_conn() as c:
+            c.execute("UPDATE proposals SET meta_flag='anidb_corrected', reason=?, updated_at=CURRENT_TIMESTAMP WHERE file_id=?",
+                      (f"[AniDB later identified this file as {new_series} | {new_lbl}; this app had linked {p['episode_label']}] " + (p["reason"] or ""), int(fid)))
+            # The matcher (and the AI's feedback examples) learn from this like from a user correction
+            c.execute("INSERT INTO feedback_log (file_id, action, rel_path, prev_series, prev_episode, prev_conf, prev_source, new_series, new_episode) VALUES (?, 'anidb_corrected', ?, ?, ?, ?, ?, ?, ?)",
+                      (int(fid), p["rel_path"], p["series_name"], p["episode_label"], p["confidence"], p["source"], new_series, new_lbl))
+        config.diag_log("ANIDB_FIX", f"#{fid} {p['rel_path'][-80:]}: app linked {p['episode_label']}, AniDB says {new_series} | {new_lbl}")
+    else:
+        with db.db_conn() as c:
+            c.execute("UPDATE proposals SET meta_flag=CASE WHEN COALESCE(meta_flag,'') IN ('', 'early_release', 'wrong_metadata', 'user_undone') THEN 'anidb_agrees' ELSE meta_flag END WHERE file_id=?", (int(fid),))
+    return corr
+
+
 def detect_anidb_graduations(manual_id_set, unrec_id_set):
+    """Returns the file IDs whose AniDB match disagrees with the app's link (they need an *Arr re-check)."""
     with db.db_conn() as c:
         approved = [int(r["file_id"]) for r in c.execute("SELECT file_id FROM proposals WHERE status='approved'").fetchall()]
-    graduated_ids, gone_ids = [], []
+        # Files that graduated before v9.0 were never compared: do each of them once
+        unchecked = [int(r["file_id"]) for r in c.execute("SELECT file_id FROM proposals WHERE status='anidb_upgraded' AND COALESCE(meta_flag,'') NOT IN ('anidb_agrees','anidb_corrected')").fetchall()]
+    graduated_ids, gone_ids, corrected = [], [], []
+    for fid in unchecked:
+        try:
+            finfo = http_pool.shoko_req("GET", f"/api/v3/File/{fid}?include=XRefs", timeout=10)
+            if finfo and finfo.get("ID") and compare_with_anidb(fid, finfo):
+                corrected.append(fid)
+        except Exception:
+            pass
     for fid in approved:
         if fid in manual_id_set or fid in unrec_id_set:
             continue
@@ -346,6 +414,8 @@ def detect_anidb_graduations(manual_id_set, unrec_id_set):
             finfo = http_pool.shoko_req("GET", f"/api/v3/File/{fid}?include=XRefs", timeout=10)
             if finfo and finfo.get("ID"):
                 graduated_ids.append((fid,))
+                if compare_with_anidb(fid, finfo):
+                    corrected.append(fid)
         except Exception as e:
             if "HTTP 404" in str(e):
                 gone_ids.append((fid,))   # deleted/upgraded in Sonarr/Radarr: stop checking it every scan
@@ -359,7 +429,9 @@ def detect_anidb_graduations(manual_id_set, unrec_id_set):
         msg = f"{len(graduated_ids)} manually linked file(s) upgraded to native AniDB hash matches!"
         print(f"[ANIDB-GRADUATED] {msg}")
         config.diag_log("GRAD", msg)
-    return len(graduated_ids)
+    if corrected:
+        print(f"[ANIDB-CORRECTED] AniDB disagreed with {len(corrected)} earlier link(s); re-checking their Sonarr/Radarr slots")
+    return corrected
 
 
 def shoko_by_tmdb(media_type, tmdb_id, cache=None):

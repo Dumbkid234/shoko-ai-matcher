@@ -538,7 +538,7 @@ function renderTable(){
     const match=(r.series_id||isNew)?`<b>${esc(r.series_name)}</b>${isNew?`<span class="b newb">New #${r.anidb_id}</span>`:''}<br><small>${esc(r.episode_label)}</small>`:`<span class="dim">No confident match</span>`;
     const av=r.avdumped_at?'<span class="b av">AVDumped</span>':'';
     const grad=curTab==='anidb_upgraded'?'<span class="b grad">Native AniDB</span>':'';
-    const mf=r.meta_flag==='early_release'?'<span class="b early">Early Release</span>':(r.meta_flag==='wrong_metadata'?'<span class="b mwarn">Check Metadata</span>':(r.meta_flag==='user_undone'?'<span class="b mwarn" title="You undid this exact link before, so it is kept out of auto and bulk approval">Undone Before</span>':''));
+    const mf=r.meta_flag==='early_release'?'<span class="b early">Early Release</span>':(r.meta_flag==='wrong_metadata'?'<span class="b mwarn">Check Metadata</span>':(r.meta_flag==='anidb_corrected'?'<span class="b mwarn" title="AniDB later identified this file as a different episode than this app linked; the reason shows both. Its Sonarr/Radarr slot was re-checked">AniDB Corrected</span>':(r.meta_flag==='anidb_agrees'?'<span class="b grad" title="AniDB later identified this file as the same episode this app linked">AniDB Confirmed</span>':(r.meta_flag==='user_undone'?'<span class="b mwarn" title="You undid this exact link before, so it is kept out of auto and bulk approval">Undone Before</span>':''))));
     let btns='';
     if(curTab==='pending'){
       if(r.episode_id) btns+=`<button class="ok" onclick="doAction('/approve',${r.file_id},null,this)" title="Approve this proposal and link the file in Shoko">Approve</button>`;

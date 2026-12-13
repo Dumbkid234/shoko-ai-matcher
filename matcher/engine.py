@@ -755,6 +755,17 @@ _RE_FILE_SE = re.compile(r"S(\d{1,2})E(\d{1,4})(?:\s*-\s*(\d{1,4}))?", re.I)
 _RE_GENERIC_LABEL = re.compile(r"^Episode (\d+) - (?:Episode \d+|TBA|TBD)?$", re.I)
 
 
+def _anidb_corrections(limit=40):
+    """Links this app made that AniDB later contradicted: the matcher's real error rate."""
+    try:
+        with db.db_conn() as c:
+            rows = [dict(r) for r in c.execute("SELECT file_id, rel_path, prev_episode, prev_source, new_series, new_episode, created_at FROM feedback_log WHERE action='anidb_corrected' ORDER BY id DESC LIMIT ?", (limit,))]
+            agreed = c.execute("SELECT count(*) FROM proposals WHERE meta_flag='anidb_agrees'").fetchone()[0]
+        return {"agreed": agreed, "corrected": len(rows), "items": rows}
+    except Exception:
+        return {}
+
+
 def _verify_result():
     from . import verify
     r = verify.last_result()
@@ -926,7 +937,8 @@ def run_scan(force_rescan_pending=False):
         files = clients.get_shoko_files("Unrecognized")
         unrec_id_set = {int(f["ID"]) for f in files}
         try:
-            clients.detect_anidb_graduations(manual_id_set, unrec_id_set)
+            for _fid in (clients.detect_anidb_graduations(manual_id_set, unrec_id_set) or []):
+                audit.queue_file_audit(_fid)
         except Exception as e:
             print(f"[WARN] AniDB graduation check failed: {e}")
 
@@ -1257,6 +1269,7 @@ def build_debug_report(max_traces=15):
         "human_overrides": feedback,
         "arr_audit": {"counts": audit_counts, "by_show": audit_by_show, "dismissed_false_positives": audit_dismissed, "ai_tasks": audit_tasks},
         "suspect_links": _suspect_generic_links(),
+        "anidb_corrections": _anidb_corrections(),
         "fix_verification": _verify_result(),
         "problem_traces": problem_traces,
         "recent_events": config.get_diag_logs(80),
