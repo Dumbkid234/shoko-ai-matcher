@@ -633,6 +633,13 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
                 elif shoko_dt and shoko_dt < (today - datetime.timedelta(days=14)) and not arr_dt and parser.norm_title(aep.get("title")) in ("", "tba", "tbd"):
                     severity = "blatant"
                     reasons.append(f"Shoko ED2K says episode already aired {shoko_dt.isoformat()} ('{shoko_ep['title']}'), but Sonarr filed it in undated TBA slot S{s_arr:02d}E{e_arr:02d}")
+                if not reasons and expected_tvdb_slots and not title_same:
+                    arr_nt, shoko_nt = parser.norm_title(aep.get("title")), parser.norm_title(shoko_ep.get("title"))
+                    if arr_nt not in ("", "tba", "tbd") and shoko_nt and not parser._RE_GENERIC_EP.match(shoko_nt) and not re.match(r"^(volume|vol|part|complete\s+movie|web)\s*\d*$", shoko_nt):
+                        if s_arr > 0:
+                            severity = "blatant"
+                        es0, ee0 = expected_tvdb_slots[0]
+                        reasons.append(f"Shoko ED2K ({shoko_ep['type']} {shoko_ep['number']} '{shoko_ep['title']}') maps via AniBridge to S{es0:02d}E{ee0:02d}, disagreeing with Sonarr S{s_arr:02d}E{e_arr:02d} ('{aep.get('title')}')")
 
     if reasons and arr_type == "sonarr" and shoko_ep and arr_hint.get("sonarr_series_id"):
         real_slot = arr_idx.find_matching_sonarr_slot(arr_hint["sonarr_series_id"], shoko_ep, expected_tvdb_slots=expected_tvdb_slots)
@@ -690,10 +697,51 @@ def _remap_find_sidecars(video_path):
     return out
 
 
-def _remap_resolve_slot(audit_row, eps):
+def _remap_resolve_from_fields(s_aid, s_type, s_num, s_title, s_air, eps, tvdb_id=None):
+    # 1. Exact AniBridge slot if unique and present in Sonarr
+    if s_aid and tvdb_id:
+        ab_slots = []
+        for _, ab_s, ab_es in mappings.MAPPINGS.resolve_anidb_to_tvdb(int(s_aid), s_type, int(s_num), tvdb_id=int(tvdb_id)):
+            for ae in ab_es:
+                ab_slots.append((int(ab_s), int(ae)))
+        valid_ab = [sl for sl in ab_slots if any(int(ep.get("seasonNumber") or 0) == sl[0] and int(ep.get("episodeNumber") or 0) == sl[1] for ep in eps)]
+        if len(valid_ab) == 1:
+            return valid_ab[0]
+    s_dt = parser.parse_date(s_air)
+    is_sp = (s_type or "").lower() != "episode"
+    best_ep, best_sc = None, 59
+    for ep in eps:
+        sc = 0
+        ep_dt = parser.parse_date(ep.get("airDate"))
+        if s_dt and ep_dt:
+            gap = abs((ep_dt - s_dt).days)
+            if gap <= 2: sc += 100
+            elif gap <= 8: sc += 55
+            elif gap <= 35: sc += 20
+            elif gap > 180: sc -= 60
+        ep_t = ep.get("title") or ""
+        if parser.norm_title(ep_t) and parser.norm_title(ep_t) == parser.norm_title(s_title):
+            sc += 60
+        elif parser.titles_genuinely_match(ep_t, s_title):
+            sc += 35
+        if int(s_num) in (ep.get("episodeNumber"), ep.get("absoluteEpisodeNumber"), ep.get("sceneEpisodeNumber")):
+            sc += 25
+        if is_sp == (int(ep.get("seasonNumber") or 0) == 0):
+            sc += 10
+        if sc > best_sc:
+            best_sc, best_ep = sc, ep
+    return (int(best_ep.get("seasonNumber") or 0), int(best_ep.get("episodeNumber") or 0)) if best_ep else None
+
+
+def _remap_resolve_slot(audit_row, eps, tvdb_id=None):
     ms = _RE_SHOKO_ED2K_LBL.search(audit_row["actual_label"] or "")
     if ms:
-        s_type, s_num, s_title, s_air = ms.group(1), int(ms.group(2)), ms.group(3), ms.group(4)
+        m_aid = re.search(r"AniDB #(\d+)", audit_row["actual_label"] or "")
+        res = _remap_resolve_from_fields(int(m_aid.group(1)) if m_aid else None, ms.group(1), int(ms.group(2)), ms.group(3), ms.group(4), eps, tvdb_id=tvdb_id)
+        if res:
+            return res
+    if False:
+        s_type, s_num, s_title, s_air = "", 0, "", ""
         s_dt = parser.parse_date(s_air)
         is_sp = s_type.lower() != "episode"
         best_ep, best_sc = None, 59
@@ -749,9 +797,11 @@ def build_remap_plan(series_title):
         if ep.get("episodeFileId"):
             eps_by_efid.setdefault(int(ep["episodeFileId"]), []).append(ep)
 
+    mappings.MAPPINGS.refresh_if_needed()
+    tvdb_id = series.get("tvdbId")
     candidates, skipped = [], []
     for r in audit_rows:
-        dst_slot = _remap_resolve_slot(r, eps)
+        dst_slot = _remap_resolve_slot(r, eps, tvdb_id=tvdb_id)
         if not dst_slot:
             skipped.append({"label": r["target_label"], "reason": "No confident target slot (use Delete, Blocklist & Search)"})
             continue
@@ -776,6 +826,53 @@ def build_remap_plan(series_title):
             skipped.append({"label": r["target_label"], "reason": f"Target slot S{dst_slot[0]:02d}E{dst_slot[1]:02d} not in Sonarr"})
             continue
         candidates.append({"audit_key": r["audit_key"], "ef_id": ef_id, "src_path": src_path, "cur_slot": cur_slot, "dst_slot": dst_slot})
+
+    # Live Shoko chain-follower: pull unflagged blocking files into the remap chain if Shoko ED2K proves they are shifted too
+    cand_efids = {c["ef_id"] for c in candidates}
+    checked_occ = set()
+    shoko_ep_cache = clients.ScanCache()
+    for _ in range(180):
+        next_occ = None
+        for c in candidates:
+            occ = slot_to_ep[c["dst_slot"]].get("episodeFileId")
+            if occ and int(occ) not in cand_efids and int(occ) not in checked_occ:
+                next_occ = int(occ)
+                break
+        if not next_occ:
+            break
+        checked_occ.add(next_occ)
+        ef = ef_by_id.get(next_occ)
+        cur_eps = eps_by_efid.get(next_occ) or []
+        if not ef or len(cur_eps) != 1:
+            continue
+        occ_cur = (int(cur_eps[0]["seasonNumber"]), int(cur_eps[0]["episodeNumber"]))
+        occ_path = ef.get("path") or os.path.join(spath, ef.get("relativePath") or "")
+        if mount_ok and not os.path.exists(occ_path):
+            continue
+        try:
+            bn = os.path.basename(occ_path.replace("\\", "/"))
+            sr = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(bn, safe='')}", timeout=10)
+            lst = sr.get("List", []) if isinstance(sr, dict) else (sr or [])
+            if not lst:
+                continue
+            full = http_pool.shoko_req("GET", f"/api/v3/File/{int(lst[0]['ID'])}?include=XRefs", timeout=10)
+            s0 = next((sb for sb in (full.get("SeriesIDs") or []) if any(str(e.get("Source") or "").lower() == "anidb" for e in (sb.get("EpisodeIDs") or []))), None)
+            if not s0:
+                continue
+            sm = s0.get("SeriesID") or {}
+            ep0 = next((e for e in (s0.get("EpisodeIDs") or []) if str(e.get("Source") or "").lower() == "anidb"), None)
+            if not sm.get("ID") or not ep0 or not ep0.get("ID"):
+                continue
+            seps = clients.shoko_list_episodes(int(sm["ID"]), cache=shoko_ep_cache)
+            sep = next((x for x in seps if x["episode_id"] == int(ep0["ID"])), None)
+            if not sep:
+                continue
+            occ_dst = _remap_resolve_from_fields(sm.get("AniDB"), sep["type"], sep["number"], sep["title"], sep.get("air_date"), eps, tvdb_id=tvdb_id)
+            if occ_dst and occ_dst != occ_cur and occ_dst in slot_to_ep:
+                candidates.append({"audit_key": f"hash:sonarr:{next_occ}", "ef_id": next_occ, "src_path": occ_path, "cur_slot": occ_cur, "dst_slot": occ_dst})
+                cand_efids.add(next_occ)
+        except Exception:
+            continue
 
     dst_counts = {}
     for c in candidates:
