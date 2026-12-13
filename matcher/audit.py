@@ -276,7 +276,8 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
     http_pool.arr_req(arr_type, "DELETE", ep_path, timeout=20)
     if audit_key:
         with db.db_conn() as c:
-            c.execute("UPDATE arr_audits SET status='deleted', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (audit_key,))
+            c.execute("UPDATE arr_audits SET status='deleted', fix_action=?, updated_at=CURRENT_TIMESTAMP WHERE audit_key=?",
+                      ("search" if trigger_search else ("unmonitor" if unmonitor else "delete_only"), audit_key))
 
     bl_cnt = 0
     for gid in grab_ids:
@@ -1259,6 +1260,72 @@ def execute_all_sonarr_remaps():
 # ==============================================================================
 
 _RE_SLOT_LBL = re.compile(r"^(S\d{1,2}E\d{1,4})", re.I)
+
+
+def _deletes_meant_to_research(days=30):
+    """Deleted audit rows whose fix was 'delete + re-search'. Rows from before v8.6 have no fix_action,
+    so the intent is read from the executed AI task that deleted them (its payload lists the audit keys)."""
+    with db.db_conn() as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT * FROM arr_audits WHERE status IN ('deleted','blocklisted') AND COALESCE(fix_action,'') IN ('search','') "
+            "AND updated_at >= datetime('now', ?)", (f"-{int(days)} days",)).fetchall()]
+        legacy_keys = set()
+        for t in c.execute("SELECT payload_json FROM ai_tasks WHERE status='executed' AND action='delete_blocklist_search'"):
+            try:
+                legacy_keys.update(tg.get("audit_key") for tg in (json.loads(t["payload_json"] or "{}").get("targets") or []))
+            except Exception:
+                pass
+    return [r for r in rows if r.get("fix_action") == "search" or r["audit_key"] in legacy_keys]
+
+
+def restore_missed_researches():
+    """Sonarr/Radarr 'Unmonitor deleted episodes/movies' turns monitoring off when a wrong file is deleted,
+    so the replacement is never downloaded. For deletes that were meant to re-download, turn monitoring
+    back on and search, once per slot. Slots deleted with 'Delete & Unmonitor' are never touched."""
+    rows = _deletes_meant_to_research()
+    if not rows:
+        return True, "No deleted slots waiting for a re-download"
+    clients.invalidate_arr_lists()
+    sers = {s.get("title"): s for s in clients.sonarr_series_list()} if config.ANIME_SONARR_URL else {}
+    movies = {m.get("title"): m for m in clients.radarr_movie_list()} if config.ANIME_RADARR_URL else {}
+    eps_cache, fixed, done_keys = {}, [], []
+    for r in rows:
+        try:
+            if r["arr_type"] == "sonarr":
+                s, m = sers.get(r["title"]), _RE_SLOT_LBL.match((r.get("target_label") or "").strip())
+                if not s or not m:
+                    continue
+                sid = int(s["id"])
+                if sid not in eps_cache:
+                    eps_cache[sid] = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=20) or []
+                slot = m.group(1).upper()
+                ep = next((e for e in eps_cache[sid] if f"S{int(e.get('seasonNumber') or 0):02d}E{int(e.get('episodeNumber') or 0):02d}" == slot), None)
+                if not ep:
+                    continue
+                if not ep.get("hasFile") and not ep.get("monitored"):
+                    http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(ep["id"])], "monitored": True}, timeout=15)
+                    http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": [int(ep["id"])]}, timeout=15)
+                    fixed.append(f"{r['title']} {slot}")
+            else:
+                mv = movies.get(r["title"])
+                if not mv:
+                    continue
+                if not mv.get("hasFile") and not mv.get("monitored"):
+                    http_pool.arr_req("radarr", "PUT", "/api/v3/movie/editor", payload={"movieIds": [int(mv["id"])], "monitored": True}, timeout=15)
+                    http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "MoviesSearch", "movieIds": [int(mv["id"])]}, timeout=15)
+                    fixed.append(r["title"])
+            done_keys.append((r["audit_key"],))   # checked once: a later manual unmonitor is respected
+        except Exception as ex:
+            print(f"[WARN] Re-arming re-download for {r['title']} failed: {ex}")
+    if done_keys:
+        with db.db_conn() as c:
+            c.executemany("UPDATE arr_audits SET fix_action='search_restored' WHERE audit_key=?", done_keys)
+    if fixed:
+        msg = f"Re-monitored & searched {len(fixed)} deleted slot(s) that the *Arr had unmonitored: " + ", ".join(fixed[:8])
+        print(f"[REARM] {msg}")
+        config.diag_log("REARM", msg)
+        return True, msg
+    return True, f"Checked {len(done_keys)} deleted slot(s): all already monitored or re-downloaded"
 
 
 def _previously_deleted_slots(arr_type, title, targets):

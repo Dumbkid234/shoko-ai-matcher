@@ -62,6 +62,10 @@ def init_db():
         )
         """)
         c.execute("CREATE INDEX IF NOT EXISTS idx_arr_audits_status ON arr_audits(status)")
+        try:   # what a delete was meant to lead to: search | unmonitor | delete_only | search_restored
+            c.execute("ALTER TABLE arr_audits ADD COLUMN fix_action TEXT DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass
         c.execute("""
         CREATE TABLE IF NOT EXISTS ai_tasks (
             task_key TEXT PRIMARY KEY, arr_type TEXT NOT NULL, title TEXT NOT NULL,

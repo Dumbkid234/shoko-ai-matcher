@@ -69,6 +69,7 @@ def _remap_journal_check(row):
 
 def verify_recent_fixes(days=7, max_shows=60):
     t0 = time.time()
+    _, rearm_msg = audit.restore_missed_researches()   # fix unmonitored re-download slots first, then check
     mappings.MAPPINGS.refresh_if_needed()
     clients.invalidate_arr_lists()
     cutoff = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() - days * 86400))
@@ -132,7 +133,7 @@ def verify_recent_fixes(days=7, max_shows=60):
                     m = _RE_SLOT.search(lbl or "")
                     e = by_slot.get(f"S{int(m.group(1)):02d}E{int(m.group(2)):02d}") if m else None
                     if e is not None:
-                        res["slots"].append({"slot": lbl[:60], "state": "has a new file (checked above)" if e.get("hasFile") else ("waiting for download" if e.get("monitored") else "empty, unmonitored")})
+                        res["slots"].append({"slot": lbl[:60], "state": "has a new file (checked above)" if e.get("hasFile") else ("waiting for download" if e.get("monitored") else "empty, unmonitored (deliberately)")})
             else:
                 mv = radarr.get(g["title"])
                 if not mv:
@@ -150,7 +151,7 @@ def verify_recent_fixes(days=7, max_shows=60):
                         res["mismatches"].append({"slot": "movie", "severity": h.get("severity"), "stage": h.get("stage"), "target": (h.get("target_label") or "")[:90],
                                                   "shoko_says": (h.get("actual_label") or "")[:140], "reason": (h.get("reason") or "")[:200]})
                 elif g["deleted_slots"]:
-                    res["slots"].append({"slot": "movie", "state": "waiting for download" if mv.get("monitored") else "empty, unmonitored"})
+                    res["slots"].append({"slot": "movie", "state": "waiting for download" if mv.get("monitored") else "empty, unmonitored (deliberately)"})
         except Exception as ex:
             res["verdict"] = f"check failed: {str(ex)[:160]}"
             shows.append(res)
@@ -175,7 +176,8 @@ def verify_recent_fixes(days=7, max_shows=60):
 
     bad = [s for s in shows if s.get("verdict", "").startswith(("PROBLEM", "check failed"))] + [r for r in remap_checks if r["verdict"] != "OK"]
     summary = (f"Verified {len(shows)} fixed show(s)/movie(s) and {len(remap_checks)} remap(s) in {round(time.time() - t0)}s: "
-               + (f"{len(bad)} need a look (details in the Debug Report)." if bad else "all OK."))
+               + (f"{len(bad)} need a look (details in the Debug Report)." if bad else "all OK.")
+               + (f" {rearm_msg}." if rearm_msg.startswith("Re-monitored") else ""))
     _last.update(ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), summary=summary,
                  shows=sorted(shows, key=lambda s: (not s.get("verdict", "").startswith("PROBLEM"), s["title"])), remaps=remap_checks)
     for s in bad:

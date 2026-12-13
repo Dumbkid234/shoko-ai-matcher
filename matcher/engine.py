@@ -1121,6 +1121,7 @@ def scheduler_loop():
     time.sleep(8)
     while True:
         jobs.submit("scan", "Scheduled scan", run_scan, False)
+        jobs.submit("rearm", "Re-arm missed re-downloads", audit.restore_missed_researches)
         time.sleep(max(300, int(config.SCAN_HOURS * 3600)))
 
 
