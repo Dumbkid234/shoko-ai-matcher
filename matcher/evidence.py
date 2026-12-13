@@ -19,7 +19,7 @@ import os
 import re
 import urllib.parse
 
-from . import clients, db, http_pool
+from . import clients, db, http_pool, parser
 
 _RE_SLOT = re.compile(r"^S(\d{1,2})E(\d{1,4})", re.I)
 _RE_BELONGS = re.compile(r"Actually belongs in Sonarr S(\d{1,2})E(\d{1,4})", re.I)
@@ -194,12 +194,45 @@ def signals(ev, row):
         if rel["episode"] == ev["shoko_ep_number"] and rel["episode"] != slot[1] and not rel.get("absolute_numbered"):
             wrong.append(f"release: the release itself is labelled episode {rel['episode']}, not E{slot[1]:02d}")
     if ev.get("repeat"):
-        wrong.append("repeat: this slot was already deleted and re-searched, and the same wrong episode came back")
+        # Not counted as a signal: if the first delete was a mistake, the "repeat" would only echo it
+        warn.append("repeat: this slot was already deleted once and the same file came back; a correct file re-downloading looks exactly like this")
+    st, at = _shoko_ep_title(row), _slot_title(row)
+    rel_txt = re.sub(r"[._\[\]()]+", " ", (rel or {}).get("name") or "")
+    if meaningful_title(st) and rel_txt and parser.titles_genuinely_match(st, rel_txt) and at and not parser.titles_genuinely_match(at, rel_txt):
+        wrong.append(f"release: the release name matches '{st[:40]}', not '{at[:40]}'")
+    if meaningful_title(st) and at and parser.titles_genuinely_match(st, at):
+        warn.append(f"agrees: Shoko's episode title '{st[:50]}' matches the slot '{at[:50]}', so the file is probably right")
     if fm and ev.get("shoko_ep_min") and _mismatch(fm, ev["shoko_ep_min"]):
         warn.append(f"link_suspect: file is {fm:.0f} min but the Shoko episode it is linked to is {ev['shoko_ep_min']:.0f} min")
     if rel.get("absolute_numbered") and rel.get("episode") is not None and rel["episode"] == ev.get("shoko_ep_number") and slot and rel["episode"] != slot[1]:
         warn.append(f"numbering: '{rel['name'][:60]}' uses absolute/AniDB numbering ({rel['episode']}); Sonarr maps that number to {row.get('target_label', '')[:6]}, so searching again grabs the same file")
     return wrong, warn
+
+
+_RE_SHOKO_TITLE = re.compile(r"\|\s*(?:Episode|Special|Credits|Trailer|Parody|Other)\s+\d+\s*-\s*(.*?)\s*\[", re.I)
+
+
+_GENERIC_TITLES = re.compile(r"^(ova|oad|ona|special|specials|movie|the movie|complete movie|tv special|recap|summary|opening|ending|"
+                             r"music video|pv|cm|trailer|preview|extra|bonus|web|part \d+|vol(ume)? \d+|episode \w+|ep \d+|tba|tbd|\d+)$", re.I)
+
+
+def meaningful_title(t):
+    """A title specific enough to identify content: not 'OVA', 'Movie', 'Episode 5', 'TBA'..."""
+    n = parser.norm_title(t or "")
+    return len(n) >= 6 and not _GENERIC_TITLES.match(n)
+
+
+def _shoko_ep_title(row):
+    m = _RE_SHOKO_TITLE.search(row.get("actual_label") or "")
+    return m.group(1).strip() if m else ""
+
+
+def _slot_title(row):
+    tl = (row.get("target_label") or "").strip()
+    if row.get("arr_type") == "radarr":
+        return re.sub(r"\s*\(\d{4}\)\s*$", "", tl.split(" — ")[0]).strip()
+    m = re.match(r"^S\d+E\d+(?:\s*\(abs [^)]*\))?\s*-\s*(.*?)\s*(?:\[[^\]]*\])?$", tl)
+    return m.group(1).strip() if m else ""
 
 
 def delete_allowed(wrong):
@@ -239,6 +272,9 @@ def decide(rows_ev):
         x = next(x for x in post if any(w.startswith("link_suspect") for w in x[3]))
         w = next(w for w in x[3] if w.startswith("link_suspect"))
         return ("manual_review", 50, f"[Evidence] Don't delete: {w.split(': ', 1)[1]}. Shoko's link for this file looks wrong; fix the link in Shoko first.", {})
+    if all(any(w.startswith("agrees") for w in wn) for _, _, _, wn in post):
+        w = next(w for w in post[0][3] if w.startswith("agrees"))
+        return ("dismiss_alt_order", 90, f"[Evidence] False alarm: {w.split(': ', 1)[1]}. Keep the file.", {})
     if all(is_date_only(r, ev) for r, ev, _, _ in post):
         return ("dismiss_alt_order", 92, "[Evidence] Only the air date differs: the episode number matches and the runtime fits, so the file is in the right slot.", {})
     targets = [x for x in post if x[0].get("arr_file_id")]
@@ -251,7 +287,7 @@ def decide(rows_ev):
             why = numbering[0].split(": ", 1)[1] if numbering else "the same wrong episode came back after the last search"
             return ("delete_unmonitor", 88, f"[Evidence: {sig}] Delete, blocklist and unmonitor {lbl}: {why}. Grab this episode by hand (pick a release named SxxEyy) and turn monitoring back on.",
                     {"blocklist": True})
-        if targets[0][0].get("arr_type") == "radarr" and repeat:
+        if targets[0][0].get("arr_type") == "radarr" and repeat and delete_allowed(targets[0][2]):
             return ("manual_review", 60, f"[Evidence: {sig}] Radarr downloaded the wrong movie again. Delete it, then use Interactive Search (or Manual Import for a pack) to pick the right one.", {})
         return ("delete_blocklist_search", 90, f"[Evidence: {sig}] Delete, blocklist and re-search {lbl}.", {})
     empty_moves = [x for x in post if x[1].get("target_state") == "empty"]

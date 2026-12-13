@@ -604,7 +604,9 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
 
     if arr_type == "radarr":
         arr_tmdb = arr_hint.get("tmdb_id")
-        if arr_tmdb and shoko_tmdb_movies and int(arr_tmdb) not in shoko_tmdb_movies:
+        radarr_titles = [arr_hint.get("title")] + list(arr_hint.get("alt_titles") or [])
+        ep_title_ok = bool(shoko_ep) and evidence.meaningful_title(shoko_ep.get("title")) and any(parser.titles_genuinely_match(shoko_ep.get("title"), t) for t in radarr_titles if t)
+        if arr_tmdb and shoko_tmdb_movies and int(arr_tmdb) not in shoko_tmdb_movies and not ep_title_ok:
             if mapping_idx.anidb_matches_external(shoko_aid, tmdb_id=arr_tmdb, imdb_id=arr_hint.get("imdb_id")) is not True:
                 severity = "blatant"
                 reasons.append(f"Shoko ED2K matched '{shoko_series_name}' (TMDB {shoko_tmdb_movies}), NOT Radarr movie TMDB #{arr_tmdb}")
