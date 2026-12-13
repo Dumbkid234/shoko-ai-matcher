@@ -439,17 +439,18 @@ function renderTable(){
 
       let aiHtml='', acts='';
       if(task){
-        const aLbl={remap_show:'Remap Show',delete_blocklist_search:'Delete, Blocklist & Search',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',manual_review:'Manual Review'}[task.action]||task.action;
-        const aCls=(task.action==='delete_blocklist_search'||task.action==='blocklist_queue')?'lo':(task.action==='dismiss_alt_order'||task.action==='rescue_queue'?'hi':(task.action==='remap_show'?'newb':'md'));
+        const aLbl={remap_show:'Remap Show',delete_blocklist_search:'Delete, Blocklist & Search',delete_unmonitor:'Delete & Unmonitor S00',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',manual_review:'Manual Review'}[task.action]||task.action;
+        const aCls=(task.action==='delete_blocklist_search'||task.action==='delete_unmonitor'||task.action==='blocklist_queue')?'lo':(task.action==='dismiss_alt_order'||task.action==='rescue_queue'?'hi':(task.action==='remap_show'?'newb':'md'));
         aiHtml=`<div class="aibox"><span class="b ${aCls}">AI Plan: ${esc(aLbl)} (${task.confidence}%)</span><br><small>${esc(task.summary)}</small></div>`;
         if(task.action==='remap_show') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Remap</button>`;
         else if(task.action==='dismiss_alt_order') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Dismiss</button>`;
         else if(task.action==='rescue_queue') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Smart Import</button>`;
         else if(task.action==='delete_blocklist_search') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Delete+Blocklist</button>`;
+        else if(task.action==='delete_unmonitor') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Delete &amp; Unmonitor</button>`;
         else if(task.action==='blocklist_queue') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Blocklist</button>`;
       }
       if(g.stage==='stuck_queue') acts+=`<button class="ok" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_rescue_queue',this)">Smart Import</button>`;
-      else if(g.stage==='dup_cross_app' && cnt===1 && s0.arr_file_id) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" title="Delete Sonarr S00 duplicate & unmonitor so it never re-downloads (keeps Radarr copy)" onclick="auditAct('/audit_delete_unmonitor',this)">Delete &amp; Unmonitor S00</button>`;
+      else if(g.stage==='dup_cross_app' && cnt===1 && s0.arr_file_id && !(task && task.action==='delete_unmonitor')) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" title="Delete Sonarr S00 duplicate & unmonitor so it never re-downloads (keeps Radarr copy)" onclick="auditAct('/audit_delete_unmonitor',this)">Delete &amp; Unmonitor S00</button>`;
       else if(g.stage==='dup_same' && cnt===1 && s0.arr_file_id) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" title="Delete extra duplicate copy only (no re-search)" onclick="auditAct('/audit_delete_file',this)">Delete Extra Copy</button>`;
       else if(isSwapped) acts+=`<button class="imp" data-title="${esc(g.title)}" onclick="openRemapModal(this.dataset.title)">Preview Remap</button>`;
       else if(!task && cnt===1 && g.stage==='pre_rename') acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_blocklist',this)">Blocklist &amp; Remove</button>`;
@@ -458,7 +459,7 @@ function renderTable(){
       acts+=`<button data-title="${esc(g.title)}" data-arr="${esc(g.arr_type)}" onclick="dismissAuditShow(this)">Dismiss</button>`;
       if(g.stage==='post_hash') acts+=`<button data-title="${esc(g.title)}" title="Permanently ignore Arr Audit for this show via Overrides" onclick="ignoreForeverShow(this)">Ignore Forever</button>`;
 
-      let rowHtml=`<tr><td><b>${esc(g.title)}</b><br>${badge}${sevB}<span class="b av">${esc(g.arr_type)}</span></td><td><small>${sumText}</small>${aiHtml}</td><td class="mono"><small><b>Arr:</b> ${esc(s0.target_label)}<br><b>Why:</b> ${esc((s0.reason||'').slice(0,220))}</small></td><td class="acts">${acts}</td></tr>`;
+      let rowHtml=`<tr><td><b>${esc(g.title)}</b><br>${badge}${sevB}<span class="b av">${esc(g.arr_type)}</span></td><td><small>${sumText}</small>${aiHtml}</td><td class="mono"><small><b>Arr:</b> ${esc(s0.target_label)}<br><b>Why:</b> ${esc((s0.reason||'').slice(0,320))}</small></td><td class="acts">${acts}</td></tr>`;
       if(exp){
         rowHtml+=g.items.map(r=>{
           let sa='';

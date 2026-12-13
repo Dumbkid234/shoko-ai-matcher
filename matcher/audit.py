@@ -1080,6 +1080,33 @@ def run_ai_task_planner(only_title=None):
             pre_items = [x for x in items if x["stage"] == "pre_rename"]
             stuck_items = [x for x in items if x["stage"] == "stuck_queue"]
             post_items = [x for x in items if x["stage"] == "post_hash"]
+            dup_cross_items = [x for x in items if x["stage"] == "dup_cross_app"]
+
+            if dup_cross_items and len(dup_cross_items) == len(items):
+                del_targets = [x for x in dup_cross_items if x.get("arr_file_id")]
+                payload = {"audit_keys": [x["audit_key"] for x in items]}
+                if 1 <= len(del_targets) <= 3:
+                    action, conf = "delete_unmonitor", 95
+                    lbl = dup_cross_items[0]["target_label"]
+                    summary = (
+                        f"Cross-app movie duplicate in both Sonarr ({lbl}) and Radarr; delete & unmonitor Sonarr S00 copy to keep Radarr movie."
+                        if len(del_targets) == 1 else
+                        f"{len(del_targets)} cross-app movie duplicates in Sonarr S00 and Radarr; delete & unmonitor Sonarr copies to keep Radarr movies."
+                    )
+                    payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in del_targets]
+                else:
+                    action, conf, summary = "manual_review", 50, f"Cross-app duplicate ({len(del_targets)} files) requires manual review."
+                tkey = f"{atype}|{title}"
+                with db.db_conn() as c:
+                    c.execute(
+                        "INSERT INTO ai_tasks (task_key, arr_type, title, action, confidence, summary, payload_json, status, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, 'proposed', CURRENT_TIMESTAMP) "
+                        "ON CONFLICT(task_key) DO UPDATE SET action=excluded.action, confidence=excluded.confidence, "
+                        "summary=excluded.summary, payload_json=excluded.payload_json, status='proposed', updated_at=CURRENT_TIMESTAMP",
+                        (tkey, atype, title, action, conf, summary, json.dumps(payload, ensure_ascii=False))
+                    )
+                planned += 1
+                continue
 
             remap_info = {"safe": 0, "skipped": 0, "mount_ok": False, "sample_moves": [], "sample_skips": []}
             if atype == "sonarr" and post_items:
@@ -1104,27 +1131,28 @@ def run_ai_task_planner(only_title=None):
 
             sample_rsns = " ".join(x.get("reason") or "" for x in items[:5])
             web_hits = []
-            if post_items and "Exact ED2K duplicate" not in sample_rsns:
+            if post_items and "Exact ED2K duplicate" not in sample_rsns and "Wrong Duplicate Episode!" not in sample_rsns:
                 web_hits = clients.searxng_search(f'"{title}" TVDB AniDB episode order DVD broadcast', mappings.MAPPINGS, cache=cache)[:3]
 
-            samples = [{"stage": x["stage"], "severity": x["severity"], "arr_thinks": x["target_label"], "shoko_truth": x["actual_label"][:220], "reason": (x["reason"] or "")[:240]} for x in items[:5]]
+            samples = [{"stage": x["stage"], "severity": x["severity"], "arr_thinks": x["target_label"], "shoko_truth": x["actual_label"][:220], "reason": (x["reason"] or "")[:280]} for x in items[:5]]
             clients.wait_for_vram_budget()
             used_llm = True
             prompt = (
                 "You are a careful anime library advisor recommending ONE safe action for human approval.\n"
                 "Choose ONLY from:\n"
                 "- 'remap_show': Lossless atomic in-place remap in Sonarr (ONLY if remap_info.safe > 0 and files are genuinely swapped/shifted).\n"
-                "- 'delete_blocklist_search': Delete wrong/duplicate file(s), blocklist via /history/failed, and re-search (ONLY for <= 3 confirmed wrong/duplicate files; prefer keeping SeaDex best groups).\n"
+                "- 'delete_blocklist_search': Delete wrong/duplicate file(s), blocklist via /history/failed, and re-search (ONLY for <= 3 confirmed wrong/duplicate files; ALWAYS use this for regular-season S01+ 'Wrong Duplicate Episode!' where another slot already holds that episode).\n"
+                "- 'delete_unmonitor': Delete Sonarr S00 duplicate & unmonitor when stage is 'dup_cross_app' (valid copy already in Radarr).\n"
                 "- 'blocklist_queue': Cancel & blocklist bad pre-rename download in queue.\n"
                 "- 'rescue_queue': Smart-import a stuck 'Manual Interaction Required' queue item.\n"
-                "- 'dismiss_alt_order': Leave files untouched & dismiss because TVDB vs AniDB intentionally use different orderings (e.g. Broadcast vs Chronological like Haruhi, DVD vs Aired).\n"
-                "- 'manual_review': Ambiguous, >3 deletions needed, or unsafe to automate.\n\n"
+                "- 'dismiss_alt_order': Leave files untouched & dismiss ONLY for intentional TVDB vs AniDB ordering differences (Broadcast vs Chronological, DVD vs Aired, or S00 alternate-cut specials like Open Matte / Deculture Edition). NEVER choose this for 'dup_cross_app' or regular-season (S01+) 'Wrong Duplicate Episode!'.\n"
+                "- 'manual_review': Ambiguous, dup_same needing human choice, >3 deletions needed, or unsafe to automate.\n\n"
                 f"SHOW: {title} ({atype}) | OPEN ALERTS: {len(items)}\n"
                 f"DRY-RUN REMAP INFO: {json.dumps(remap_info, ensure_ascii=False)}\n"
                 f"SEADEX BEST GROUPS: {json.dumps(seadex_groups, ensure_ascii=False)}\n"
                 f"SAMPLE ALERTS: {json.dumps(samples, ensure_ascii=False)}\n"
                 f"WEB ORDERING CLUES: {json.dumps(web_hits, ensure_ascii=False)}\n"
-                'Respond ONLY with JSON: {"action":"remap_show"|"delete_blocklist_search"|"blocklist_queue"|"rescue_queue"|"dismiss_alt_order"|"manual_review","confidence":0-100,"summary":"1 concise sentence"}'
+                'Respond ONLY with JSON: {"action":"remap_show"|"delete_blocklist_search"|"delete_unmonitor"|"blocklist_queue"|"rescue_queue"|"dismiss_alt_order"|"manual_review","confidence":0-100,"summary":"1 concise sentence"}'
             )
 
             action, conf, summary = "manual_review", 40, "Needs manual review"
@@ -1139,7 +1167,7 @@ def run_ai_task_planner(only_title=None):
                 if m:
                     j = json.loads(m.group(0))
                     cand = str(j.get("action") or "manual_review")
-                    if cand in ("remap_show", "delete_blocklist_search", "blocklist_queue", "rescue_queue", "dismiss_alt_order", "manual_review"):
+                    if cand in ("remap_show", "delete_blocklist_search", "delete_unmonitor", "blocklist_queue", "rescue_queue", "dismiss_alt_order", "manual_review"):
                         action = cand
                     conf = max(0, min(100, int(j.get("confidence") or 0)))
                     summary = str(j.get("summary") or "")[:320]
@@ -1148,7 +1176,31 @@ def run_ai_task_planner(only_title=None):
 
             # Hard safety guardrails
             payload = {"audit_keys": [x["audit_key"] for x in items]}
-            if action == "remap_show":
+            main_wrong_dups = [
+                x for x in post_items
+                if "Wrong Duplicate Episode!" in (x.get("reason") or "")
+                and not (x.get("target_label") or "").startswith("S00")
+            ]
+            if action == "dismiss_alt_order" and (dup_cross_items or main_wrong_dups):
+                if main_wrong_dups and len(main_wrong_dups) == len(post_items) and not dup_cross_items:
+                    del_targets = [x for x in main_wrong_dups if x.get("arr_file_id")]
+                    if 1 <= len(del_targets) <= 3:
+                        action, conf = "delete_blocklist_search", 90
+                        summary = f"[Guardrail: confirmed main-season wrong duplicate, not alt ordering] Delete, blocklist & re-search {del_targets[0]['target_label']}."
+                        payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in del_targets]
+                    else:
+                        action, conf = "manual_review", 50
+                else:
+                    action, conf = "manual_review", min(conf, 50)
+                    summary = f"[Guardrail: cannot alt-order dismiss cross-app/main-season duplicate] {summary}"
+            elif action == "delete_unmonitor":
+                del_targets = [x for x in dup_cross_items if x.get("arr_file_id")]
+                if not del_targets or len(del_targets) > 3:
+                    action, conf = "manual_review", min(conf, 50)
+                    summary = f"[Guardrail: delete_unmonitor requires 1-3 dup_cross_app files] {summary}"
+                else:
+                    payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in del_targets]
+            elif action == "remap_show":
                 if remap_info["safe"] <= 0:
                     action, conf = "manual_review", min(conf, 50)
                     summary = f"[Guardrail: 0 safe remaps] {summary}"
@@ -1222,6 +1274,14 @@ def execute_approved_ai_task(task_key):
         if not targets or len(targets) > 3:
             raise RuntimeError("Task exceeds safe delete limit (max 3 files)")
         msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=True, blocklist=True) for tg in targets]
+        with db.db_conn() as c:
+            c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
+        return " | ".join(msgs)
+    if act == "delete_unmonitor":
+        targets = payload.get("targets") or []
+        if not targets or len(targets) > 3:
+            raise RuntimeError("Task exceeds safe delete limit (max 3 files)")
+        msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=False, blocklist=False, unmonitor=True) for tg in targets]
         with db.db_conn() as c:
             c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
         return " | ".join(msgs)
@@ -1362,15 +1422,30 @@ def _audit_duplicate_episode_groups(ep_groups, arr_idx, mapping_idx, cache, igno
         # Case 1: Clear winner + wrong episode duplicate (e.g. BEASTARS S03E23 vs S03E22, Black Clover S01E61 vs S02E10)
         if good and bad:
             keeper = max(good, key=lambda x: x["score"])
+            k_ep0 = (keeper["ah"].get("episodes") or [{}])[0] if keeper["atype"] == "sonarr" else {}
+            shoko_dt = parser.parse_date(shoko_ep.get("air_date")) if shoko_ep else None
             for b in bad:
                 orig = b["ah"].get("original_file_path") or b["fn"]
+                b_ep0 = (b["ah"].get("episodes") or [{}])[0] if b["atype"] == "sonarr" else {}
+                b_is_s00_alt = False
+                if b["atype"] == "sonarr" and keeper["atype"] == "sonarr" and int(b_ep0.get("season") or 0) == 0 and int(k_ep0.get("season") or 0) > 0:
+                    b_dt = parser.parse_date(b_ep0.get("air_date"))
+                    near_dt = bool(b_dt and shoko_dt and abs((b_dt - shoko_dt).days) <= 3)
+                    alt_kw = bool(re.search(r"\b(open\s+matte|version|edition|cut|deculture|broadcast|uncut|extended|director|pre-?air|preview|recap|episode\s+\d+)\b", b_ep0.get("title") or "", re.I))
+                    b_is_s00_alt = near_dt or alt_kw
+                sev = "warn" if b_is_s00_alt else "blatant"
+                rsn = (
+                    f"Possible S00 Alternate Cut / Special: {keeper['tlbl']} already holds {ep_lbl}, and this S00 special ({b['tlbl']}) links to the same AniDB episode. Dismiss/Ignore if this alternate version is intentional."
+                    if b_is_s00_alt else
+                    f"Wrong Duplicate Episode! Valid copy already exists at {keeper['tlbl']} ({keeper['fn'][:85]}); this slot actually holds {ep_lbl}. Delete, Blocklist & Re-search this slot!"
+                )
                 hits.append({
                     "audit_key": f"hash:{b['atype']}:{b['ah']['arr_file_id']}",
-                    "stage": "post_hash", "arr_type": b["atype"], "severity": "blatant",
+                    "stage": "post_hash", "arr_type": b["atype"], "severity": sev,
                     "title": b["ah"].get("title") or b["fn"],
                     "target_label": b["tlbl"],
                     "actual_label": f"Shoko ED2K: {shoko_series_name} (AniDB #{shoko_aid}) | {ep_lbl} || Pre-import: {orig}",
-                    "reason": f"Wrong Duplicate Episode! Valid copy already exists at {keeper['tlbl']} ({keeper['fn'][:55]}); this slot actually holds {ep_lbl}. Delete, Blocklist & Re-search this slot!",
+                    "reason": rsn,
                     "arr_file_id": int(b["ah"]["arr_file_id"]), "shoko_file_id": b["ent"]["fid"],
                 })
         # Case 2: Cross-App Valid Duplicate (e.g. Sonarr S00 movie vs Radarr movie)
@@ -1383,23 +1458,29 @@ def _audit_duplicate_episode_groups(ep_groups, arr_idx, mapping_idx, cache, igno
                 "title": s_copy["ah"].get("title") or s_copy["fn"],
                 "target_label": s_copy["tlbl"],
                 "actual_label": f"Also in Radarr: {r_copy['fn']} || Shoko: {shoko_series_name} (AniDB #{shoko_aid}) | {ep_lbl}",
-                "reason": f"Cross-App Duplicate: both Sonarr ({s_copy['tlbl']}) and Radarr ({r_copy['fn'][:55]}) have valid copies of this movie/special. Use 'Delete & Unmonitor' on Sonarr S00 (or delete the Radarr copy manually).",
+                "reason": f"Cross-App Duplicate: both Sonarr ({s_copy['tlbl']}) and Radarr ({r_copy['fn'][:85]}) have valid copies of this movie/special. Use 'Delete & Unmonitor' on Sonarr S00 (or delete the Radarr copy manually).",
                 "arr_file_id": int(s_copy["ah"]["arr_file_id"]), "shoko_file_id": s_copy["ent"]["fid"],
             })
         # Case 3: Multiple valid copies inside the same app
         elif len(good) >= 2:
-            good.sort(key=lambda x: x["ent"].get("size") or 0, reverse=True)
-            keeper = good[0]
-            for extra in good[1:]:
-                hits.append({
-                    "audit_key": f"dups:{extra['atype']}:{extra['ah']['arr_file_id']}",
-                    "stage": "dup_same", "arr_type": extra["atype"], "severity": "warn",
-                    "title": extra["ah"].get("title") or extra["fn"],
-                    "target_label": extra["tlbl"],
-                    "actual_label": f"Duplicate of: {keeper['fn']} || Shoko: {shoko_series_name} (AniDB #{shoko_aid}) | {ep_lbl}",
-                    "reason": f"Duplicate files linked to same Shoko episode ({ep_lbl}): keeping larger {keeper['fn'][:50]} or delete this extra copy.",
-                    "arr_file_id": int(extra["ah"]["arr_file_id"]), "shoko_file_id": extra["ent"]["fid"],
-                })
+            is_complete_movie_split = False
+            if shoko_ep and parser.norm_title(shoko_ep.get("title") or "") == "complete movie" and all(x["atype"] == "sonarr" for x in good):
+                slots = {(int(((x["ah"].get("episodes") or [{}])[0]).get("season") or 0), int(((x["ah"].get("episodes") or [{}])[0]).get("episode") or 0)) for x in good}
+                if len(slots) == len(good) and len({s for s, _ in slots}) == 1:
+                    is_complete_movie_split = True
+            if not is_complete_movie_split:
+                good.sort(key=lambda x: x["ent"].get("size") or 0, reverse=True)
+                keeper = good[0]
+                for extra in good[1:]:
+                    hits.append({
+                        "audit_key": f"dups:{extra['atype']}:{extra['ah']['arr_file_id']}",
+                        "stage": "dup_same", "arr_type": extra["atype"], "severity": "warn",
+                        "title": extra["ah"].get("title") or extra["fn"],
+                        "target_label": extra["tlbl"],
+                        "actual_label": f"Duplicate of: {keeper['fn']} || Shoko: {shoko_series_name} (AniDB #{shoko_aid}) | {ep_lbl}",
+                        "reason": f"Duplicate files linked to same Shoko episode ({ep_lbl}): keeping larger {keeper['fn'][:80]} or delete this extra copy.",
+                        "arr_file_id": int(extra["ah"]["arr_file_id"]), "shoko_file_id": extra["ent"]["fid"],
+                    })
     return hits
 
 
