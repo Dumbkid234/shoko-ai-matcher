@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "8.4"
+VERSION = "8.5"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")

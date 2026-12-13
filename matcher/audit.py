@@ -250,7 +250,7 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
     if not arr_file_id:
         raise RuntimeError("No episodeFileId / movieFileId recorded on this audit row")
     fid = int(arr_file_id)
-    ep_ids, parent_id, file_bn = [], None, ""
+    ep_ids, parent_id, file_bn, was_monitored = [], None, "", []
     if trigger_search or blocklist or unmonitor:
         try:
             if arr_type == "sonarr":
@@ -260,10 +260,14 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
                 if parent_id:
                     eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={parent_id}", timeout=15) or []
                     ep_ids = [int(e["id"]) for e in eps if e.get("episodeFileId") == fid]
+                    was_monitored = [int(e["id"]) for e in eps if e.get("episodeFileId") == fid and e.get("monitored")]
             else:
                 mf = http_pool.arr_req("radarr", "GET", f"/api/v3/moviefile/{fid}", timeout=15)
                 parent_id = mf.get("movieId")
                 file_bn = os.path.basename(str(mf.get("relativePath") or mf.get("path") or "").replace("\\", "/"))
+                if parent_id:
+                    mv = http_pool.arr_req("radarr", "GET", f"/api/v3/movie/{int(parent_id)}", timeout=15) or {}
+                    was_monitored = [int(parent_id)] if mv.get("monitored") else []
         except Exception as ex:
             print(f"[WARN] Pre-delete lookup failed ({arr_type} #{fid}): {ex}")
 
@@ -283,6 +287,17 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
             print(f"[WARN] Blocklist history/failed/{gid} failed: {ex}")
 
     searched = ""
+    if trigger_search and was_monitored:
+        # 'Unmonitor deleted episodes/movies' (Media Management) flips monitoring off when we delete the file,
+        # so the replacement is never grabbed. Put back what was monitored before the delete.
+        time.sleep(2)   # let the *Arr finish its own delete handling first
+        try:
+            if arr_type == "sonarr":
+                http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": was_monitored, "monitored": True}, timeout=15)
+            else:
+                http_pool.arr_req("radarr", "PUT", "/api/v3/movie/editor", payload={"movieIds": was_monitored, "monitored": True}, timeout=15)
+        except Exception as ex:
+            print(f"[WARN] Re-monitor after delete failed ({arr_type} #{fid}): {ex}")
     if trigger_search:
         try:
             if arr_type == "sonarr" and ep_ids:
@@ -1243,6 +1258,31 @@ def execute_all_sonarr_remaps():
 # LLM SAFE TASK PLANNER (WITH SEADEX + ANIBRIDGE + SEARXNG)
 # ==============================================================================
 
+_RE_SLOT_LBL = re.compile(r"^(S\d{1,2}E\d{1,4})", re.I)
+
+
+def _previously_deleted_slots(arr_type, title, targets):
+    """[(slot, deleted_at)] for target slots that an earlier delete already emptied (different *Arr file)."""
+    out = []
+    try:
+        with db.db_conn() as c:
+            rows = c.execute("SELECT target_label, audit_key, updated_at FROM arr_audits WHERE status IN ('deleted','blocklisted') AND arr_type=? AND title=?", (arr_type, title)).fetchall()
+    except Exception:
+        return out
+    for t in targets:
+        lbl = (t.get("target_label") or "").strip()
+        m = _RE_SLOT_LBL.match(lbl)
+        for r in rows:
+            if r["audit_key"] == t.get("audit_key"):
+                continue
+            rl = (r["target_label"] or "").strip()
+            same = (m and rl.upper().startswith(m.group(1).upper())) or (arr_type == "radarr" and rl.split(" — ")[0] == lbl.split(" — ")[0])
+            if same:
+                out.append((m.group(1).upper() if m else "movie", r["updated_at"] or ""))
+                break
+    return out
+
+
 def build_cross_series_plan(source_title, items):
     mappings.MAPPINGS.refresh_if_needed()
     sers = clients.sonarr_series_list()
@@ -1615,6 +1655,19 @@ def run_ai_task_planner(only_title=None):
                     summary = f"[Guardrail: warn/non-duplicate S00 mismatch cannot auto-plan delete; verify before deleting] {summary}"
                 else:
                     payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in del_targets]
+                    repeat = _previously_deleted_slots(atype, title, del_targets)
+                    if repeat:
+                        # Undead Unluck S00E01: deleted + re-searched, Sonarr grabbed the same mislabeled episode again
+                        when = ", ".join(f"{s} on {d[:10]}" for s, d in repeat)
+                        if atype == "sonarr":
+                            action, conf = "delete_unmonitor", min(conf, 85)
+                            payload["blocklist"] = True
+                            summary = (f"[Repeat: {when} was already deleted and re-searched, and the new download is the same wrong episode] "
+                                       f"Searching again would likely grab it a third time: delete, blocklist and UNMONITOR this slot instead. "
+                                       f"Grab a correct release by hand later if one exists.")
+                        else:
+                            action, conf = "manual_review", min(conf, 55)
+                            summary = f"[Repeat: {when} was already deleted and re-searched, and Radarr downloaded the wrong movie again] Pick a release by hand. {summary}"
             elif action == "blocklist_queue" and not pre_items:
                 action, conf = "manual_review", min(conf, 50)
             elif action == "delete_extra_dup":
@@ -1721,7 +1774,7 @@ def execute_approved_ai_task(task_key):
         targets = payload.get("targets") or []
         if not targets or len(targets) > 3:
             raise RuntimeError("Task exceeds safe delete limit (max 3 files)")
-        msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=False, blocklist=False, unmonitor=True) for tg in targets]
+        msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=False, blocklist=bool(payload.get("blocklist")), unmonitor=True) for tg in targets]
         with db.db_conn() as c:
             c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
         return " | ".join(msgs)
