@@ -759,8 +759,11 @@ def _groups_summary():
     from . import groups as _g
     try:
         rows = _g.fix_rows(limit=60)
-        return {"last": _g.last_result(), "suggestions": [{"kind": r["kind"], "safe": bool(r["safe"]), "status": r["status"], "series": r["title"],
-                "to": (r["detail"] or {}).get("to_name"), "reason": r["reason"][:160]} for r in rows[:40]]}
+        return {"last": _g.last_result(),
+                "suggestions": [{"kind": r["kind"], "safe": bool(r["safe"]), "status": r["status"], "series": r["title"],
+                                 "from": (r["detail"] or {}).get("from_name"), "to": (r["detail"] or {}).get("to_name"), "reason": r["reason"][:160],
+                                 **({"ai": (r["detail"] or {})["ai"]} if (r["detail"] or {}).get("ai") else {})} for r in rows[:60]],
+                "layout": _g.layout_snapshot() or "run Check Groups to capture your collection layout"}
     except Exception as e:
         return {"error": str(e)[:120]}
 

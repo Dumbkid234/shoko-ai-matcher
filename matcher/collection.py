@@ -86,7 +86,7 @@ def _shoko_series():
             continue
         sz = s.get("Sizes") or {}
         loc, tot = sz.get("Local") or {}, sz.get("Total") or {}
-        out[int(aid)] = {"id": ids.get("ID"), "name": s.get("Name"),
+        out[int(aid)] = {"id": ids.get("ID"), "name": s.get("Name"), "top": int(ids.get("TopLevelGroup") or 0),
                          "local": int(loc.get("Episodes") or 0) + int(loc.get("Specials") or 0),
                          "local_eps": int(loc.get("Episodes") or 0), "total_eps": int(tot.get("Episodes") or 0)}
     return out
@@ -244,6 +244,16 @@ def build_plan():
     for mid in nodes:
         groups[find(mid)].append(mid)
 
+    # Your Shoko collections (top-level groups = what Shokofin shows in Jellyfin)
+    gnames = {}
+    try:
+        for g in shoko_list_all("/api/v3/Group", "&topLevelOnly=true&includeEmpty=false"):
+            gid = (g.get("IDs") or {}).get("ID")
+            if gid:
+                gnames[int(gid)] = g.get("Name")
+    except Exception as ex:
+        print(f"[WARN] Collection Planner: Shoko groups unavailable ({str(ex)[:80]}); franchises not split by collection")
+
     radarr = {int(m["tmdbId"]): m for m in clients.radarr_movie_list() if m.get("tmdbId")} if config.ANIME_RADARR_URL else {}
     sonarr = {int(s["tvdbId"]): s for s in clients.sonarr_series_list() if s.get("tvdbId")} if config.ANIME_SONARR_URL else {}
     rows, tot_missing = [], 0
@@ -282,20 +292,81 @@ def build_plan():
                           "year": (m.get("startDate") or {}).get("year"), "relation": rel_from.get(mid, "RELATED"),
                           "status": status, "have": f"{have['local_eps']}/{have['total_eps']}" if have else None,
                           "target": target, "detail": detail, "why": why, "tracked": tracked, "music": fmt == "MUSIC"})
-        main = next((i for i in items if i["format"] in ("TV", "TV_SHORT")), items[0])
-        n_have = sum(1 for i in items if i["status"] in ("complete", "partial"))
-        n_miss = sum(1 for i in items if i["status"] in ("missing", "partial") and not i["music"])
-        rows.append((f"al:{min(members)}", main["title"], json.dumps(items, ensure_ascii=False), n_have, n_miss))
+        _assign_collections(items, nodes, owned, kom, gnames)
+        franchise = next((i for i in items if i["format"] in ("TV", "TV_SHORT")), items[0])["title"]
+        parts = collections.OrderedDict()
+        for i in items:
+            parts.setdefault(i.get("collection_id") or 0, []).append(i)
+        if len(parts) > 1 and 0 in parts:   # unplaced entries ride with the biggest collection
+            rest = parts.pop(0)
+            max(parts.values(), key=len).extend(rest)
+        for cid, its in parts.items():
+            title = gnames.get(cid) or franchise
+            if len(parts) > 1:
+                title += f"  (part of {franchise})" if title != franchise else ""
+            n_have = sum(1 for i in its if i["status"] in ("complete", "partial"))
+            n_miss = sum(1 for i in its if i["status"] in ("missing", "partial") and not i["music"])
+            rows.append((f"al:{min(members)}" + (f":g{cid}" if len(parts) > 1 else ""), title, json.dumps(its, ensure_ascii=False), n_have, n_miss))
 
     with db.db_conn() as c:
         c.execute("DELETE FROM collection_plan")
         c.executemany("INSERT INTO collection_plan (franchise_key, title, nodes_json, have, missing) VALUES (?, ?, ?, ?, ?)", rows)
     gaps = sum(1 for r in rows if r[4] > 0)
-    summary = f"Collection Planner: {len(rows)} franchise(s), {gaps} with gaps ({sum(r[4] for r in rows)} missing or partial entries) in {round(time.time() - t0)}s"
+    n_fr = len({r[0].split(":g")[0] for r in rows})
+    summary = f"Collection Planner: {n_fr} franchise(s) in {len(rows)} collection row(s), {gaps} with gaps ({sum(r[4] for r in rows)} missing or partial entries) in {round(time.time() - t0)}s"
     _last.update(ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), summary=summary)
     config.diag_log("COLLECTION", summary)
     config.set_state(progress=summary)
     return True, summary
+
+
+def _assign_collections(items, nodes, owned, kom, gnames):
+    """Which of your Shoko collections each entry belongs to: owned entries where they are now,
+    missing ones join the collection of their nearest owned relative (AniList relation hops), so a franchise
+    you split on purpose (Gundam UC vs Cosmic Era) is counted per collection."""
+    ids = {i["anilist_id"] for i in items}
+    adj = collections.defaultdict(set)
+    for mid in ids:
+        for e in ((nodes.get(mid) or {}).get("relations") or {}).get("edges") or []:
+            nid = int((e.get("node") or {}).get("id") or 0)
+            if nid in ids:
+                adj[mid].add(nid)
+                adj[nid].add(mid)
+    def fam(fmt):
+        return "movie" if fmt == "MOVIE" else ("series" if fmt in ("TV", "TV_SHORT", "ONA") else "extra")
+    where, dist, fams = {}, {}, collections.defaultdict(set)
+    for i in items:
+        tops = [owned[a]["top"] for a in kom["aid_by_anilist"].get(i["anilist_id"], []) if a in owned and owned[a].get("top")]
+        if tops:
+            where[i["anilist_id"]] = tops[0]
+            fams[tops[0]].add(fam(i["format"]))
+    for cid in set(where.values()):   # hop distance from each collection's owned entries
+        d = {x: 0 for x, c in where.items() if c == cid}
+        queue = list(d)
+        while queue:
+            nxt = []
+            for x in queue:
+                for y in adj[x]:
+                    if y not in d:
+                        d[y] = d[x] + 1
+                        nxt.append(y)
+            queue = nxt
+        dist[cid] = d
+    for i in items:
+        mid = i["anilist_id"]
+        if mid in where:
+            continue
+        reach = {cid: d[mid] for cid, d in dist.items() if mid in d}
+        if reach:
+            # a missing season joins the collection that holds your seasons, a missing film the one with your films;
+            # otherwise the nearest owned relative wins
+            same = {c: v for c, v in reach.items() if fam(i["format"]) != "extra" and fam(i["format"]) in fams[c]}
+            pool = same or reach
+            where[mid] = min(pool, key=lambda c: (pool[c], c))
+    for i in items:
+        cid = where.get(i["anilist_id"])
+        i["collection_id"] = cid or 0
+        i["collection"] = gnames.get(cid) if cid else None
 
 
 def plan_rows(only_gaps=True, limit=400):

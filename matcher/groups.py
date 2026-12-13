@@ -20,6 +20,7 @@ Nothing is ever moved out of a group you named. Every applied change can be undo
 """
 import collections
 import datetime
+import hashlib
 import json
 import re
 import time
@@ -83,6 +84,9 @@ def _ensure_tables():
         c.execute("CREATE TABLE IF NOT EXISTS group_fixes (fix_key TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT, reason TEXT, "
                   "detail_json TEXT NOT NULL, safe INTEGER DEFAULT 0, status TEXT DEFAULT 'proposed', undo_json TEXT, "
                   "updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        c.execute("CREATE TABLE IF NOT EXISTS group_layout (id INTEGER PRIMARY KEY, layout_json TEXT NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS group_ai (series_id INTEGER PRIMARY KEY, ctx_hash TEXT NOT NULL, verdict_json TEXT NOT NULL, "
+                  "updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
 
 
 def _date(v):
@@ -138,9 +142,11 @@ def load():
         print(f"[WARN] Groups: AniDB list unavailable ({str(ex)[:80]}); main-series checks skipped")
     by_aid = {s["aid"]: sid for sid, s in series.items() if s["aid"]}
     edges = collections.defaultdict(dict)   # sid -> {other_sid: 'strong'|'loose'}
+    rtypes = collections.defaultdict(dict)  # sid -> {other_sid: relation name} (for the AI reviewer)
     def add(a1, a2, t):
         s1, s2 = by_aid.get(int(a1 or 0)), by_aid.get(int(a2 or 0))
         if s1 and s2 and s1 != s2:
+            rtypes[s1].setdefault(s2, _norm_rel(t))
             k = _rel_kind(t, rules, anime.get(int(a1)), anime.get(int(a2)))
             if edges[s1].get(s2) != "strong":
                 edges[s1][s2] = k
@@ -158,7 +164,41 @@ def load():
             except Exception:
                 pass
     load.rules = rules
+    load.rtypes = rtypes
     return series, groups, anime, edges
+
+
+def layout(series, groups, anime, limit=400):
+    """Compact nested picture of your collections for the Debug Report: multi-entry and named groups,
+    with sub-groups, member type/year, and the main series."""
+    members = collections.defaultdict(list)
+    for sid, s in series.items():
+        members[s["group"]].append(sid)
+    kids = collections.defaultdict(list)
+    for gid, g in groups.items():
+        if g.get("parent"):
+            kids[int(g["parent"])].append(gid)
+
+    def ent(sid):
+        a = anime.get(series[sid]["aid"]) or {}
+        return f"{series[sid]['name']} ({a.get('type') or '?'} {a['air'].year if a.get('air') else '?'})"
+
+    def node(gid, depth=0):
+        g = groups.get(gid) or {}
+        d = {"group": g.get("name"), "id": gid, "named_by_you": bool(g.get("custom")),
+             "series": [ent(x) for x in sorted(members.get(gid, []), key=lambda x: (anime.get(series[x]["aid"]) or {}).get("air") or datetime.date(9999, 1, 1))][:30]}
+        if g.get("main") and int(g["main"]) in series:
+            d["main"] = series[int(g["main"])]["name"]
+        if kids.get(gid) and depth < 4:
+            d["sub_groups"] = [node(k, depth + 1) for k in kids[gid]]
+        return d
+
+    tops = [gid for gid, g in groups.items() if not g.get("parent")]
+    out = [node(g) for g in tops if len(members.get(g, [])) > 1 or kids.get(g) or (groups[g].get("custom"))]
+    out.sort(key=lambda d: (d.get("group") or "").lower())
+    singles = sum(1 for g in tops if len(members.get(g, [])) == 1 and not kids.get(g) and not groups[g].get("custom"))
+    return {"collections": out[:limit], "collections_total": len(out), "single_series_auto_groups": singles,
+            "nested_groups": sum(1 for g in groups.values() if g.get("parent"))}
 
 
 # -------------------------------------------------------------------------------------------- analyse
@@ -250,6 +290,173 @@ def analyse(series, groups, anime, edges):
     return fixes
 
 
+# ------------------------------------------------------------------------------------------- AI review
+AI_MIN_CONF = 75
+AI_MAX_PER_RUN = 40
+_AI_KINDS = ("ambiguous", "stray")
+
+
+def _lone_fn(series, groups):
+    members = collections.Counter(s["group"] for s in series.values())
+    kids = collections.Counter(int(g["parent"]) for g in groups.values() if g.get("parent"))
+    return lambda gid: members.get(gid, 0) == 1 and not (groups.get(gid) or {}).get("custom") and not kids.get(gid)
+
+
+def _ai_candidates(series, groups, anime, edges, fixes):
+    """Cases the fixed rules can't settle: review rows, lone series tied only by relations your Shoko
+    settings exclude, and lone series that share a TVDB show with another collection."""
+    lone = _lone_fn(series, groups)
+    rt = getattr(load, "rtypes", {}) or {}
+    out = {}
+    for kind, sid, tgt, safe, reason in fixes:
+        if kind in _AI_KINDS:
+            cands = {series[y]["group"] for y in edges.get(sid, {})} | ({tgt} if tgt else set())
+            out[sid] = (kind, cands, reason)
+    handled = {sid for k, sid, *_ in fixes if k in ("gather", "move")}
+    for sid, s in series.items():
+        if sid in out or sid in handled or not lone(s["group"]):
+            continue
+        loose = [y for y, k in edges.get(sid, {}).items() if k == "loose" and series[y]["group"] != s["group"]]
+        if loose and not any(k == "strong" for k in edges.get(sid, {}).values()):
+            out[sid] = ("loose", {series[y]["group"] for y in loose},
+                        "Only linked by relations your Shoko settings exclude (" + ", ".join(sorted({rt.get(sid, {}).get(y, "?") for y in loose})) + ")")
+    try:
+        from .collection import _kometa_index
+        kom = _kometa_index()["by_aid"]
+        by_tvdb = collections.defaultdict(set)
+        for sid, s in series.items():
+            tv = (kom.get(s["aid"]) or {}).get("tvdb_id")
+            if tv:
+                by_tvdb[tv].add(sid)
+        for tv, sids in by_tvdb.items():
+            gs = {series[x]["group"] for x in sids}
+            if len(gs) < 2:
+                continue
+            first = min(sids, key=lambda y: ((anime.get(series[y]["aid"]) or {}).get("air") or datetime.date(9999, 1, 1), y))
+            for x in sids:
+                if x == first or x in out or x in handled or not lone(series[x]["group"]):
+                    continue
+                others = {series[y]["group"] for y in sids if series[y]["group"] != series[x]["group"]}
+                out[x] = ("tvdb", others, f"Sonarr/TVDB treats it as part of the same show (TVDB #{tv}) as entries in another collection")
+    except Exception as ex:
+        print(f"[WARN] Groups AI: Kometa index unavailable ({str(ex)[:80]})")
+    # never offer the series' own group as a move target; drop cases with nowhere to go
+    return {sid: (k, sorted(c - {series[sid]["group"], 0}), why) for sid, (k, c, why) in out.items() if c - {series[sid]["group"], 0}}
+
+
+def _ctx_hash(sid, cur, cands):
+    return hashlib.sha1(json.dumps([sid, cur, cands]).encode()).hexdigest()[:16]
+
+
+def _ai_context(sid, kind, cands, why, series, groups, anime, edges):
+    members = collections.defaultdict(list)
+    for x, s in series.items():
+        members[s["group"]].append(x)
+    rt = getattr(load, "rtypes", {}) or {}
+
+    def ent(x):
+        a = anime.get(series[x]["aid"]) or {}
+        return f"{series[x]['name']} [{a.get('type') or '?'}, {a['air'].year if a.get('air') else '?'}]"
+
+    def gdesc(gid):
+        g = groups.get(gid) or {}
+        mem = sorted(members.get(gid, []), key=lambda x: (anime.get(series[x]["aid"]) or {}).get("air") or datetime.date(9999, 1, 1))
+        return {"group_id": gid, "name": g.get("name"), "named_by_user": bool(g.get("custom")),
+                "parent": (groups.get(int(g["parent"])) or {}).get("name") if g.get("parent") else None,
+                "entries": [ent(x) for x in mem[:14]] + ([f"... +{len(mem) - 14} more"] if len(mem) > 14 else [])}
+    s = series[sid]
+    rels = [f"{rt.get(sid, {}).get(y, 'related')}: {ent(y)} -> in '{(groups.get(series[y]['group']) or {}).get('name')}'" for y in edges.get(sid, {})][:16]
+    al_rels = []
+    try:
+        from .collection import _kometa_index, _anilist_fetch, _title
+        kom = _kometa_index()
+        al = (kom["by_aid"].get(s["aid"]) or {}).get("anilist_id")
+        if al:
+            m = _anilist_fetch([al]).get(al) or {}
+            al_rels.append(f"AniList title: {_title(m)} ({m.get('format')})")
+            by_aid = {v["aid"]: k for k, v in series.items()}
+            for e in ((m.get("relations") or {}).get("edges") or [])[:20]:
+                for aid in kom["aid_by_anilist"].get(int((e.get("node") or {}).get("id") or 0), []):
+                    y = by_aid.get(aid)
+                    if y and y != sid:
+                        al_rels.append(f"AniList {e.get('relationType')}: {ent(y)} -> in '{(groups.get(series[y]['group']) or {}).get('name')}'")
+    except Exception:
+        pass
+    return {"series": ent(sid), "why_asked": why, "current": gdesc(s["group"]), "anidb_relations": rels,
+            "anilist": al_rels[:16], "candidates": [gdesc(g) for g in cands[:5]]}
+
+
+def _ask_llm(ctx):
+    prompt = (
+        "You organise an anime library. Each Shoko group becomes one Jellyfin show (its series are seasons) and/or a collection, via Shokofin.\n"
+        "Decide whether SERIES belongs in one of the CANDIDATE groups, or should stay where it is.\n"
+        "Rules: same story/continuity, its sequels, side stories, recaps and films belong together. Different continuities or reboots the user "
+        "split on purpose (groups named_by_user) stay apart unless this series clearly belongs to that specific continuity. Crossovers, parodies and "
+        "loosely related works (same setting/characters only) usually stay separate. Prefer 'keep' when unsure.\n"
+        f"DATA: {json.dumps(ctx, ensure_ascii=False)[:5500]}\n"
+        'Respond ONLY with JSON: {"action": "move"|"keep", "target_group_id": <candidate group_id or 0>, "confidence": 0-100, "reason": "1 short sentence"}'
+    )
+    from . import clients
+    clients.wait_for_vram_budget()
+    resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
+        "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m", "format": "json",
+        "options": {"temperature": 0.05, "num_ctx": config.LLM_NUM_CTX, "num_predict": 200},
+        "messages": [{"role": "user", "content": prompt}]}, timeout=120)
+    txt = ((resp or {}).get("message") or {}).get("content") or ""
+    i = txt.find("{")
+    j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
+    return {"action": str(j.get("action") or "keep").lower(), "target": int(j.get("target_group_id") or 0),
+            "confidence": max(0, min(100, int(j.get("confidence") or 0))), "reason": str(j.get("reason") or "")[:240]}
+
+
+def ai_review():
+    """Ask the LLM about the cases the rules can't settle. Verdicts are cached per series and layout,
+    shown as suggestions you apply yourself (never applied by Auto-Sort)."""
+    _ensure_tables()
+    config.set_state(progress="Shoko Groups AI: reading series, groups and relations...")
+    series, groups, anime, edges = load()
+    cands = _ai_candidates(series, groups, anime, edges, analyse(series, groups, anime, edges))
+    with db.db_conn() as c:
+        cache = {r["series_id"]: r["ctx_hash"] for r in c.execute("SELECT series_id, ctx_hash FROM group_ai")}
+    todo = [(sid, v) for sid, v in cands.items() if cache.get(sid) != _ctx_hash(sid, series[sid]["group"], v[1])][:AI_MAX_PER_RUN]
+    asked = failed = 0
+    from . import clients
+    try:
+        for n, (sid, (kind, cl, why)) in enumerate(todo, 1):
+            config.set_state(progress=f"Shoko Groups AI: {n}/{len(todo)} {series[sid]['name'][:60]}")
+            try:
+                v = _ask_llm(_ai_context(sid, kind, cl, why, series, groups, anime, edges))
+                if v["action"] == "move" and v["target"] not in cl:
+                    v.update(action="keep", note="model picked a group outside the candidates; ignored")
+                v["kind"] = kind
+                with db.db_conn() as c:
+                    c.execute("INSERT OR REPLACE INTO group_ai (series_id, ctx_hash, verdict_json, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+                              (sid, _ctx_hash(sid, series[sid]["group"], cl), json.dumps(v)))
+                asked += 1
+            except Exception as ex:
+                failed += 1
+                print(f"[WARN] Groups AI: {series[sid]['name']}: {str(ex)[:120]}")
+    finally:
+        clients.unload_ollama()
+    ok, summary = check()
+    left = max(0, len([1 for sid, v in cands.items() if cache.get(sid) != _ctx_hash(sid, series[sid]["group"], v[1])]) - len(todo))
+    msg = f"AI reviewed {asked} case(s)" + (f", {failed} failed" if failed else "") + (f", {left} more next run" if left else "") + f". {summary}"
+    config.diag_log("GROUPS", msg)
+    return ok, msg
+
+
+def _ai_verdicts(series, cands):
+    """Cached verdicts that still match the current layout."""
+    with db.db_conn() as c:
+        rows = {r["series_id"]: r for r in c.execute("SELECT series_id, ctx_hash, verdict_json FROM group_ai")}
+    out = {}
+    for sid, (kind, cl, why) in cands.items():
+        r = rows.get(sid)
+        if r and r["ctx_hash"] == _ctx_hash(sid, series[sid]["group"], cl):
+            out[sid] = json.loads(r["verdict_json"])
+    return out
+
+
 def check():
     """Analyse Shoko groups and store proposals. Returns (ok, summary)."""
     t0 = time.time()
@@ -257,13 +464,32 @@ def check():
     config.set_state(progress="Shoko Groups: reading series, groups and AniDB relations...")
     series, groups, anime, edges = load()
     fixes = analyse(series, groups, anime, edges)
-    rows = []
-    for kind, sid, tgt, safe, reason in fixes:
+    cands = _ai_candidates(series, groups, anime, edges, fixes)
+    verdicts = _ai_verdicts(series, cands)
+    rows, n_ai = [], 0
+
+    def detail_of(sid, tgt):
         s = series[sid]
-        detail = {"series_id": sid, "series": s["name"], "from_group": s["group"], "from_name": (groups.get(s["group"]) or {}).get("name"),
-                  "to_group": tgt, "to_name": (groups.get(tgt) or {}).get("name")}
+        return {"series_id": sid, "series": s["name"], "from_group": s["group"], "from_name": (groups.get(s["group"]) or {}).get("name"),
+                "to_group": tgt, "to_name": (groups.get(tgt) or {}).get("name")}
+    for kind, sid, tgt, safe, reason in fixes:
+        detail = detail_of(sid, tgt)
+        v = verdicts.get(sid) if kind in _AI_KINDS else None
+        if v:
+            detail["ai"] = v
+            if v["action"] == "move" and v["confidence"] >= AI_MIN_CONF:
+                detail.update(to_group=v["target"], to_name=(groups.get(v["target"]) or {}).get("name"))
         key = f"{kind}:{sid}" if kind != "main" else f"main:{tgt}"
-        rows.append((key, kind, s["name"], reason, json.dumps(detail, ensure_ascii=False), 1 if safe else 0))
+        rows.append((key, kind, series[sid]["name"], reason, json.dumps(detail, ensure_ascii=False), 1 if safe else 0))
+    # AI-only suggestions: cases no rule flagged, where the model is confident it belongs elsewhere
+    for sid, v in verdicts.items():
+        kind, cl, why = cands[sid]
+        if kind in _AI_KINDS or v["action"] != "move" or v["confidence"] < AI_MIN_CONF:
+            continue
+        detail = detail_of(sid, v["target"])
+        detail["ai"] = v
+        rows.append((f"ai:{sid}", "ai", series[sid]["name"], why, json.dumps(detail, ensure_ascii=False), 0))
+        n_ai += 1
     with db.db_conn() as c:
         dismissed = {r["fix_key"] for r in c.execute("SELECT fix_key FROM group_fixes WHERE status='dismissed'")}
         c.execute("DELETE FROM group_fixes WHERE status='proposed'")
@@ -277,11 +503,24 @@ def check():
     rule_txt = ("using your Shoko grouping settings (excluding " + ", ".join(labels.get(x, x) for x in rules.get("excluded") or []) + ")") if rules.get("source") == "shoko" \
         else "using default continuity rules (Shoko settings not readable)"
     summary = (f"Shoko Groups: {len(series)} series in {len(groups)} groups checked in {round(time.time() - t0)}s {rule_txt}: "
-               f"{len(rows)} suggestion(s), {n_safe} safe to apply automatically")
+               f"{len(rows)} suggestion(s), {n_safe} safe to apply automatically"
+               + (f", {n_ai} from AI review" if n_ai else "") + (f"; {len(cands) - len(verdicts)} case(s) waiting for AI Review" if len(cands) > len(verdicts) else ""))
+    try:
+        with db.db_conn() as c:
+            c.execute("INSERT OR REPLACE INTO group_layout (id, layout_json) VALUES (1, ?)", (json.dumps(layout(series, groups, anime), ensure_ascii=False, default=str),))
+    except Exception as ex:
+        print(f"[WARN] Groups layout snapshot failed: {str(ex)[:100]}")
     _last.update(ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), summary=summary)
     config.diag_log("GROUPS", summary)
     config.set_state(progress=summary)
     return True, summary
+
+
+def layout_snapshot():
+    _ensure_tables()
+    with db.db_conn() as c:
+        r = c.execute("SELECT layout_json FROM group_layout WHERE id=1").fetchone()
+    return json.loads(r["layout_json"]) if r else None
 
 
 def fix_rows(limit=1000):

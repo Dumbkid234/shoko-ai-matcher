@@ -380,6 +380,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 msg = "Cleared resolved audit entries."
             elif self.path == "/groups_check":
                 _, msg = jobs.submit("groups", "Check Shoko groups", groups.check)
+            elif self.path == "/groups_ai":
+                _, msg = jobs.submit("groups_ai", "AI review of Shoko groups", groups.ai_review)
             elif self.path == "/groups_apply_safe":
                 _, msg = jobs.submit("groups_apply", "Apply safe Shoko group fixes", groups.apply_all_safe)
             elif self.path in ("/groups_apply", "/groups_undo", "/groups_dismiss"):

@@ -157,8 +157,9 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
   </div>
 
   <div id="grp-bar" class="panel">
-    <span style="font-size:13px"><b>Shoko Groups:</b> uses Shoko's AniDB relations. Groups you named yourself are never split; only lone auto-groups are moved automatically.</span>
+    <span style="font-size:13px"><b>Shoko Groups:</b> uses Shoko's AniDB relations and your Shoko grouping settings. Groups you named yourself are never split; only lone auto-groups are moved automatically.</span>
     <button class="pri" onclick="doAction('/groups_check',null,null,this)" title="Read all Shoko series, groups and AniDB relations and list suggestions (read-only)">Check Groups</button>
+    <button onclick="doAction('/groups_ai',null,null,this)" title="Ask the AI about the cases the rules can't settle (crossovers, strays, series linked only by relations your Shoko settings exclude, entries Sonarr/TVDB treats as one show). Its picks appear as Review suggestions; they are never applied automatically">AI Review</button>
     <button class="ok" onclick="doAction('/groups_apply_safe',null,null,this)" title="Apply only the SAFE suggestions: a series alone in an automatic group whose continuity relatives all live in one collection. Each can be undone">Apply All Safe</button>
     <button id="btn-autogrp" onclick="toggleSetting('auto_sort_groups',this)" title="After every scheduled scan, check groups and apply the SAFE moves automatically (new sequels/OVAs join their collection). Review items are never applied automatically">Auto-Sort: --</button>
     <span id="grp-sum" class="dim" style="font-size:12px"></span>
@@ -450,7 +451,7 @@ function renderTable(){
   if(curTab==='groups'){
     document.getElementById('grp-sum').textContent=lastData.groups_summary||'';
     th.innerHTML='<tr><th>Series</th><th>Suggestion</th><th>Why</th><th>Actions</th></tr>';
-    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',main:'Collection poster/description'};
+    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',main:'Collection poster/description',ai:'AI: move into collection'};
     const rows=(lastData.rows||[]).filter(r=>!q||(r.title+' '+r.reason+' '+JSON.stringify(r.detail)).toLowerCase().includes(q));
     if(!rows.length){tb.innerHTML='<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">No suggestions. Click Check Groups to analyse your Shoko groups.</td></tr>';return;}
     tb.innerHTML=rows.map(r=>{const d=r.detail||{};
@@ -459,7 +460,8 @@ function renderTable(){
       if(r.status==='applied') acts=`<span class="b hi">Applied</span> <button data-k="${esc(r.fix_key)}" onclick="doAction('/groups_undo',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Put this series/collection back the way it was">Undo</button>`;
       else{ if(r.kind==='main'||d.to_group) acts+=`<button class="ok" data-k="${esc(r.fix_key)}" onclick="doAction('/groups_apply',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Apply this change in Shoko (can be undone)">Apply</button>`;
         acts+=`<button data-k="${esc(r.fix_key)}" onclick="doAction('/groups_dismiss',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Keep it as it is and stop suggesting this">Dismiss</button>`;}
-      return `<tr><td><b>${esc(r.title)}</b><br><span class="b ${r.safe?'hi':'md'}">${r.safe?'Safe':'Review'}</span> <span class="b newb">${esc(kLbl[r.kind]||r.kind)}</span></td><td>${sugg}</td><td><small>${esc(r.reason)}</small></td><td class="acts">${acts}</td></tr>`;}).join('');
+      const ai=d.ai?`<br><span class="b ${d.ai.action==='move'?'newb':'md'}" title="AI verdict (confidence)">AI ${d.ai.confidence}%: ${d.ai.action==='move'?'move':'keep'}</span> <small>${esc(d.ai.reason||'')}</small>`:'';
+      return `<tr><td><b>${esc(r.title)}</b><br><span class="b ${r.safe?'hi':'md'}">${r.safe?'Safe':'Review'}</span> <span class="b newb">${esc(kLbl[r.kind]||r.kind)}</span></td><td>${sugg}</td><td><small>${esc(r.reason)}</small>${ai}</td><td class="acts">${acts}</td></tr>`;}).join('');
     return;
   }
 
@@ -480,7 +482,7 @@ function renderTable(){
     };
     tb.innerHTML=fr.slice(0,400).map(f=>{
       const miss=f.items.filter(i=>i.status==='missing'||i.status==='partial').length;
-      const list=f.items.map(i=>`<tr><td><small>${i.year||'?'}</small></td><td>${esc(i.title)}<br><small class="dim">${esc(i.format)}${i.episodes?' · '+i.episodes+' ep':''} · ${esc((i.relation||'').toLowerCase().replace('_',' '))}${i.anidb_id?' · AniDB #'+i.anidb_id:''}</small></td><td><span class="b ${stCls[i.status]||''}">${stLbl[i.status]||esc(i.status)}</span>${i.have?' <small class="dim">'+esc(i.have)+'</small>':''}</td><td title="${esc(i.why)}">${where(i)}${i.tracked?'<br><small class="dim">'+esc(i.tracked)+'</small>':''}</td><td class="acts">${act(i)}</td></tr>`).join('');
+      const list=f.items.map(i=>`<tr><td><small>${i.year||'?'}</small></td><td>${esc(i.title)}<br><small class="dim">${esc(i.format)}${i.episodes?' · '+i.episodes+' ep':''} · ${esc((i.relation||'').toLowerCase().replace('_',' '))}${i.anidb_id?' · AniDB #'+i.anidb_id:''}${i.collection?' · <span title="Shoko collection it is in, or would join (nearest owned relative)">'+esc(i.collection)+'</span>':''}</small></td><td><span class="b ${stCls[i.status]||''}">${stLbl[i.status]||esc(i.status)}</span>${i.have?' <small class="dim">'+esc(i.have)+'</small>':''}</td><td title="${esc(i.why)}">${where(i)}${i.tracked?'<br><small class="dim">'+esc(i.tracked)+'</small>':''}</td><td class="acts">${act(i)}</td></tr>`).join('');
       const have=f.items.filter(i=>i.status==='complete'||i.status==='partial'||i.status==='arr_unmatched').length;
       return `<tr><td><b>${esc(f.title)}</b></td><td>${have}</td><td>${miss?'<span class="b lo">'+miss+'</span>':'0'}</td><td><details><summary class="dim" style="cursor:pointer" title="List every entry in this franchise with where it belongs">${f.items.length} entr${f.items.length===1?'y':'ies'}</summary><table class="sub">${list}</table></details></td></tr>`;
     }).join('');
