@@ -78,24 +78,37 @@ def _kometa_index():
 
 def _shoko_series():
     """AniDB id -> {id, name, local, total} for every series in Shoko."""
-    out, page = {}, 1
-    while True:
-        res = http_pool.shoko_req("GET", f"/api/v3/Series?pageSize=500&page={page}", timeout=60) or {}
-        lst = res.get("List", []) if isinstance(res, dict) else (res or [])
-        for s in lst:
-            ids = s.get("IDs") or {}
-            aid = ids.get("AniDB")
-            if not aid:
-                continue
-            sz = s.get("Sizes") or {}
-            loc, tot = sz.get("Local") or {}, sz.get("Total") or {}
-            out[int(aid)] = {"id": ids.get("ID"), "name": s.get("Name"),
-                             "local": int(loc.get("Episodes") or 0) + int(loc.get("Specials") or 0),
-                             "local_eps": int(loc.get("Episodes") or 0), "total_eps": int(tot.get("Episodes") or 0)}
-        if len(lst) < 500:
-            break
-        page += 1
+    out = {}
+    for s in shoko_list_all("/api/v3/Series"):
+        ids = s.get("IDs") or {}
+        aid = ids.get("AniDB")
+        if not aid:
+            continue
+        sz = s.get("Sizes") or {}
+        loc, tot = sz.get("Local") or {}, sz.get("Total") or {}
+        out[int(aid)] = {"id": ids.get("ID"), "name": s.get("Name"),
+                         "local": int(loc.get("Episodes") or 0) + int(loc.get("Specials") or 0),
+                         "local_eps": int(loc.get("Episodes") or 0), "total_eps": int(tot.get("Episodes") or 0)}
     return out
+
+
+def shoko_list_all(path, extra="", page_cap=100):
+    """Every item of a Shoko v3 list endpoint. pageSize=0 means 'all' in Shoko; the API caps pageSize
+    at 100 (250 for some lists), so fall back to paging when a build doesn't honour 0."""
+    sep = "&" if "?" in path else "?"
+    res = http_pool.shoko_req("GET", f"{path}{sep}pageSize=0{extra}", timeout=120) or {}
+    lst = res.get("List", []) if isinstance(res, dict) else (res or [])
+    total = res.get("Total", len(lst)) if isinstance(res, dict) else len(lst)
+    if len(lst) >= total:
+        return lst
+    out, page = [], 1
+    while True:
+        res = http_pool.shoko_req("GET", f"{path}{sep}pageSize={page_cap}&page={page}{extra}", timeout=60) or {}
+        part = res.get("List", []) if isinstance(res, dict) else (res or [])
+        out += part
+        if len(part) < page_cap:
+            return out
+        page += 1
 
 
 def _anilist_fetch(ids):

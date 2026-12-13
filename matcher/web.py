@@ -7,7 +7,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import llm_agent, audit, clients, config, db, engine, http_pool, jobs, mappings, signalr, telemetry, ui, verify, collection
+from . import llm_agent, audit, clients, config, db, engine, http_pool, jobs, mappings, signalr, telemetry, ui, verify, collection, groups
 
 # Header the Web UI sends on every POST. Browsers won't let another website add it to a
 # cross-site request, so actions (deletes, remaps) can't be triggered from other pages.
@@ -61,6 +61,8 @@ def get_api_state(tab="pending", since_sig=""):
             """).fetchall()]
         elif tab == "overrides":
             rows = [dict(r) for r in c.execute("SELECT * FROM overrides ORDER BY id DESC").fetchall()]
+    if tab == "groups":
+        rows = [{k: v for k, v in r.items() if k != "detail_json"} for r in groups.fix_rows()]
     if tab == "collection":
         rows = [{k: v for k, v in r.items() if k != "nodes_json"} for r in collection.plan_rows(only_gaps=False, limit=1500)]
 
@@ -75,12 +77,13 @@ def get_api_state(tab="pending", since_sig=""):
     unchanged = bool(since_sig) and since_sig == sig
 
     return {
-        "version": config.VERSION, "model": config.OLLAMA_MODEL, "vram_limit_mb": config.VRAM_PAUSE_MB, "gpu": clients.gpu_snapshot(), "verify_summary": verify.last_result().get("summary"), "verify_at": verify.last_result().get("ran_at"), "collection_summary": collection.last_result().get("summary"),
+        "version": config.VERSION, "model": config.OLLAMA_MODEL, "vram_limit_mb": config.VRAM_PAUSE_MB, "gpu": clients.gpu_snapshot(), "verify_summary": verify.last_result().get("summary"), "verify_at": verify.last_result().get("ran_at"), "collection_summary": collection.last_result().get("summary"), "groups_summary": groups.last_result().get("summary"),
         "anibridge_edges": mappings.MAPPINGS.anibridge_edges,
         "state": config.get_state_snapshot(), "avdump": _get_avdump_info(),
         "settings": {
             "auto_approve_tier1": db.get_setting("auto_approve_tier1", "true").lower() == "true",
             "auto_blocklist_arr": db.get_setting("auto_blocklist_arr", "false").lower() == "true",
+            "auto_sort_groups": db.get_setting("auto_sort_groups", "false").lower() == "true",
         },
         "counts": {
             "pending": counts.get("pending", 0), "approved": counts.get("approved", 0),
@@ -174,7 +177,7 @@ class WebHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         if parsed.path == "/api/state":
             tab = (qs.get("tab") or ["pending"])[0]
-            if tab not in ("pending", "audit", "overrides", "approved", "anidb_upgraded", "ignored", "manual", "collection"):
+            if tab not in ("pending", "audit", "overrides", "approved", "anidb_upgraded", "ignored", "manual", "collection", "groups"):
                 tab = "pending"
             self._send_json(200, get_api_state(tab, (qs.get("sig") or [""])[0]))
             return
@@ -375,6 +378,13 @@ class WebHandler(BaseHTTPRequestHandler):
                 with db.db_conn() as c:
                     c.execute("DELETE FROM arr_audits WHERE status IN ('blocklisted', 'deleted', 'alt_order', 'remapped', 'rescued')")
                 msg = "Cleared resolved audit entries."
+            elif self.path == "/groups_check":
+                _, msg = jobs.submit("groups", "Check Shoko groups", groups.check)
+            elif self.path == "/groups_apply_safe":
+                _, msg = jobs.submit("groups_apply", "Apply safe Shoko group fixes", groups.apply_all_safe)
+            elif self.path in ("/groups_apply", "/groups_undo", "/groups_dismiss"):
+                fk = (form.get("fix_key") or [""])[0]
+                _, msg = {"/groups_apply": groups.apply_fix, "/groups_undo": groups.undo_fix, "/groups_dismiss": groups.dismiss_fix}[self.path](fk)
             elif self.path == "/collection_build":
                 _, msg = jobs.submit("collection", "Build Collection Plan", collection.build_plan)
             elif self.path == "/collection_radarr":

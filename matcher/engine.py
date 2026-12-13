@@ -755,6 +755,16 @@ _RE_FILE_SE = re.compile(r"S(\d{1,2})E(\d{1,4})(?:\s*-\s*(\d{1,4}))?", re.I)
 _RE_GENERIC_LABEL = re.compile(r"^Episode (\d+) - (?:Episode \d+|TBA|TBD)?$", re.I)
 
 
+def _groups_summary():
+    from . import groups as _g
+    try:
+        rows = _g.fix_rows(limit=60)
+        return {"last": _g.last_result(), "suggestions": [{"kind": r["kind"], "safe": bool(r["safe"]), "status": r["status"], "series": r["title"],
+                "to": (r["detail"] or {}).get("to_name"), "reason": r["reason"][:160]} for r in rows[:40]]}
+    except Exception as e:
+        return {"error": str(e)[:120]}
+
+
 def _collection_summary():
     from . import collection
     try:
@@ -1144,6 +1154,9 @@ def scheduler_loop():
     while True:
         jobs.submit("scan", "Scheduled scan", run_scan, False)
         jobs.submit("rearm", "Re-arm missed re-downloads", audit.restore_missed_researches)
+        if db.get_setting("auto_sort_groups", "false").lower() == "true":
+            from . import groups as _groups
+            jobs.submit("groups_auto", "Auto-sort Shoko groups (safe moves only)", _groups.auto_sort)
         time.sleep(max(300, int(config.SCAN_HOURS * 3600)))
 
 
@@ -1281,6 +1294,7 @@ def build_debug_report(max_traces=15):
         "suspect_links": _suspect_generic_links(),
         "anidb_corrections": _anidb_corrections(),
         "collection": _collection_summary(),
+        "shoko_groups": _groups_summary(),
         "sonarr_api": {"v5_series_orders": len(clients.sonarr_series_orders()), "non_default_order_series": list(clients.sonarr_series_orders().items())[:20]},
         "fix_verification": _verify_result(),
         "problem_traces": problem_traces,

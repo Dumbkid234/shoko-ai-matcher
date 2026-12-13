@@ -49,7 +49,7 @@ button.tog-danger{background:var(--err-bg);border-color:var(--err);color:#FCA5A5
 input[type=search],input[type=text],input[type=number],select{background:var(--input);color:var(--text);border:1px solid var(--border);padding:7px 11px;border-radius:8px;font-size:13px;outline:none}
 input:focus,select:focus{border-color:var(--accent)}
 .panel{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px}
-#tools-bar,#audit-bar,#ov-bar,#col-bar{display:none;gap:8px;flex-wrap:wrap;align-items:center}
+#tools-bar,#audit-bar,#ov-bar,#col-bar,#grp-bar{display:none;gap:8px;flex-wrap:wrap;align-items:center}
 #prog-card{display:none}
 #prog-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;font-size:13px}
 #prog-stage{padding:2px 9px;border-radius:999px;font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
@@ -123,6 +123,7 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
       <button id="t-anidb_upgraded" onclick="switchTab('anidb_upgraded')" title="Files that graduated to native Shoko ED2K AniDB matches">AniDB Upgraded (0)</button>
       <button id="t-manual" onclick="switchTab('manual')" title="All manually linked files currently in Shoko Server">Manual Links</button>
       <button id="t-ignored" onclick="switchTab('ignored')" title="Files you chose to ignore from matching">Ignored (0)</button>
+      <button id="t-groups" onclick="switchTab('groups')" title="Sanity-check Shoko groups (your Jellyfin collections via Shokofin): new entries left on their own, strays, and which series represents each collection">Shoko Groups</button>
       <button id="t-collection" onclick="switchTab('collection')" title="Every part of every franchise you own (sequels, films, OVAs, specials), what's missing, and whether it belongs in Sonarr or Radarr">Collection</button>
     </div>
     <div class="ctrl">
@@ -153,6 +154,14 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
     <button onclick="openRemapAllModal()" title="Preview lossless in-place file remaps & vacated-slot retries across all open Sonarr shows">Preview Remap All</button>
     <button onclick="doAction('/verify_fixes',null,null,this)" title="Re-check every show fixed in the last 7 days (remaps, deletes, moves) against Shoko's ED2K data and Sonarr/Radarr as they are now. Read-only; details go into the Debug Report">Verify Fixes</button>
     <button onclick="doAction('/audit_clear_resolved',null,null,this)" title="Remove resolved/dismissed history rows from Recently Resolved">Clear Resolved</button>
+  </div>
+
+  <div id="grp-bar" class="panel">
+    <span style="font-size:13px"><b>Shoko Groups:</b> uses Shoko's AniDB relations. Groups you named yourself are never split; only lone auto-groups are moved automatically.</span>
+    <button class="pri" onclick="doAction('/groups_check',null,null,this)" title="Read all Shoko series, groups and AniDB relations and list suggestions (read-only)">Check Groups</button>
+    <button class="ok" onclick="doAction('/groups_apply_safe',null,null,this)" title="Apply only the SAFE suggestions: a series alone in an automatic group whose continuity relatives all live in one collection. Each can be undone">Apply All Safe</button>
+    <button id="btn-autogrp" onclick="toggleSetting('auto_sort_groups',this)" title="After every scheduled scan, check groups and apply the SAFE moves automatically (new sequels/OVAs join their collection). Review items are never applied automatically">Auto-Sort: --</button>
+    <span id="grp-sum" class="dim" style="font-size:12px"></span>
   </div>
 
   <div id="col-bar" class="panel">
@@ -435,7 +444,24 @@ function renderTable(){
   document.getElementById('audit-bar').style.display=(curTab==='audit'?'flex':'none');
   document.getElementById('ov-bar').style.display=(curTab==='overrides'?'flex':'none');
   document.getElementById('col-bar').style.display=(curTab==='collection'?'flex':'none');
+  document.getElementById('grp-bar').style.display=(curTab==='groups'?'flex':'none');
   const th=document.getElementById('th-row'), tb=document.getElementById('tb');
+
+  if(curTab==='groups'){
+    document.getElementById('grp-sum').textContent=lastData.groups_summary||'';
+    th.innerHTML='<tr><th>Series</th><th>Suggestion</th><th>Why</th><th>Actions</th></tr>';
+    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',main:'Collection poster/description'};
+    const rows=(lastData.rows||[]).filter(r=>!q||(r.title+' '+r.reason+' '+JSON.stringify(r.detail)).toLowerCase().includes(q));
+    if(!rows.length){tb.innerHTML='<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">No suggestions. Click Check Groups to analyse your Shoko groups.</td></tr>';return;}
+    tb.innerHTML=rows.map(r=>{const d=r.detail||{};
+      const sugg=r.kind==='main'?`Represent <b>${esc(d.to_name||'')}</b> with <b>${esc(d.series)}</b>`:(d.to_group?`<small class="dim">${esc(d.from_name||'')}</small> &rarr; <b>${esc(d.to_name||'')}</b>`:'<span class="dim">Move it by hand (no related collection)</span>');
+      let acts='';
+      if(r.status==='applied') acts=`<span class="b hi">Applied</span> <button data-k="${esc(r.fix_key)}" onclick="doAction('/groups_undo',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Put this series/collection back the way it was">Undo</button>`;
+      else{ if(r.kind==='main'||d.to_group) acts+=`<button class="ok" data-k="${esc(r.fix_key)}" onclick="doAction('/groups_apply',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Apply this change in Shoko (can be undone)">Apply</button>`;
+        acts+=`<button data-k="${esc(r.fix_key)}" onclick="doAction('/groups_dismiss',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Keep it as it is and stop suggesting this">Dismiss</button>`;}
+      return `<tr><td><b>${esc(r.title)}</b><br><span class="b ${r.safe?'hi':'md'}">${r.safe?'Safe':'Review'}</span> <span class="b newb">${esc(kLbl[r.kind]||r.kind)}</span></td><td>${sugg}</td><td><small>${esc(r.reason)}</small></td><td class="acts">${acts}</td></tr>`;}).join('');
+    return;
+  }
 
   if(curTab==='collection'){
     document.getElementById('col-sum').textContent=lastData.collection_summary||'';
@@ -647,6 +673,8 @@ async function poll(){
     const b1=document.getElementById('btn-auto1'), b2=document.getElementById('btn-autobl');
     b1.textContent='Auto Tier-1: '+(a1?'ON':'OFF'); b1.className=a1?'tog-on':'tog-off';
     b2.textContent='Auto-Blocklist: '+(bl?'ON':'OFF'); b2.className=bl?'tog-danger':'tog-off';
+    const ag=!!(lastData.settings&&lastData.settings.auto_sort_groups), b3=document.getElementById('btn-autogrp');
+    b3.textContent='Auto-Sort: '+(ag?'ON':'OFF'); b3.className=ag?'tog-on':'tog-off';
     const c=lastData.counts||{};
     document.getElementById('t-pending').textContent=`Pending (${c.pending||0})`;
     document.getElementById('t-audit').textContent=`Arr Guard (${c.audit||0})`;
@@ -655,7 +683,7 @@ async function poll(){
     document.getElementById('t-anidb_upgraded').textContent=`AniDB Upgraded (${c.anidb_upgraded||0})`;
     document.getElementById('t-ignored').textContent=`Ignored (${c.ignored||0})`;
     document.getElementById('lbl-flag').textContent=`Flagged (${c.flagged||0})`;
-    ['pending','audit','overrides','approved','anidb_upgraded','manual','ignored','collection'].forEach(t=>{
+    ['pending','audit','overrides','approved','anidb_upgraded','manual','ignored','groups','collection'].forEach(t=>{
       document.getElementById('t-'+t).className=(t===curTab?'on':(t==='audit'&&(c.audit||0)>0?'alert-tab':''));
     });
 
