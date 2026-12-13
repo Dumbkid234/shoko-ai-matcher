@@ -16,6 +16,8 @@ Shoko AI Matcher is written entirely in the Python 3 standard library (no third-
 | `matcher/clients.py` | Thread-safe `ScanCache`, slim `ArrIndex`, Shoko v3 API helpers, Jellyfin VRAM estimate, AniList GraphQL, SearXNG and SeaDex lookups. |
 | `matcher/audit.py` | Stage 1 grab and stuck-queue guard; Stage 2 parallel all-locations ED2K and duplicate episode/hash audit; atomic 2-phase remapper with undo journal; delete/blocklist/search; LLM task planner. |
 | `matcher/engine.py` | Two-pass, folder-grouped matching (Pass 1 deterministic → Pass 2 AI agent), Shoko hash-completion webhook waiter, background scheduler, debug report builder. |
+| `matcher/jobs.py` | Serial background job queue: one worker runs scans, audits, remaps, AI planning and batched SignalR audits in order, de-duplicated by key, with cancel and a recent-results history shown in the UI's Jobs panel. |
+| `matcher/telemetry.py` | In-memory runtime stats for the Debug Report: per-service HTTP latency/errors and slowest endpoints, LLM calls by caller (tokens, tokens/s, cold loads), job results by type, VRAM-yield time, event counters, grouped `[WARN]` lines and recent errors with short tracebacks. Also redacts API keys/tokens from everything written to the Docker log and from the report. |
 | `matcher/signalr.py` | Stdlib RFC 6455 WebSocket + SignalR JSON client subscribed to Shoko's `/signalr/aggregate` (`FileNotMatched`, `FileMatched`). |
 | `matcher/ui.py` | Single-page dark web UI (`#17181F` / `#20222E` / `#4F8BFF`). |
 | `matcher/web.py` | `ThreadingHTTPServer`, REST API routes, `/webhook/arr`, `/api/health`, and the 2-minute `queue_watcher_loop`. |
@@ -30,12 +32,33 @@ Shoko AI Matcher is written entirely in the Python 3 standard library (no third-
 
 ## Key API endpoints
 
+All POST endpoints except `/webhook/arr` require the header `X-Requested-With: shoko-ai-matcher` (sent by the Web UI), so other websites can't trigger actions from your browser. `/api/state?tab=...&sig=...` returns `rows_unchanged: true` and no rows when the table hasn't changed since the client's last `sig`.
+
+
 | Endpoint | Method | Description |
 |---|---|---|
 | `/` | GET | Web UI |
 | `/webhook/arr` | POST | Sonarr & Radarr webhook (Test, Grab, Download/Upgrade) |
 | `/api/state?tab=...` | GET | Live UI state, counts, rows, progress and AI tasks |
+| `/api/jobs` | GET | Job queue snapshot: running job, waiting jobs, recent results (also included in `/api/state`) |
+| `/job_cancel` | POST | Remove a waiting job from the queue (`key=...`) |
 | `/api/health` | GET | Connectivity and latency check for every service, plus mounts |
 | `/api/debug/report` | GET | Telemetry, cache stats, overrides and failure traces (`?download=1` to download) |
 | `/api/trace/<file_id>` | GET | Full matching trace for one file (or `/api/trace/failed`) |
 | `/api/audit/remap_preview` | GET | Read-only dry-run remap plan (`?series=...` or `?all=1`) |
+
+## Debug Report (`/api/debug/report`, report_version 2)
+
+| Section | What it's for |
+|---|---|
+| `system_health` | Memory, DB and WAL size, rows per table, threads, mounts, mapping-file ages |
+| `config` | Non-secret settings and which services are configured |
+| `jobs_queue` | What is running/waiting now and the latest job results |
+| `telemetry.http_by_service` / `slowest_endpoints` | Where network time goes and which service errors (status codes, error kinds) |
+| `telemetry.llm_by_caller` | Every Ollama call grouped by the function that made it: latency, tokens, tokens/s, cold model loads |
+| `telemetry.jobs_by_type` | Run/fail counts and durations per job type, with the last failure message |
+| `telemetry.warnings_grouped` / `recent_errors` | Recurring `[WARN]` lines (numbers normalized) and recent exceptions with short tracebacks |
+| `telemetry.counters` / `vram_yield` | Webhooks and SignalR events received, queue-watcher results, time paused for Jellyfin |
+| `performance`, `proposal_summary`, `arr_audit`, `problem_traces` | Matching quality and Arr Guard state (unchanged from v8.1) |
+
+Telemetry is in memory and resets when the container restarts, so let it run through some real activity (a scan, an audit, a few imports) before exporting. API keys and tokens are redacted from the whole report.

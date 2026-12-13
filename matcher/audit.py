@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.parse
 
-from . import llm_agent, clients, config, db, http_pool, mappings, parser
+from . import llm_agent, clients, config, db, http_pool, jobs, mappings, parser
 
 _RE_TARGET_SLOT = re.compile(r"Actually belongs in Sonarr S(\d+)E(\d+)", re.I)
 _RE_SHOKO_ED2K_LBL = re.compile(r"Shoko ED2K:\s*.+?\|\s*(Episode|Special|Credits|Trailer|Parody|Other)\s+(\d+)\s*-\s*(.*?)\s*\[([0-9-]*)\]\s*\|\|", re.I)
@@ -1181,19 +1181,62 @@ def audit_single_file_id(file_id):
         return 0
 
 
+# Actions that move files / wait on Sonarr commands: run them through the job queue
+HEAVY_AI_ACTIONS = {"remap_show", "cross_series_move"}
+
+_file_audit_lock = threading.Lock()
+_file_audit_ids = set()
+
+
+def queue_file_audit(file_id):
+    """Batch SignalR FileMatched events: many events -> one queued job sharing one ArrIndex."""
+    with _file_audit_lock:
+        _file_audit_ids.add(int(file_id))
+    return jobs.submit("audit_files", "Audit newly matched Shoko files", _run_queued_file_audits)
+
+
+def _run_queued_file_audits():
+    with _file_audit_lock:
+        ids = sorted(_file_audit_ids)
+        _file_audit_ids.clear()
+    if not ids:
+        return True, "No newly matched files to audit"
+    mappings.MAPPINGS.refresh_if_needed()
+    arr_idx = clients.ArrIndex(load_history=True)
+    cache = clients.ScanCache()
+    ignored = _ignored_audit_titles()
+    flagged, failed = 0, 0
+    for fid in ids:
+        try:
+            full_f = http_pool.shoko_req("GET", f"/api/v3/File/{fid}?include=XRefs&include=AbsolutePaths", timeout=10)
+            if not full_f or not full_f.get("ID"):
+                continue
+            hits = _audit_single_shoko_file_vs_arr(full_f, arr_idx, mappings.MAPPINGS, cache, ignored)
+            flagged += sum(1 for h in hits if upsert_arr_audit(**h))
+        except Exception as e:
+            failed += 1
+            print(f"[WARN] Batched file audit #{fid} failed: {e}")
+    msg = f"Audited {len(ids)} newly matched file(s): {flagged} *Arr mismatch(es)" + (f", {failed} failed" if failed else "")
+    if flagged:
+        config.diag_log("SIGNALR_AUDIT", msg)
+    return failed < len(ids), msg
+
+
 def execute_all_sonarr_remaps():
     config.set_state(running=True, stage="remap", cur=0, total=0, sub="Scanning all safe shows...", op_started=time.time(), progress="Building Remap All plan...")
     prev = build_all_remap_preview()
     if not prev["mount_ok"]:
         config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0, progress="Remap All aborted: " + prev["mount_msg"])
-        return
+        return False, "Remap All aborted: " + prev["mount_msg"]
     shows, done_shows, done_files, t_start = prev["shows"], 0, 0, time.time()
     for b_idx, s in enumerate(shows, 1):
         ok, _ = execute_sonarr_remap(s["title"], batch_ctx=(b_idx, len(shows), t_start))
         if ok:
             done_shows += 1
             done_files += s["safe"]
-    config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0, progress=f"Remap All complete: fixed {done_files} file(s) across {done_shows}/{len(shows)} show(s)!")
+    done_msg = f"Remap All complete: fixed {done_files} file(s) across {done_shows}/{len(shows)} show(s)!"
+    config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0, progress=done_msg)
+    return True, done_msg
 
 
 # ==============================================================================
@@ -1646,10 +1689,13 @@ def execute_approved_ai_task(task_key):
     payload = json.loads(t["payload_json"] or "{}")
 
     if act == "remap_show":
-        threading.Thread(target=execute_sonarr_remap, args=(title,), daemon=True).start()
+        # Runs inside the job queue; only mark executed when the remap really succeeded
+        ok, rmsg = execute_sonarr_remap(title)
+        if not ok:
+            raise RuntimeError(rmsg)
         with db.db_conn() as c:
             c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
-        return f"Approved & started atomic remap for {title}!"
+        return rmsg
     if act == "dismiss_alt_order":
         with db.db_conn() as c:
             cur = c.execute("UPDATE arr_audits SET status='alt_order', updated_at=CURRENT_TIMESTAMP WHERE status='open' AND title=? AND arr_type=?", (title, atype))
@@ -1719,7 +1765,7 @@ def execute_all_safe_nondestructive_tasks():
         tasks = [dict(r) for r in c.execute("SELECT * FROM ai_tasks WHERE status='proposed' AND confidence >= 90 AND action IN ('remap_show', 'dismiss_alt_order') AND task_key IN (SELECT DISTINCT arr_type || '|' || title FROM arr_audits WHERE status='open') ORDER BY action, title").fetchall()]
     if not tasks:
         config.set_state(progress="No safe non-destructive AI tasks (>=90%) to approve.")
-        return
+        return True, "No safe non-destructive AI tasks (>=90%) to approve."
     dismissed, remaps = 0, []
     for t in tasks:
         if t["action"] == "dismiss_alt_order":
@@ -1736,7 +1782,9 @@ def execute_all_safe_nondestructive_tasks():
             remapped += 1
             with db.db_conn() as c:
                 c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (t["task_key"],))
-    config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0, progress=f"Approved safe AI tasks: {remapped}/{len(remaps)} remapped, {dismissed} alt-order dismissed.")
+    done_msg = f"Approved safe AI tasks: {remapped}/{len(remaps)} remapped, {dismissed} alt-order dismissed."
+    config.set_state(running=False, stage="", cur=0, total=0, sub="", op_started=0.0, progress=done_msg)
+    return True, done_msg
 
 
 def _score_arr_vs_shoko_ep(arr_hint, shoko_aid, shoko_ep, shoko_tmdb_movies, mapping_idx):

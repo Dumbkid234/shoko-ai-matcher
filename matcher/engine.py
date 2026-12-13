@@ -7,7 +7,7 @@ import threading
 import time
 import urllib.parse
 
-from . import audit, clients, config, db, http_pool, mappings, parser
+from . import audit, clients, config, db, http_pool, jobs, mappings, parser, telemetry
 
 _wh_lock = threading.Lock()
 _wh_state = {"thread": None, "files": {}, "label": "arr", "last_ts": 0.0, "fallback_wait": config.WEBHOOK_DELAY_SEC, "queued": False}
@@ -836,9 +836,7 @@ def _webhook_waiter():
             _wh_state["thread"] = None
         break
 
-    if not run_scan(False):
-        with _wh_lock:
-            _wh_state["queued"] = True
+    jobs.submit("scan", "Scan new files (Shoko finished hashing)", run_scan, False)
 
 
 def schedule_webhook_scan(source_label="arr", delay_sec=None, filenames=None):
@@ -1050,8 +1048,9 @@ def run_scan(force_rescan_pending=False):
         config.set_state(progress=summary, last_run=time.strftime("%Y-%m-%d %H:%M:%S"))
         return True
     except Exception as e:
+        telemetry.record_error("run_scan", e)
         config.diag_log("ERROR", f"run_scan: {e}")
-        config.set_state(last_error=str(e), progress=f"Error: {e}")
+        config.set_state(last_error=telemetry.redact(e), progress=telemetry.redact(f"Error: {e}"))
         if used_llm:
             clients.unload_ollama()
         return False
@@ -1068,7 +1067,7 @@ def run_scan(force_rescan_pending=False):
 def scheduler_loop():
     time.sleep(8)
     while True:
-        run_scan(False)
+        jobs.submit("scan", "Scheduled scan", run_scan, False)
         time.sleep(max(300, int(config.SCAN_HOURS * 3600)))
 
 
@@ -1141,12 +1140,38 @@ def build_debug_report(max_traces=15):
     except Exception:
         pass
     db_mb = round(os.path.getsize(config.DB_PATH) / (1024 * 1024), 2) if os.path.exists(config.DB_PATH) else 0
+    wal = config.DB_PATH + "-wal"
+    table_rows = {}
+    try:
+        with db.db_conn() as c:
+            for (tname,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+                table_rows[tname] = c.execute(f'SELECT count(*) FROM "{tname}"').fetchone()[0]
+    except Exception as e:
+        table_rows = {"error": str(e)[:120]}
 
-    return {
+    def _age_h(p):
+        return round((time.time() - os.path.getmtime(p)) / 3600.0, 1) if os.path.exists(p) else None
+
+    rep = {
+        "report_version": 2,
         "system_health": {
             "process_rss_mb": rss_mb, "db_size_mb": db_mb,
+            "db_wal_mb": round(os.path.getsize(wal) / (1024 * 1024), 2) if os.path.exists(wal) else 0,
+            "db_table_rows": table_rows,
+            "threads": threading.active_count(),
             "mounts": {mp: os.path.isdir(mp) for mp in ["/data"] + config.MEDIA_PATHS},
+            "mapping_file_age_h": {"anibridge": _age_h(config.ANIBRIDGE_PATH), "anime_ids": _age_h(config.ANIME_IDS_PATH)},
         },
+        "config": {
+            "services_configured": {"sonarr": bool(config.ANIME_SONARR_URL and config.ANIME_SONARR_KEY), "radarr": bool(config.ANIME_RADARR_URL and config.ANIME_RADARR_KEY),
+                                    "jellyfin_vram_yield": bool(config.JELLYFIN_URL and config.JELLYFIN_KEY), "searxng": bool(config.SEARXNG_URL),
+                                    "bundled_ollama": config.OLLAMA_URL.startswith(("http://127.0.0.1", "http://localhost"))},
+            "scan_interval_h": config.SCAN_HOURS, "webhook_delay_s": config.WEBHOOK_DELAY_SEC, "webhook_max_wait_s": config.WEBHOOK_MAX_WAIT_SEC,
+            "pre_rescan_cooldown_h": config.PRE_RESCAN_COOLDOWN_HOURS, "auto_avdump": config.AUTO_AVDUMP,
+            "force_ipv4": config.FORCE_IPV4, "media_paths": config.MEDIA_PATHS, "vram_pause_mb": config.VRAM_PAUSE_MB,
+        },
+        "jobs_queue": jobs.snapshot(),
+        "telemetry": telemetry.snapshot(),
         "meta": {
             "version": config.VERSION, "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "model": config.OLLAMA_MODEL, "vram_budget_mb": config.VRAM_PAUSE_MB,
@@ -1168,5 +1193,7 @@ def build_debug_report(max_traces=15):
         "human_overrides": feedback,
         "arr_audit": {"counts": audit_counts, "by_show": audit_by_show, "dismissed_false_positives": audit_dismissed, "ai_tasks": audit_tasks},
         "problem_traces": problem_traces,
-        "recent_events": config.get_diag_logs(40),
+        "recent_events": config.get_diag_logs(80),
     }
+    # Final safety net: no API key or token may leave the container in a report
+    return json.loads(telemetry.redact(json.dumps(rep, default=str)))

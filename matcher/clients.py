@@ -6,7 +6,7 @@ import threading
 import time
 import urllib.parse
 
-from . import config, db, http_pool, parser
+from . import config, db, http_pool, parser, telemetry
 
 
 class ScanCache:
@@ -96,11 +96,16 @@ def unload_ollama():
 
 
 def wait_for_vram_budget():
+    paused_at = None
     while True:
         est_mb, vid_trans = check_jellyfin_vram(force=True)
         if est_mb < config.VRAM_PAUSE_MB:
             config.set_state(paused_vram=False)
+            if paused_at is not None:
+                telemetry.record_vram_pause(time.time() - paused_at)
             return
+        if paused_at is None:
+            paused_at = time.time()
         config.set_state(
             paused_vram=True,
             progress=f"Paused — Jellyfin using ~{est_mb} MiB VRAM ({vid_trans} video transcode(s)); GPU yielded",

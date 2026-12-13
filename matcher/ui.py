@@ -1,7 +1,7 @@
-"""Shoko Web UI-inspired dark theme interface for Shoko AI Matcher v7.2."""
+"""Shoko Web UI-inspired dark theme interface for Shoko AI Matcher (version comes from /api/state)."""
 
 UI_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Shoko AI Matcher v7.2</title>
+<title>Shoko AI Matcher</title>
 <style>
 :root{
   --bg:#17181F; --surface:#20222E; --surface2:#262938; --input:#14161D;
@@ -20,6 +20,15 @@ body{background:var(--bg);color:var(--text);font-family:'Inter',system-ui,-apple
 .pills{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-left:auto}
 .pill{background:var(--input);border:1px solid var(--border);padding:4px 10px;border-radius:999px;font-size:12px;color:var(--muted)}
 .pill.paused{background:var(--warn-bg);border-color:var(--warn);color:#FDE68A}
+button.pill{cursor:pointer;font-weight:500}
+.pill.busy{background:var(--accent-bg);border-color:var(--accent);color:#BFD3FF}
+.pill.fail{background:var(--err-bg);border-color:var(--err);color:#FCA5A5}
+#jobs-panel{display:none}
+#jobs-panel .jhead{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+#jobs-panel .jrow{display:flex;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px}
+#jobs-panel .jrow:last-child{border-bottom:none}
+#jobs-panel .jmsg{color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#jobs-panel .jsec{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);margin-top:10px}
 .wrap{max-width:1620px;margin:0 auto;padding:18px 22px}
 .navrow{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--border);padding:4px;border-radius:10px}
@@ -82,9 +91,10 @@ tr.subrow td{background:var(--input)}
 </style></head><body>
 
 <div class="topbar">
-  <div class="brand"><div class="logo">S</div><span>Shoko AI Matcher <small class="dim" style="font-weight:500">v7.2</small></span></div>
+  <div class="brand"><div class="logo">S</div><span>Shoko AI Matcher <small class="dim" style="font-weight:500" id="st-ver"></small></span></div>
   <span class="dim" style="font-size:12px" id="st-status">Loading...</span>
   <div class="pills">
+    <button type="button" class="pill" id="st-jobs" onclick="toggleJobs()" title="Show the background job queue: what is running, what is waiting (with Cancel), and recent results">Jobs: --</button>
     <span class="pill" id="st-sr">SignalR: --</span>
     <span class="pill" id="st-ab">AniBridge: --</span>
     <span class="pill" id="st-vram">VRAM: --</span>
@@ -99,6 +109,7 @@ tr.subrow td{background:var(--input)}
     <div id="prog-track"><div id="prog-fill" class="c-blue"></div></div>
     <div id="prog-sub"></div>
   </div>
+  <div id="jobs-panel" class="panel" aria-live="polite"></div>
   <div id="errbox"></div>
 
   <div class="navrow">
@@ -229,14 +240,17 @@ function toast(m){const t=document.getElementById('toast');t.textContent=m;t.sty
 function switchTab(t){curTab=t;poll();}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closePick();closeRemapModal();closeDebugModal();closeHealthModal();}});
 
+const UI_HDR={'X-Requested-With':'shoko-ai-matcher'};
+function postForm(path,body){return fetch(path,{method:'POST',headers:Object.assign({'Content-Type':'application/x-www-form-urlencoded'},UI_HDR),body:body||''});}
 async function doAction(path,fid,extra,btn){
   if(btn) btn.disabled=true;
   let body=fid?('file_id='+encodeURIComponent(fid)):'';
   if(extra) body+=(body?'&':'')+extra;
   try{
-    const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+    const r=await postForm(path,body);
     const j=await r.json();
     toast(j.msg||'Done');
+    if(/^(Queued|Already queued)/.test(j.msg||'')) jobsOpen=true;
     await poll();
   }catch(e){toast('Error: '+e);}
   finally{if(btn) btn.disabled=false;}
@@ -284,7 +298,7 @@ async function openDebugModal(){
   }catch(e){document.getElementById('dbg-pre').textContent='Error: '+e;}
 }
 async function runAiTriage(btn){btn.disabled=true;const pre=document.getElementById("dbg-pre");pre.textContent="Running AI Library Triage via Ollama (respects Jellyfin VRAM)...";try{const r=await fetch("/api/debug/triage");const j=await r.json();pre.textContent=j.triage||j.msg||"No output";}catch(e){pre.textContent="Triage error: "+e;}finally{btn.disabled=false;}}
-async function suggestAiOverrides(btn){btn.disabled=true;toast("Analyzing history & ALT_ORDER shows with AI...");try{const r=await fetch("/ai_suggest_overrides",{method:"POST"});const j=await r.json();const sugs=j.suggestions||[];if(!sugs.length){toast("AI found no new overrides to suggest.");return;}let box=document.getElementById("ov-ai-box");if(!box){box=document.createElement("div");box.id="ov-ai-box";box.className="panel";box.style.display="flex";box.style.flexDirection="column";box.style.gap="6px";document.getElementById("ov-bar").after(box);}box.innerHTML="<b>AI Suggested Overrides (click Apply to save):</b>"+sugs.map((s,i)=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px"><span><b>${esc(s.title)}</b> (${esc(s.rule_type)}) — ${esc(s.note)}</span><button class="ok" title="Save this AI-suggested override rule permanently" onclick="applySugOv(${i},this)">Apply</button></div>`).join("");window._aiOvSugs=sugs;toast(j.msg||"Done");}catch(e){toast("Error: "+e);}finally{btn.disabled=false;}}
+async function suggestAiOverrides(btn){btn.disabled=true;toast("Analyzing history & ALT_ORDER shows with AI...");try{const r=await postForm("/ai_suggest_overrides","");const j=await r.json();const sugs=j.suggestions||[];if(!sugs.length){toast("AI found no new overrides to suggest.");return;}let box=document.getElementById("ov-ai-box");if(!box){box=document.createElement("div");box.id="ov-ai-box";box.className="panel";box.style.display="flex";box.style.flexDirection="column";box.style.gap="6px";document.getElementById("ov-bar").after(box);}box.innerHTML="<b>AI Suggested Overrides (click Apply to save):</b>"+sugs.map((s,i)=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px"><span><b>${esc(s.title)}</b> (${esc(s.rule_type)}) — ${esc(s.note)}</span><button class="ok" title="Save this AI-suggested override rule permanently" onclick="applySugOv(${i},this)">Apply</button></div>`).join("");window._aiOvSugs=sugs;toast(j.msg||"Done");}catch(e){toast("Error: "+e);}finally{btn.disabled=false;}}
 async function applySugOv(idx,btn){const s=(window._aiOvSugs||[])[idx];if(!s)return;const body=new URLSearchParams({rule_type:s.rule_type,title:s.title,tvdb_id:s.tvdb_id||"",season:s.season!=null?s.season:"",anidb_id:s.anidb_id||"",ep_offset:s.ep_offset||0,note:s.note||""});await doAction("/override_add",null,body.toString(),btn);}
 async function copyDebugReport(){
   if(!lastDebugText)return;
@@ -372,7 +386,7 @@ async function searchPickSeries(g){
 async function importAndSelectAniDB(aid,btn){
   if(btn)btn.disabled=true;
   try{
-    const j=await (await fetch('/api/shoko/import_anidb',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'anidb_id='+aid})).json();
+    const j=await (await postForm('/api/shoko/import_anidb','anidb_id='+aid)).json();
     if(j.error){toast('Import failed: '+j.error);return;}
     toast(j.msg||'Imported'); pickSid=j.series_id; pickSname=j.name; pickEpisodes=j.episodes||[]; pickSelected.clear();
     renderSeriesList([{series_id:pickSid,name:pickSname,anidb_id:aid}],false); renderPickEpisodes();
@@ -530,10 +544,42 @@ function renderTable(){
   }).join('');
 }
 
+let pollSeq=0, lastSig='', lastSigTab='', jobsOpen=false;
+const fmtS=s=>{s=Math.max(0,Math.round(s||0));const m=Math.floor(s/60),r=s%60;return m?`${m}m ${String(r).padStart(2,'0')}s`:`${r}s`;};
+function toggleJobs(){jobsOpen=!jobsOpen;renderJobs(lastData&&lastData.jobs);}
+function cancelJob(btn){doAction('/job_cancel',null,'key='+encodeURIComponent(btn.dataset.key),btn);}
+function renderJobs(jb){
+  jb=jb||{}; const run=jb.running, pend=jb.pending||[], rec=jb.recent||[];
+  const pill=document.getElementById('st-jobs');
+  pill.textContent=run?('Jobs: 1 running'+(pend.length?`, ${pend.length} queued`:'')):(pend.length?`Jobs: ${pend.length} queued`:'Jobs: idle');
+  pill.classList.toggle('busy',!!(run||pend.length));
+  pill.classList.toggle('fail',!run&&!pend.length&&rec.length>0&&!rec[0].ok);
+  const p=document.getElementById('jobs-panel');
+  if(!jobsOpen){p.style.display='none';return;}
+  p.style.display='block';
+  let h='<div class="jhead"><b>Background jobs</b><span class="dim" style="font-size:12px">Run one at a time, in order. A click while busy is queued, not lost.</span><button type="button" style="margin-left:auto" onclick="toggleJobs()" title="Hide the job queue panel (the Jobs pill in the top bar reopens it)">Hide</button></div>';
+  h+='<div class="jsec">Running</div>';
+  h+=run?`<div class="jrow"><span class="b hi">RUNNING</span><b>${esc(run.label)}</b><span class="jmsg">${run.waiting_lock?'Waiting for another task to release its lock…':''}</span><small class="dim">${fmtS(run.elapsed_s)}</small></div>`:'<div class="jrow"><span class="jmsg">Nothing running.</span></div>';
+  h+=`<div class="jsec">Waiting (${pend.length})</div>`;
+  h+=pend.length?pend.map((x,i)=>`<div class="jrow"><span class="b md">#${i+1}</span><span style="flex:1">${esc(x.label)}</span><small class="dim">queued ${fmtS(x.waiting_s)} ago</small><button type="button" class="warn" data-key="${esc(x.key)}" onclick="cancelJob(this)" title="Remove this job from the queue before it starts">Cancel</button></div>`).join(''):'<div class="jrow"><span class="jmsg">Queue is empty.</span></div>';
+  h+='<div class="jsec">Recent results</div>';
+  h+=rec.length?rec.map(x=>`<div class="jrow"><span class="b ${x.ok?'hi':'lo'}">${x.ok?'OK':'FAILED'}</span><b>${esc(x.label)}</b><span class="jmsg" title="${esc(x.msg)}">${esc(x.msg)}</span><small class="dim">${fmtS(x.duration_s)} · ${fmtS(x.ago_s)} ago</small></div>`).join(''):'<div class="jrow"><span class="jmsg">No jobs have finished since the container started.</span></div>';
+  p.innerHTML=h;
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
+
 async function poll(){
   clearTimeout(timer);
+  const seq=++pollSeq, tab=curTab;
+  let active=false, failed=false;
   try{
-    lastData=await (await fetch('/api/state?tab='+encodeURIComponent(curTab))).json();
+    const sig=(lastSigTab===tab)?lastSig:'';
+    const j=await (await fetch('/api/state?tab='+encodeURIComponent(tab)+'&sig='+encodeURIComponent(sig))).json();
+    if(seq!==pollSeq||tab!==curTab) return;
+    const changed=!j.rows_unchanged||!lastData;
+    if(!changed){j.rows=lastData.rows;j.ai_tasks=lastData.ai_tasks;j.remap_history=lastData.remap_history;}
+    lastData=j; lastSig=j.sig||''; lastSigTab=tab;
+    if(j.version){document.getElementById('st-ver').textContent='v'+j.version;document.title='Shoko AI Matcher v'+j.version;}
     const st=lastData.state||{};
     document.getElementById('st-status').textContent=st.progress||'Idle';
     const sr=document.getElementById('st-sr'); sr.textContent='SignalR: '+(st.signalr_connected?'Live':'Offline'); sr.style.color=st.signalr_connected?'#86EFAC':'var(--muted)'; sr.style.borderColor=st.signalr_connected?'#22C55E':'var(--border)';
@@ -561,8 +607,12 @@ async function poll(){
       document.getElementById('t-'+t).className=(t===curTab?'on':(t==='audit'&&(c.audit||0)>0?'alert-tab':''));
     });
 
-    const pc=document.getElementById('prog-card'), active=!!(st.running||st.paused_vram||st.stage);
-    if(active){
+    const jb=lastData.jobs||{};
+    const stActive=!!(st.running||st.paused_vram||st.stage);
+    active=stActive||!!(jb.running||(jb.pending||[]).length);
+    renderJobs(jb);
+    const pc=document.getElementById('prog-card');
+    if(stActive){
       pc.style.display='block';
       const smMap={scan_det:['Pass 1 • Deterministic','c-blue','#1E3A5F','#93C5FD'],scan_ai:['Pass 2 • AI Agent','c-purple','#4C1D95','#DDD6FE'],audit_full:['Full Library Audit','c-blue','#1E3A5F','#93C5FD'],audit_recent:['Arr Guard Audit','c-blue','#1E3A5F','#93C5FD'],remap:['Atomic Remap','c-green','#14532D','#86EFAC'],ai_plan:['AI Task Planner','c-purple','#4C1D95','#DDD6FE'],webhook:['Waiting on Shoko','c-amber','#713F12','#FDE047']};
       const sm=st.paused_vram?['VRAM Paused','c-amber','#713F12','#FDE047']:(smMap[st.stage]||['Working','c-blue','#1E3A5F','#93C5FD']);
@@ -578,9 +628,11 @@ async function poll(){
       document.getElementById('prog-meta').textContent=meta.join(' • ');
     } else pc.style.display='none';
 
-    renderTable();
-    timer=setTimeout(poll, active?1500:10000);
-  }catch(e){timer=setTimeout(poll,5000);}
+    if(changed) renderTable();
+  }catch(e){failed=true;}
+  finally{
+    if(seq===pollSeq){clearTimeout(timer);timer=setTimeout(poll,document.hidden?30000:(failed?5000:(active?1500:10000)));}
+  }
 }
 poll();
 </script></body></html>"""

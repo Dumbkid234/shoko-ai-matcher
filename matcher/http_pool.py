@@ -3,9 +3,10 @@ import http.client
 import json
 import ssl
 import threading
+import time
 import urllib.parse
 
-from . import config
+from . import config, telemetry
 
 _tls = threading.local()
 _SSL_CTX = ssl.create_default_context()
@@ -76,11 +77,14 @@ def http_bytes(method, url, headers=None, body=None, timeout=60, max_redirects=5
         last_err = None
         for attempt in range(2):
             conn = _get_conn(scheme, host, port, timeout)
+            t0 = time.monotonic()
             try:
                 conn.request(method.upper(), path, body=body, headers=hdrs)
                 resp = conn.getresponse()
                 raw = resp.read()
                 status = resp.status
+                telemetry.record_http(host, port, method, path, (time.monotonic() - t0) * 1000.0, status=status,
+                                      error=(f"http_{status}" if status >= 400 else None))
                 resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
                 if resp_hdrs.get("connection", "").lower() == "close":
                     _drop_conn(scheme, host, port)
@@ -97,10 +101,12 @@ def http_bytes(method, url, headers=None, body=None, timeout=60, max_redirects=5
                     break
                 if status >= 400:
                     err_txt = raw.decode("utf-8", errors="replace")[:300]
-                    raise RuntimeError(f"HTTP {status} on {cur_url}: {err_txt}")
+                    raise RuntimeError(telemetry.redact(f"HTTP {status} on {cur_url}: {err_txt}"))
                 return raw
             except (http.client.RemoteDisconnected, http.client.BadStatusLine, http.client.CannotSendRequest,
                     http.client.ResponseNotReady, BrokenPipeError, ConnectionResetError, OSError) as e:
+                telemetry.record_http(host, port, method, path, (time.monotonic() - t0) * 1000.0,
+                                      error=type(e).__name__ + (" (retried)" if attempt == 0 else ""))
                 _drop_conn(scheme, host, port)
                 last_err = e
                 if attempt == 0:
@@ -108,7 +114,7 @@ def http_bytes(method, url, headers=None, body=None, timeout=60, max_redirects=5
                 raise
         if last_err is not None:
             raise last_err
-    raise RuntimeError(f"Too many redirects on {url}")
+    raise RuntimeError(telemetry.redact(f"Too many redirects on {url}"))
 
 
 def http_json(method, url, headers=None, payload=None, timeout=60):
@@ -119,9 +125,19 @@ def http_json(method, url, headers=None, payload=None, timeout=60):
     if payload is not None:
         hdrs["Content-Type"] = "application/json"
         body = json.dumps(payload).encode("utf-8")
-    raw = http_bytes(method, url, headers=hdrs, body=body, timeout=timeout)
-    txt = raw.decode("utf-8", errors="replace").strip()
-    return json.loads(txt) if txt else {}
+    is_llm = isinstance(payload, dict) and ("messages" in payload or "prompt" in payload) and url.rstrip("/").endswith(("/api/chat", "/api/generate"))
+    t0 = time.monotonic()
+    try:
+        raw = http_bytes(method, url, headers=hdrs, body=body, timeout=timeout)
+        txt = raw.decode("utf-8", errors="replace").strip()
+        out = json.loads(txt) if txt else {}
+    except Exception as e:
+        if is_llm:
+            telemetry.record_llm(None, (time.monotonic() - t0) * 1000.0, model=payload.get("model"), error=type(e).__name__)
+        raise
+    if is_llm:
+        telemetry.record_llm(out, (time.monotonic() - t0) * 1000.0, model=payload.get("model"))
+    return out
 
 
 def shoko_req(method, path, payload=None, timeout=30):

@@ -1,4 +1,5 @@
-"""HTTP Server & REST API routes for Shoko AI Matcher v7.0."""
+"""HTTP Server & REST API routes for Shoko AI Matcher."""
+import hashlib
 import json
 import os
 import threading
@@ -6,7 +7,12 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import llm_agent, audit, clients, config, db, engine, http_pool, mappings, signalr, ui
+from . import llm_agent, audit, clients, config, db, engine, http_pool, jobs, mappings, signalr, telemetry, ui
+
+# Header the Web UI sends on every POST. Browsers won't let another website add it to a
+# cross-site request, so actions (deletes, remaps) can't be triggered from other pages.
+UI_HEADER = "X-Requested-With"
+UI_HEADER_VALUE = "shoko-ai-matcher"
 
 
 def _get_avdump_info():
@@ -19,7 +25,19 @@ def _get_avdump_info():
     return config.ttl_cached("avdump_status", 5.0, _fetch)
 
 
-def get_api_state(tab="pending"):
+def _manual_link_rows():
+    def _fetch():
+        rows = []
+        for f in clients.get_shoko_files("ManualLinks"):
+            fid = int(f["ID"])
+            locs = f.get("Locations") or []
+            rp = (locs[0].get("RelativePath") or locs[0].get("AbsolutePath") or f"File#{fid}") if locs else f"File#{fid}"
+            rows.append({"file_id": fid, "rel_path": rp})
+        return rows
+    return config.ttl_cached("manual_links", 60.0, _fetch)
+
+
+def get_api_state(tab="pending", since_sig=""):
     clients.check_jellyfin_vram()
     with db.db_conn() as c:
         counts = dict(c.execute("SELECT status, count(*) FROM proposals GROUP BY status").fetchall())
@@ -46,13 +64,13 @@ def get_api_state(tab="pending"):
 
     if tab == "manual":
         try:
-            for f in clients.get_shoko_files("ManualLinks"):
-                fid = int(f["ID"])
-                locs = f.get("Locations") or []
-                rp = (locs[0].get("RelativePath") or locs[0].get("AbsolutePath") or f"File#{fid}") if locs else f"File#{fid}"
-                rows.append({"file_id": fid, "rel_path": rp})
+            rows = list(_manual_link_rows())
         except Exception as e:
             rows = [{"file_id": 0, "rel_path": f"Error loading manual links: {e}"}]
+
+    # Only send the (potentially 2000-row) table when it changed since the client's last copy
+    sig = hashlib.sha1(json.dumps([tab, rows, ai_tasks_map, remap_hist], sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+    unchanged = bool(since_sig) and since_sig == sig
 
     return {
         "version": config.VERSION, "model": config.OLLAMA_MODEL, "vram_limit_mb": config.VRAM_PAUSE_MB,
@@ -67,7 +85,11 @@ def get_api_state(tab="pending"):
             "anidb_upgraded": counts.get("anidb_upgraded", 0), "ignored": counts.get("ignored", 0),
             "flagged": flagged_cnt, "audit": audit_open_cnt, "overrides": ov_cnt,
         },
-        "tab": tab, "rows": rows, "ai_tasks": ai_tasks_map, "remap_history": remap_hist,
+        "tab": tab, "sig": sig, "rows_unchanged": unchanged,
+        "rows": None if unchanged else rows,
+        "ai_tasks": None if unchanged else ai_tasks_map,
+        "remap_history": None if unchanged else remap_hist,
+        "jobs": jobs.snapshot(),
     }
 
 
@@ -117,11 +139,18 @@ def queue_watcher_loop():
     time.sleep(35)
     while True:
         try:
-            if not config.scan_lock.locked() and not config.audit_lock.locked():
+            if config.scan_lock.locked() or config.audit_lock.locked():
+                telemetry.bump("queue_watch_skipped_busy")
+            else:
                 fl, bl, st = audit.scan_arr_queues()
+                telemetry.bump("queue_watch_runs")
+                telemetry.bump("queue_watch_flagged", fl)
+                telemetry.bump("queue_watch_auto_blocklisted", bl)
+                telemetry.bump("queue_watch_stuck", st)
                 if fl or bl or st:
                     config.diag_log("QUEUE_WATCH", f"2m watcher: {fl} bad grab(s), {bl} auto-blocklisted, {st} stuck")
         except Exception as e:
+            telemetry.record_error("queue_watcher", e)
             print(f"[WARN] Queue watcher error: {e}")
         time.sleep(120)
 
@@ -145,7 +174,7 @@ class WebHandler(BaseHTTPRequestHandler):
             tab = (qs.get("tab") or ["pending"])[0]
             if tab not in ("pending", "audit", "overrides", "approved", "anidb_upgraded", "ignored", "manual"):
                 tab = "pending"
-            self._send_json(200, get_api_state(tab))
+            self._send_json(200, get_api_state(tab, (qs.get("sig") or [""])[0]))
             return
         if parsed.path == "/api/shoko/search":
             q = (qs.get("q") or [""])[0].strip()
@@ -169,6 +198,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._send_json(200, audit.build_all_remap_preview() if is_all else audit.build_remap_plan(title))
             except Exception as e:
                 self._send_json(500, {"error": str(e), "mount_ok": False, "plan": [], "skipped": []})
+            return
+        if parsed.path == "/api/jobs":
+            self._send_json(200, jobs.snapshot())
             return
         if parsed.path == "/api/health":
             self._send_json(200, run_health_check())
@@ -227,6 +259,7 @@ class WebHandler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 body = {}
             ev = str(body.get("eventType") or body.get("event") or "Import")
+            telemetry.bump(f"webhook_{ev.lower()}")
             if ev.lower() == "test":
                 self._send_json(200, {"ok": True, "msg": f"Shoko AI Matcher v{config.VERSION} webhook test OK"})
                 return
@@ -247,6 +280,10 @@ class WebHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "msg": f"Waiting for Shoko to hash {len(fnames) or 1} file(s) ({ev})"})
             return
 
+        if self.headers.get(UI_HEADER) != UI_HEADER_VALUE:
+            self._send_json(403, {"ok": False, "msg": "Rejected: actions must come from the Shoko AI Matcher Web UI."})
+            return
+
         if self.path == "/api/shoko/import_anidb":
             try:
                 aid = int(form["anidb_id"][0])
@@ -261,27 +298,21 @@ class WebHandler(BaseHTTPRequestHandler):
         try:
             fid = int(form["file_id"][0]) if "file_id" in form and form["file_id"][0] else None
             if self.path == "/scan":
-                threading.Thread(target=engine.run_scan, args=(False,), daemon=True).start()
-                msg = "Started background scan + *Arr Guard audit."
+                _, msg = jobs.submit("scan", "Scan new files + Arr Guard audit", engine.run_scan, False)
             elif self.path == "/scan_all":
-                threading.Thread(target=engine.run_scan, args=(True,), daemon=True).start()
-                msg = "Started full re-analysis of all pending files."
+                _, msg = jobs.submit("scan_all", "Re-analyze all pending files", engine.run_scan, True)
             elif self.path == "/audit_arr":
                 full = (form.get("full") or ["0"])[0] in ("1", "true")
-                threading.Thread(target=audit.run_arr_audit, args=(full,), daemon=True).start()
-                msg = "Started Full Library Audit..." if full else "Started Queue + Recent Imports Audit..."
+                _, msg = jobs.submit("audit_full" if full else "audit_recent", "Full Library Audit" if full else "Queue + Recent Imports Audit", audit.run_arr_audit, full)
             elif self.path == "/audit_remap":
                 if (form.get("all") or ["0"])[0] in ("1", "true"):
-                    threading.Thread(target=audit.execute_all_sonarr_remaps, daemon=True).start()
-                    msg = "Started atomic lossless remap across all safe shows!"
+                    _, msg = jobs.submit("remap_all", "Remap all safe shows", audit.execute_all_sonarr_remaps)
                 else:
                     title = (form.get("series") or [""])[0].strip()
-                    threading.Thread(target=audit.execute_sonarr_remap, args=(title,), daemon=True).start()
-                    msg = f"Started atomic lossless remap for '{title}'!"
+                    _, msg = jobs.submit(f"remap:{title}", f"Remap {title}", audit.execute_sonarr_remap, title)
             elif self.path == "/audit_undo_remap":
                 hid = int((form.get("history_id") or ["0"])[0])
-                threading.Thread(target=audit.undo_sonarr_remap, args=(hid,), daemon=True).start()
-                msg = f"Started atomic undo for remap #{hid} — watch progress bar!"
+                _, msg = jobs.submit(f"undo_remap:{hid}", f"Undo remap #{hid}", audit.undo_sonarr_remap, hid)
             elif self.path == "/audit_dismiss_show":
                 title = (form.get("series") or [""])[0].strip()
                 atype = (form.get("arr_type") or [""])[0].strip()
@@ -343,13 +374,21 @@ class WebHandler(BaseHTTPRequestHandler):
                 msg = "Cleared resolved audit entries."
             elif self.path == "/ai_plan_tasks":
                 only_t = (form.get("series") or [""])[0].strip() or None
-                threading.Thread(target=audit.run_ai_task_planner, args=(only_t,), daemon=True).start()
-                msg = f"Started AI Safe Task Planner ({only_t or 'all open shows'})!"
+                _, msg = jobs.submit(f"ai_plan:{only_t or '*'}", f"AI Task Planner ({only_t or 'all open shows'})", audit.run_ai_task_planner, only_t)
             elif self.path == "/ai_approve_task":
-                msg = audit.execute_approved_ai_task((form.get("task_key") or [""])[0].strip())
+                tkey = (form.get("task_key") or [""])[0].strip()
+                with db.db_conn() as c:
+                    t = c.execute("SELECT action, title FROM ai_tasks WHERE task_key=?", (tkey,)).fetchone()
+                if not t:
+                    raise RuntimeError("AI task not found")
+                if t["action"] in audit.HEAVY_AI_ACTIONS:
+                    _, msg = jobs.submit(f"ai_task:{tkey}", f"AI task: {t['action'].replace('_', ' ')} for {t['title']}", audit.execute_approved_ai_task, tkey)
+                else:
+                    msg = audit.execute_approved_ai_task(tkey)
             elif self.path == "/ai_approve_safe":
-                threading.Thread(target=audit.execute_all_safe_nondestructive_tasks, daemon=True).start()
-                msg = "Approving all safe non-destructive AI tasks (>=90%)..."
+                _, msg = jobs.submit("ai_approve_safe", "Approve all safe AI tasks (>=90%)", audit.execute_all_safe_nondestructive_tasks)
+            elif self.path == "/job_cancel":
+                _, msg = jobs.cancel((form.get("key") or [""])[0])
             elif self.path == "/override_add":
                 rt = (form.get("rule_type") or [""])[0].strip()
                 title = (form.get("title") or [""])[0].strip()
@@ -401,6 +440,7 @@ class WebHandler(BaseHTTPRequestHandler):
                     else:
                         c.execute("INSERT INTO proposals (file_id, rel_path, filename, series_id, series_name, episode_id, episode_ids_json, episode_label, confidence, source, meta_flag, reason, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 100, 'Manual Pick', '', 'Manually linked via Episode Picker', 'approved', CURRENT_TIMESTAMP)",
                                   (fid, f"File#{fid}", f"File#{fid}", sid, sname, eids[0], json.dumps(eids), label))
+                config.ttl_invalidate("manual_links")
                 msg = f"Manually linked File #{fid} -> {sname} ({label})"
             elif self.path == "/avdump_all":
                 cnt = sum(1 for f in clients.get_shoko_files("Unrecognized") if clients.queue_avdump_file(int(f["ID"]), force=True))
@@ -416,12 +456,13 @@ class WebHandler(BaseHTTPRequestHandler):
                 msg = f"Queued AniDB hash check for File #{fid}."
             elif self.path == "/unlink_manual" and fid:
                 http_pool.shoko_req("DELETE", f"/api/v3/File/{fid}/Link")
+                config.ttl_invalidate("manual_links")
                 msg = f"Unlinked File #{fid}."
             elif self.path == "/import_anidb":
                 aid = int(form["anidb_id"][0])
                 sid, sname = clients.shoko_ensure_anidb_series(aid)
-                threading.Thread(target=engine.run_scan, args=(True,), daemon=True).start()
-                msg = f"Imported AniDB #{aid} -> Shoko #{sid} ({sname}) & started re-analysis!"
+                _, qmsg = jobs.submit("scan_all", "Re-analyze all pending files", engine.run_scan, True)
+                msg = f"Imported AniDB #{aid} -> Shoko #{sid} ({sname}). {qmsg}"
             elif self.path == "/approve" and fid:
                 with db.db_conn() as c:
                     r = c.execute("SELECT * FROM proposals WHERE file_id=?", (fid,)).fetchone()
@@ -479,6 +520,7 @@ class WebHandler(BaseHTTPRequestHandler):
 
 
 def start_server():
+    telemetry.install()
     db.init_db()
     threading.Thread(target=engine.scheduler_loop, daemon=True).start()
     threading.Thread(target=queue_watcher_loop, daemon=True).start()

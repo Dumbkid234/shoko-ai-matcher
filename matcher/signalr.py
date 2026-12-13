@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.parse
 
-from . import audit, config, engine, http_pool
+from . import audit, config, engine, http_pool, telemetry
 
 _SSL_CTX = ssl.create_default_context()
 RS = "\x1e"
@@ -80,6 +80,8 @@ def _handle_signalr_message(raw_txt, sock):
         ev = args[0] if args and isinstance(args[0], dict) else {}
         t_low = target.lower()
 
+        if "filenotmatched" in t_low or "filematched" in t_low:
+            telemetry.bump("signalr_" + ("file_not_matched" if "filenotmatched" in t_low else "file_matched"))
         if "filenotmatched" in t_low:
             rel = ev.get("RelativePath") or ev.get("FileName") or "file"
             config.diag_log("SIGNALR", f"FileNotMatched: {os.path.basename(str(rel))}")
@@ -88,7 +90,7 @@ def _handle_signalr_message(raw_txt, sock):
             fid = ev.get("FileID") or ev.get("VideoLocalID")
             if fid and str(fid).isdigit():
                 config.diag_log("SIGNALR", f"FileMatched #{fid} -> instant ED2K audit")
-                threading.Thread(target=audit.audit_single_file_id, args=(int(fid),), daemon=True).start()
+                audit.queue_file_audit(int(fid))
 
 
 def _negotiate_hub():
@@ -143,6 +145,7 @@ def _connect_and_listen():
         sock.sendall(_ws_encode_frame(0x1, (json.dumps({"protocol": "json", "version": 1}) + RS).encode("utf-8")))
         sock.settimeout(90)
         config.set_state(signalr_connected=True)
+        telemetry.bump("signalr_connects")
         print(f"[SIGNALR] Connected to Shoko {hub} (real-time FileMatched/FileNotMatched)")
         config.diag_log("SIGNALR", f"Connected to Shoko {hub}")
 
@@ -184,6 +187,7 @@ def signalr_loop():
             backoff = 10
         except Exception as e:
             config.set_state(signalr_connected=False)
+            telemetry.bump("signalr_disconnects")
             print(f"[WARN] SignalR disconnected ({e}); retrying in {backoff}s...")
             time.sleep(backoff)
             backoff = min(60, backoff * 2)

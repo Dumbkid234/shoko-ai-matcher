@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "8.1"
+VERSION = "8.2"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -84,11 +84,17 @@ def ttl_cached(key, ttl_sec, fn):
     return val
 
 
+def ttl_invalidate(key):
+    with _ttl_cache_lock:
+        _ttl_cache.pop(key, None)
+
+
 def diag_log(level, msg):
+    from . import telemetry   # late import: telemetry imports config
     with _diag_lock:
-        _diag_logs.append({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "level": level, "msg": str(msg)[:300]})
-        if len(_diag_logs) > 80:
-            del _diag_logs[:-80]
+        _diag_logs.append({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "level": level, "msg": telemetry.redact(msg)[:300]})
+        if len(_diag_logs) > 200:
+            del _diag_logs[:-200]
 
 
 def get_diag_logs(limit=40):
