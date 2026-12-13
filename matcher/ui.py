@@ -103,41 +103,41 @@ tr.subrow td{background:var(--input)}
 
   <div class="navrow">
     <div class="tabs">
-      <button id="t-pending" onclick="switchTab('pending')">Pending (0)</button>
-      <button id="t-audit" onclick="switchTab('audit')">Arr Guard (0)</button>
-      <button id="t-overrides" onclick="switchTab('overrides')">Overrides (0)</button>
-      <button id="t-approved" onclick="switchTab('approved')">Approved (0)</button>
-      <button id="t-anidb_upgraded" onclick="switchTab('anidb_upgraded')">AniDB Upgraded (0)</button>
-      <button id="t-manual" onclick="switchTab('manual')">Manual Links</button>
-      <button id="t-ignored" onclick="switchTab('ignored')">Ignored (0)</button>
+      <button id="t-pending" onclick="switchTab('pending')" title="Unrecognized Shoko files with proposed matches awaiting review">Pending (0)</button>
+      <button id="t-audit" onclick="switchTab('audit')" title="Sonarr/Radarr queue guard, Shoko ED2K mismatches, duplicates & lossless remapper">Arr Guard (0)</button>
+      <button id="t-overrides" onclick="switchTab('overrides')" title="Custom AniDB/TVDB series mapping rules & ignored Arr Audit shows">Overrides (0)</button>
+      <button id="t-approved" onclick="switchTab('approved')" title="Files manually linked by Shoko AI Matcher (with Undo option)">Approved (0)</button>
+      <button id="t-anidb_upgraded" onclick="switchTab('anidb_upgraded')" title="Files that graduated to native Shoko ED2K AniDB matches">AniDB Upgraded (0)</button>
+      <button id="t-manual" onclick="switchTab('manual')" title="All manually linked files currently in Shoko Server">Manual Links</button>
+      <button id="t-ignored" onclick="switchTab('ignored')" title="Files you chose to ignore from matching">Ignored (0)</button>
     </div>
     <div class="ctrl">
-      <button class="pri" onclick="doAction('/scan',null,null,this)">Scan Now</button>
-      <button id="btn-auto1" onclick="toggleSetting('auto_approve_tier1',this)">Auto Tier-1: --</button>
-      <button id="btn-autobl" onclick="toggleSetting('auto_blocklist_arr',this)">Auto-Blocklist: --</button>
-      <button onclick="const t=document.getElementById('tools-bar');t.style.display=t.style.display==='flex'?'none':'flex'">Tools &#9662;</button>
+      <button class="pri" onclick="doAction('/scan',null,null,this)" title="Scan newly unrecognized Shoko files (Pass 1 + Pass 2 AI) & run quick Arr Audit">Scan Now</button>
+      <button id="btn-auto1" onclick="toggleSetting('auto_approve_tier1',this)" title="Toggle automatic approval of 99%+ Tier-1 deterministic matches">Auto Tier-1: --</button>
+      <button id="btn-autobl" onclick="toggleSetting('auto_blocklist_arr',this)" title="Toggle automatic cancel & blocklist of blatant bad grabs in Sonarr/Radarr queues">Auto-Blocklist: --</button>
+      <button onclick="const t=document.getElementById('tools-bar');t.style.display=t.style.display==='flex'?'none':'flex'" title="Show or hide maintenance, AVDump, System Health & Debug Report tools">Tools &#9662;</button>
       <input type="search" id="q" placeholder="Filter show or filename..." style="min-width:190px" oninput="renderTable()">
     </div>
   </div>
 
   <div id="tools-bar" class="panel">
-    <button onclick="doAction('/scan_all',null,null,this)">Re-Analyze Pending</button>
-    <button onclick="doAction('/avdump_all',null,null,this)">AVDump All</button>
-    <button onclick="doAction('/rescan_manual_all',null,null,this)">Upgrade Manual Links</button>
-    <button class="ok" onclick="doAction('/approve_high',null,null,this)">Approve All &ge;95%</button>
-    <button class="pri" onclick="openHealthModal()">System Health</button>
-    <button onclick="openDebugModal()">Debug Report</button>
+    <button onclick="doAction('/scan_all',null,null,this)" title="Re-run deterministic & AI matching on all currently Pending files">Re-Analyze Pending</button>
+    <button onclick="doAction('/avdump_all',null,null,this)" title="Run Shoko AVDump3 on all unrecognized files to submit hashes to AniDB">AVDump All</button>
+    <button onclick="doAction('/rescan_manual_all',null,null,this)" title="Ask Shoko to re-check manually linked files against AniDB for native ED2K graduation">Upgrade Manual Links</button>
+    <button class="ok" onclick="doAction('/approve_high',null,null,this)" title="Approve and link all Pending proposals with confidence >= 95%">Approve All &ge;95%</button>
+    <button class="pri" onclick="openHealthModal()" title="Check live connectivity to Shoko, Sonarr, Radarr, Jellyfin, Ollama, SearXNG & media mounts">System Health</button>
+    <button onclick="openDebugModal()" title="Inspect or export JSON diagnostics, audit counts, AI plans & matching traces">Debug Report</button>
     <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer"><input type="checkbox" id="onlyFlag" onchange="renderTable()"> <span id="lbl-flag">Flagged (0)</span></label>
   </div>
 
   <div id="audit-bar" class="panel">
     <span style="font-size:13px"><b>Arr Guard:</b> Pre-rename grabs, stuck manual imports &amp; Shoko ED2K truth grouped by show.</span>
-    <button class="ok" onclick="doAction('/audit_arr',null,'full=0',this)">Audit Queue + Recent</button>
-    <button class="pri" onclick="doAction('/audit_arr',null,'full=1',this)">Full Library Audit</button>
-    <button class="imp" onclick="doAction('/ai_plan_tasks',null,null,this)">Ask AI to Plan Fixes</button>
-    <button class="ok" onclick="doAction('/ai_approve_safe',null,null,this)">Approve Safe AI (&ge;90%)</button>
-    <button onclick="openRemapAllModal()">Preview Remap All</button>
-    <button onclick="doAction('/audit_clear_resolved',null,null,this)">Clear Resolved</button>
+    <button class="ok" onclick="doAction('/audit_arr',null,'full=0',this)" title="Check Arr queues, recent imports, and Shoko native Duplicate Hash & Release Management lists (~2s)">Audit Queue + Recent</button>
+    <button class="pri" onclick="doAction('/audit_arr',null,'full=1',this)" title="4x parallel full-library ED2K truth audit across all Shoko, Sonarr & Radarr files">Full Library Audit</button>
+    <button class="imp" onclick="doAction('/ai_plan_tasks',null,null,this)" title="Have AI + guardrails propose the safest action for every open Arr Guard show">Ask AI to Plan Fixes</button>
+    <button class="ok" onclick="doAction('/ai_approve_safe',null,null,this)" title="Approve non-destructive >=90% AI plans (lossless Remaps & Alt-Order Dismissals only — never deletes)">Approve Safe AI (&ge;90%)</button>
+    <button onclick="openRemapAllModal()" title="Preview lossless in-place file remaps & vacated-slot retries across all open Sonarr shows">Preview Remap All</button>
+    <button onclick="doAction('/audit_clear_resolved',null,null,this)" title="Remove resolved/dismissed history rows from Recently Resolved">Clear Resolved</button>
   </div>
 
   <div id="ov-bar" class="panel">
@@ -153,7 +153,7 @@ tr.subrow td{background:var(--input)}
       <input type="number" id="ov-offset" placeholder="Ep Offset (0)" value="0" style="width:105px">
     </span>
     <input type="text" id="ov-note" placeholder="Note (optional)" style="flex:1;min-width:140px">
-    <button class="pri" onclick="submitOverride(this)">Add Override</button>
+    <button class="pri" onclick="submitOverride(this)" title="Save this permanent mapping override or Arr Audit ignore rule">Add Override</button>
   </div>
 
   <div class="tbl-wrap">
@@ -164,12 +164,12 @@ tr.subrow td{background:var(--input)}
 <!-- Manual Episode Picker Modal -->
 <div id="modal-bg" class="mbg" onclick="if(event.target.id==='modal-bg')closePick()">
   <div class="mcard">
-    <div style="display:flex;justify-content:space-between;align-items:center"><b>Manual Episode Picker</b><button onclick="closePick()">Close</button></div>
+    <div style="display:flex;justify-content:space-between;align-items:center"><b>Manual Episode Picker</b></div>
     <div id="pick-file" class="mono dim" style="font-size:12px"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       <input type="text" id="pick-q" placeholder="Search Shoko or Global AniDB..." style="flex:1" onkeydown="if(event.key==='Enter')searchPickSeries(false)">
-      <button onclick="searchPickSeries(false)">Search Local</button>
-      <button class="imp" onclick="searchPickSeries(true)">Search Global AniDB</button>
+      <button onclick="searchPickSeries(false)" title="Search anime series already in your Shoko Server">Search Local</button>
+      <button class="imp" onclick="searchPickSeries(true)" title="Search global AniDB catalog (lets you import missing series into Shoko)">Search Global AniDB</button>
     </div>
     <div id="pick-series" class="mscroll" style="max-height:145px"></div>
     <div style="display:flex;gap:8px;align-items:center">
@@ -177,17 +177,17 @@ tr.subrow td{background:var(--input)}
       <span class="dim" id="pick-sel-info" style="font-size:12px">0 selected</span>
     </div>
     <div id="pick-eps" class="mscroll"></div>
-    <div style="display:flex;justify-content:flex-end;gap:8px"><button onclick="closePick()">Cancel</button><button class="ok" onclick="submitManualPick(this)">Link Selected</button></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px"><button onclick="closePick()" title="Close episode picker without linking">Cancel</button><button class="ok" onclick="submitManualPick(this)" title="Manually link this file to the selected Shoko episode(s)">Link Selected</button></div>
   </div>
 </div>
 
 <!-- Remap Preview Modal -->
 <div id="remap-bg" class="mbg" onclick="if(event.target.id==='remap-bg')closeRemapModal()">
   <div class="mcard">
-    <div style="display:flex;justify-content:space-between;align-items:center"><b id="remap-title">Atomic Lossless Remap Preview</b><button onclick="closeRemapModal()">Close</button></div>
+    <div style="display:flex;justify-content:space-between;align-items:center"><b id="remap-title">Atomic Lossless Remap Preview</b></div>
     <div id="remap-summary" class="dim" style="font-size:13px"></div>
     <pre id="remap-pre" class="mscroll" style="margin:0;font-size:12px;white-space:pre-wrap;word-break:break-word"></pre>
-    <div style="display:flex;justify-content:flex-end;gap:8px"><button onclick="closeRemapModal()">Cancel</button><button class="ok" id="remap-apply-btn" disabled onclick="applyRemapModal(this)">Apply Remap &amp; Rescan Sonarr</button></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px"><button onclick="closeRemapModal()" title="Close remap preview without moving any files">Cancel</button><button class="ok" id="remap-apply-btn" disabled onclick="applyRemapModal(this)" title="Atomically rename files in place, rescan/rename Sonarr, clean Shoko paths & retry search for monitored vacated slots">Apply Remap &amp; Rescan Sonarr</button></div>
   </div>
 </div>
 
@@ -197,10 +197,10 @@ tr.subrow td{background:var(--input)}
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <b>Diagnostics &amp; Optimization Report</b>
       <div style="display:flex;gap:8px">
-        <button class="ok" onclick="copyDebugReport()">Copy JSON</button>
-        <button class="imp" onclick="window.location='/api/debug/report?download=1'">Download .json</button>
-        <button onclick="window.open('/api/debug/report','_blank')">Raw Tab</button>
-        <button onclick="closeDebugModal()">Close</button>
+        <button class="ok" onclick="copyDebugReport()" title="Copy full Debug Report JSON to clipboard">Copy JSON</button>
+        <button class="imp" onclick="window.location='/api/debug/report?download=1'" title="Download Debug Report as a .json file">Download .json</button>
+        <button onclick="window.open('/api/debug/report','_blank')" title="Open raw Debug Report JSON in a new browser tab">Raw Tab</button>
+        <button onclick="closeDebugModal()" title="Close diagnostics modal">Close</button>
       </div>
     </div>
     <div id="dbg-kpis" class="dim" style="font-size:12px"></div>
@@ -211,7 +211,7 @@ tr.subrow td{background:var(--input)}
 <!-- System Health Modal -->
 <div id="health-bg" class="mbg" onclick="if(event.target.id==='health-bg')closeHealthModal()">
   <div class="mcard">
-    <div style="display:flex;justify-content:space-between;align-items:center"><b>System Health &amp; Connectivity Self-Check</b><div style="display:flex;gap:8px"><button class="pri" onclick="openHealthModal()">Re-Test</button><button onclick="closeHealthModal()">Close</button></div></div>
+    <div style="display:flex;justify-content:space-between;align-items:center"><b>System Health &amp; Connectivity Self-Check</b><div style="display:flex;gap:8px"><button class="pri" onclick="openHealthModal()" title="Re-run all live service & media mount checks">Re-Test</button><button onclick="closeHealthModal()" title="Close System Health modal">Close</button></div></div>
     <div id="health-meta" class="dim" style="font-size:12px">Running live checks...</div>
     <div id="health-body" class="mscroll" style="padding:10px"></div>
   </div>
@@ -298,9 +298,10 @@ async function openRemapModal(title){
   try{
     const r=await fetch('/api/audit/remap_preview?series='+encodeURIComponent(title)); const j=await r.json();
     if(j.error){document.getElementById('remap-summary').textContent='Error: '+j.error;document.getElementById('remap-pre').textContent='';return;}
-    const plan=j.plan||[], sk=j.skipped||[];
-    document.getElementById('remap-summary').textContent=j.mount_ok?`Safe atomic remaps: ${plan.length} | Skipped/Protected: ${sk.length} | Path: ${j.path}`:('MOUNT MISSING: '+j.mount_msg);
+    const plan=j.plan||[], sk=j.skipped||[], vac=j.vacated||[];
+    document.getElementById('remap-summary').textContent=j.mount_ok?`Safe atomic remaps: ${plan.length} | Vacated retry: ${vac.length} | Skipped: ${sk.length} | Path: ${j.path}`:('MOUNT MISSING: '+j.mount_msg);
     const lines=plan.map(m=>`[MOVE] ${m.cur} -> ${m.dst}\n       ${m.src_name}\n   ==> ${m.dst_name}`);
+    if(vac.length){lines.push('\n--- INTENT-AWARE RETRY (VACATED SLOTS) ---');vac.forEach(v=>lines.push(`[RETRY] ${v.slot} (${v.title}) — ${v.monitored?'Monitored: Sonarr will auto-search after move':'Unmonitored: will not auto-search'}`));}
     if(sk.length){lines.push('\n--- SKIPPED / PROTECTED ---');sk.forEach(s=>lines.push(`[SKIP] ${s.label}: ${s.reason}`));}
     document.getElementById('remap-pre').textContent=lines.join('\n')||'Nothing to move.';
     btn.disabled=!(j.mount_ok && plan.length>0);
@@ -316,7 +317,7 @@ async function openRemapAllModal(){
   try{
     const r=await fetch('/api/audit/remap_preview?all=1'); const j=await r.json();
     document.getElementById('remap-summary').textContent=j.mount_ok?`Safe shows: ${(j.shows||[]).length} | Total safe moves: ${j.total_safe||0} | Skipped: ${j.total_skipped||0}`:('MOUNT MISSING: '+j.mount_msg);
-    document.getElementById('remap-pre').textContent=(j.shows||[]).map(s=>`[SHOW] ${s.title}: ${s.safe} safe, ${s.skipped} skipped\n`+(s.sample||[]).map(m=>`    ${m.cur} -> ${m.dst}`).join('\n')).join('\n\n')||'No safe remaps found.';
+    document.getElementById('remap-pre').textContent=(j.shows||[]).map(s=>`[SHOW] ${s.title}: ${s.safe} safe, ${s.skipped} skipped${(s.vacated&&s.vacated.length)?', retry '+s.vacated.join(','):''}\n`+(s.sample||[]).map(m=>`    ${m.cur} -> ${m.dst}`).join('\n')).join('\n\n')||'No safe remaps found.';
     btn.disabled=!(j.mount_ok && (j.total_safe||0)>0);
   }catch(e){document.getElementById('remap-summary').textContent='Preview failed: '+e;}
 }
@@ -334,7 +335,7 @@ function renderSeriesList(items,isGlobal){
   if(isGlobal){
     box.innerHTML=items.map(g=>{
       const aid=g.anidb_id, t=g.title||g.name||('AniDB #'+aid), lsid=g.shoko_id||g.series_id;
-      const right=lsid?`<button class="ok" data-name="${esc(t)}" onclick="selectPickSeries(${lsid},this.dataset.name)">Select #${lsid}</button>`:`<button class="imp" onclick="importAndSelectAniDB(${aid},this)">Import #${aid}</button>`;
+      const right=lsid?`<button class="ok" data-name="${esc(t)}" onclick="selectPickSeries(${lsid},this.dataset.name)" title="Select this existing Shoko series and load its episodes">Select #${lsid}</button>`:`<button class="imp" onclick="importAndSelectAniDB(${aid},this)" title="Import this AniDB series into Shoko and load its episodes">Import #${aid}</button>`;
       return `<div class="srow"><span><b>${esc(t)}</b> <small class="dim">(AniDB #${aid})</small></span>${right}</div>`;
     }).join('');
     return;
@@ -408,7 +409,7 @@ function renderTable(){
       <td><b>${esc(r.title||'(by ID)')}</b><br><small class="dim">${r.tvdb_id?'TVDB #'+r.tvdb_id:''} ${r.season!=null?'S'+r.season:''}</small></td>
       <td>${r.anidb_id?`AniDB #${r.anidb_id} (offset ${r.ep_offset>=0?'+':''}${r.ep_offset})`:'<span class="dim">Skip Arr Audit</span>'}</td>
       <td><small>${esc(r.note)}</small></td>
-      <td class="acts"><button class="warn" onclick="doAction('/override_delete',null,'id=${r.id}',this)">Delete</button></td>
+      <td class="acts"><button class="warn" onclick="doAction('/override_delete',null,'id=${r.id}',this)" title="Delete this override rule">Delete</button></td>
     </tr>`).join('');
     return;
   }
@@ -442,34 +443,36 @@ function renderTable(){
         const aLbl={remap_show:'Remap Show',delete_blocklist_search:'Delete, Blocklist & Search',delete_unmonitor:'Delete & Unmonitor S00',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',manual_review:'Manual Review'}[task.action]||task.action;
         const aCls=(task.action==='delete_blocklist_search'||task.action==='delete_unmonitor'||task.action==='blocklist_queue')?'lo':(task.action==='dismiss_alt_order'||task.action==='rescue_queue'?'hi':(task.action==='remap_show'?'newb':'md'));
         aiHtml=`<div class="aibox"><span class="b ${aCls}">AI Plan: ${esc(aLbl)} (${task.confidence}%)</span><br><small>${esc(task.summary)}</small></div>`;
-        if(task.action==='remap_show') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Remap</button>`;
-        else if(task.action==='dismiss_alt_order') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Dismiss</button>`;
-        else if(task.action==='rescue_queue') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Smart Import</button>`;
-        else if(task.action==='delete_blocklist_search') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Delete+Blocklist</button>`;
-        else if(task.action==='delete_unmonitor') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Delete &amp; Unmonitor</button>`;
-        else if(task.action==='blocklist_queue') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)">Approve Blocklist</button>`;
+        if(task.action==='remap_show') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Atomically rename shifted files in place, sync Sonarr & retry search for monitored vacated slots">Approve Remap</button>`;
+        else if(task.action==='dismiss_alt_order') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Leave files untouched and mark all open alerts for this show as intentional alt-ordering">Approve Dismiss</button>`;
+        else if(task.action==='rescue_queue') acts+=`<button class="ok" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Smart-import this stuck download into Sonarr/Radarr">Approve Smart Import</button>`;
+        else if(task.action==='delete_blocklist_search') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Delete confirmed wrong/duplicate file(s), blocklist the release & trigger replacement search">Approve Delete+Blocklist</button>`;
+        else if(task.action==='delete_unmonitor') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Delete Sonarr S00 duplicate & unmonitor so it never re-downloads (keeps Radarr copy)">Approve Delete &amp; Unmonitor</button>`;
+        else if(task.action==='blocklist_queue') acts+=`<button class="warn" data-tkey="${esc(tk)}" onclick="approveAiTask(this)" title="Cancel bad queued download, blocklist release & search for another">Approve Blocklist</button>`;
       }
-      if(g.stage==='stuck_queue') acts+=`<button class="ok" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_rescue_queue',this)">Smart Import</button>`;
+      if(g.stage==='stuck_queue' && !(task && task.action==='rescue_queue')) acts+=`<button class="ok" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_rescue_queue',this)" title="Smart-import this stuck Manual Interaction Required download">Smart Import</button>`;
       else if(g.stage==='dup_cross_app' && cnt===1 && s0.arr_file_id && !(task && task.action==='delete_unmonitor')) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" title="Delete Sonarr S00 duplicate & unmonitor so it never re-downloads (keeps Radarr copy)" onclick="auditAct('/audit_delete_unmonitor',this)">Delete &amp; Unmonitor S00</button>`;
       else if(g.stage==='dup_same' && cnt===1 && s0.arr_file_id) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" title="Delete extra duplicate copy only (no re-search)" onclick="auditAct('/audit_delete_file',this)">Delete Extra Copy</button>`;
       else if(isSwapped) acts+=`<button class="imp" data-title="${esc(g.title)}" onclick="openRemapModal(this.dataset.title)">Preview Remap</button>`;
-      else if(!task && cnt===1 && g.stage==='pre_rename') acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_blocklist',this)">Blocklist &amp; Remove</button>`;
-      else if(!task && cnt===1 && s0.arr_file_id) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_delete_search',this)">Delete, Blocklist &amp; Search</button>`;
-      acts+=`<button data-gk="${esc(g.key)}" onclick="toggleAuditGroup(this.dataset.gk)">${exp?'Hide':'Details'} (${cnt})</button>`;
-      acts+=`<button data-title="${esc(g.title)}" data-arr="${esc(g.arr_type)}" onclick="dismissAuditShow(this)">Dismiss</button>`;
+      else if(!task && cnt===1 && g.stage==='pre_rename') acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_blocklist',this)" title="Cancel bad queued grab, blocklist release & search again">Blocklist &amp; Remove</button>`;
+      else if(!task && cnt===1 && s0.arr_file_id) acts+=`<button class="warn" data-key="${esc(s0.audit_key)}" onclick="auditAct('/audit_delete_search',this)" title="Delete wrong file from disk/Arr, blocklist release & trigger replacement search">Delete, Blocklist &amp; Search</button>`;
+      acts+=`<button data-gk="${esc(g.key)}" onclick="toggleAuditGroup(this.dataset.gk)" title="Expand or collapse individual flagged files for this show">${exp?'Hide':'Details'} (${cnt})</button>`;
+      if(!(task && task.action==='dismiss_alt_order')) acts+=`<button data-title="${esc(g.title)}" data-arr="${esc(g.arr_type)}" onclick="dismissAuditShow(this)">Dismiss</button>`;
       if(g.stage==='post_hash') acts+=`<button data-title="${esc(g.title)}" title="Permanently ignore Arr Audit for this show via Overrides" onclick="ignoreForeverShow(this)">Ignore Forever</button>`;
 
       let rowHtml=`<tr><td><b>${esc(g.title)}</b><br>${badge}${sevB}<span class="b av">${esc(g.arr_type)}</span></td><td><small>${sumText}</small>${aiHtml}</td><td class="mono"><small><b>Arr:</b> ${esc(s0.target_label)}<br><b>Why:</b> ${esc((s0.reason||'').slice(0,320))}</small></td><td class="acts">${acts}</td></tr>`;
       if(exp){
         rowHtml+=g.items.map(r=>{
           let sa='';
-          if(r.stage==='stuck_queue') sa+=`<button class="ok" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_rescue_queue',this)">Smart Import</button>`;
-          else if(r.stage==='pre_rename') sa+=`<button class="warn" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_blocklist',this)">Blocklist</button>`;
+          if(r.stage==='stuck_queue') sa+=`<button class="ok" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_rescue_queue',this)" title="Smart-import this stuck Manual Interaction Required download">Smart Import</button>`;
+          else if(r.stage==='pre_rename') sa+=`<button class="warn" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_blocklist',this)" title="Cancel & blocklist this bad queued release">Blocklist</button>`;
+          else if(r.stage==='dup_cross_app' && r.arr_file_id) sa+=`<button class="warn" title="Delete Sonarr S00 duplicate & unmonitor (keeps Radarr copy)" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_delete_unmonitor',this)">Delete &amp; Unmonitor S00</button>`;
+          else if(r.stage==='dup_same' && r.arr_file_id) sa+=`<button class="warn" title="Delete this extra duplicate file without re-searching" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_delete_file',this)">Delete Extra Copy</button>`;
           else if(r.arr_file_id){
-            sa+=`<button class="ok" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_delete_search',this)">Delete, Blocklist &amp; Search</button>`;
-            sa+=`<button class="warn" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_delete_file',this)">Delete Only</button>`;
+            sa+=`<button class="ok" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_delete_search',this)" title="Delete wrong file from disk/Arr, blocklist release & trigger replacement search">Delete, Blocklist &amp; Search</button>`;
+            sa+=`<button class="warn" data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_delete_file',this)" title="Delete & blocklist this file without triggering a new search">Delete Only</button>`;
           }
-          sa+=`<button data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_dismiss',this)">Dismiss</button>`;
+          sa+=`<button data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_dismiss',this)" title="Dismiss this individual alert (leaves file untouched)">Dismiss</button>`;
           return `<tr class="subrow"><td style="padding-left:24px"><small class="dim">${esc(r.severity.toUpperCase())}</small></td><td><small>${esc(r.target_label)}</small></td><td class="mono"><small>${esc(r.actual_label)}<br><span class="dim">${esc(r.reason)}</span></small></td><td class="acts">${sa}</td></tr>`;
         }).join('');
       }
@@ -479,13 +482,13 @@ function renderTable(){
     const rhist=lastData.remap_history||[];
     if(rhist.length){
       html+=`<tr><td colspan="4" class="dim" style="background:var(--surface2)"><b>Recent Applied Remaps (Undoable)</b></td></tr>`;
-      html+=rhist.map(h=>`<tr><td><b>${esc(h.title)}</b> <span class="b hi">REMAPPED</span></td><td><small>${h.file_count} file(s) remapped</small></td><td class="mono"><small class="dim">${esc(h.path)} • ${esc(h.created_at)}</small></td><td class="acts"><button class="warn" onclick="doAction('/audit_undo_remap',null,'history_id=${h.id}',this)">Undo Remap</button></td></tr>`).join('');
+      html+=rhist.map(h=>`<tr><td><b>${esc(h.title)}</b> <span class="b hi">REMAPPED</span></td><td><small>${h.file_count} file(s) remapped</small></td><td class="mono"><small class="dim">${esc(h.path)} • ${esc(h.created_at)}</small></td><td class="acts"><button class="warn" onclick="doAction('/audit_undo_remap',null,'history_id=${h.id}',this)" title="Atomically reverse this remap back to original filenames & rescan Sonarr">Undo Remap</button></td></tr>`).join('');
     }
     if(resolved.length){
       const altCnt=resolved.filter(r=>r.status==='alt_order').length;
-      const rBtn=altCnt?` <button class="warn" style="margin-left:10px;padding:3px 9px;font-size:11px" onclick="doAction('/audit_reopen_suspect_alt',null,null,this)">Re-open Suspect ALT_ORDER (${altCnt})</button>`:'';
+      const rBtn=altCnt?` <button class="warn" style="margin-left:10px;padding:3px 9px;font-size:11px" onclick="doAction('/audit_reopen_suspect_alt',null,null,this)" title="Re-open past ALT_ORDER dismissals with red flags (Radarr movies, duplicates, remap slots, or >=365d gaps)">Re-open Suspect ALT_ORDER (${altCnt})</button>`:'';
       html+=`<tr><td colspan="4" class="dim" style="background:var(--surface2)"><b>Recently Resolved (${resolved.length})</b>${rBtn}</td></tr>`;
-      html+=resolved.slice(0,100).map(r=>`<tr style="opacity:.78"><td><b>${esc(r.title)}</b> <span class="b hi">${esc(r.status.toUpperCase())}</span> <span class="b av">${esc(r.arr_type)}</span></td><td><small>${esc(r.target_label)}</small></td><td class="mono"><small>${esc((r.reason||'').slice(0,220))}</small></td><td class="acts"><button data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_reopen',this)">Re-open</button></td></tr>`).join('');
+      html+=resolved.slice(0,100).map(r=>`<tr style="opacity:.78"><td><b>${esc(r.title)}</b> <span class="b hi">${esc(r.status.toUpperCase())}</span> <span class="b av">${esc(r.arr_type)}</span></td><td><small>${esc(r.target_label)}</small></td><td class="mono"><small>${esc((r.reason||'').slice(0,220))}</small></td><td class="acts"><button data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_reopen',this)" title="Move this resolved alert back to Open for review or re-planning">Re-open</button></td></tr>`).join('');
     }
     tb.innerHTML=html; return;
   }
@@ -497,7 +500,7 @@ function renderTable(){
   });
   if(!rows.length){tb.innerHTML='<tr><td colspan="5" class="dim" style="text-align:center;padding:28px">Nothing here.</td></tr>';return;}
   if(curTab==='manual'){
-    tb.innerHTML=rows.map(r=>`<tr><td class="mono"><small class="dim">#${r.file_id}</small><br>${esc(r.rel_path)}</td><td colspan="3"><small class="dim">Manually linked — tiered AniDB rescan checks automatically.</small></td><td class="acts"><button class="ok" onclick="doAction('/rescan_manual_one',${r.file_id},null,this)">Rescan AniDB</button><button class="warn" onclick="doAction('/unlink_manual',${r.file_id},null,this)">Unlink</button></td></tr>`).join('');
+    tb.innerHTML=rows.map(r=>`<tr><td class="mono"><small class="dim">#${r.file_id}</small><br>${esc(r.rel_path)}</td><td colspan="3"><small class="dim">Manually linked — tiered AniDB rescan checks automatically.</small></td><td class="acts"><button class="ok" onclick="doAction('/rescan_manual_one',${r.file_id},null,this)" title="Ask Shoko to re-check AniDB to upgrade this manual link to native ED2K">Rescan AniDB</button><button class="warn" onclick="doAction('/unlink_manual',${r.file_id},null,this)" title="Remove this manual link in Shoko so the file returns to unrecognized">Unlink</button></td></tr>`).join('');
     return;
   }
   tb.innerHTML=rows.map(r=>{
@@ -509,12 +512,12 @@ function renderTable(){
     const mf=r.meta_flag==='early_release'?'<span class="b early">Early Release</span>':(r.meta_flag==='wrong_metadata'?'<span class="b mwarn">Check Metadata</span>':'');
     let btns='';
     if(curTab==='pending'){
-      if(r.episode_id) btns+=`<button class="ok" onclick="doAction('/approve',${r.file_id},null,this)">Approve</button>`;
-      else if(isNew){btns+=`<button class="ok" onclick="doAction('/approve',${r.file_id},null,this)">Import &amp; Link</button><button class="imp" onclick="doAction('/import_anidb',${r.file_id},'anidb_id=${r.anidb_id}',this)">Import Series</button>`;}
-      btns+=`<button onclick="openPick(${r.file_id})">Pick</button><button onclick="doAction('/avdump_one',${r.file_id},null,this)">AVDump</button><button onclick="doAction('/rescan',${r.file_id},null,this)">Rescan</button><button onclick="window.open('/api/trace/${r.file_id}','_blank')">Trace</button><button class="warn" onclick="doAction('/ignore',${r.file_id},null,this)">Ignore</button>`;
-    } else if(curTab==='approved') btns+=`<button class="warn" onclick="doAction('/undo',${r.file_id},null,this)">Undo Link</button>`;
+      if(r.episode_id) btns+=`<button class="ok" onclick="doAction('/approve',${r.file_id},null,this)" title="Approve this proposal and link the file in Shoko">Approve</button>`;
+      else if(isNew){btns+=`<button class="ok" onclick="doAction('/approve',${r.file_id},null,this)" title="Import this AniDB series into Shoko and immediately link this file">Import &amp; Link</button><button class="imp" onclick="doAction('/import_anidb',${r.file_id},'anidb_id=${r.anidb_id}',this)" title="Import this AniDB series into Shoko without linking this file yet">Import Series</button>`;}
+      btns+=`<button onclick="openPick(${r.file_id})" title="Manually search and pick the Shoko series & episode for this file">Pick</button><button onclick="doAction('/avdump_one',${r.file_id},null,this)" title="Run Shoko AVDump3 on this file to submit its hash to AniDB">AVDump</button><button onclick="doAction('/rescan',${r.file_id},null,this)" title="Re-run Pass 1 & AI matching on this single file">Rescan</button><button onclick="window.open('/api/trace/${r.file_id}','_blank')" title="Open the full matching decision trace JSON for this file">Trace</button><button class="warn" onclick="doAction('/ignore',${r.file_id},null,this)" title="Move this file to Ignored so future scans skip it">Ignore</button>`;
+    } else if(curTab==='approved') btns+=`<button class="warn" onclick="doAction('/undo',${r.file_id},null,this)" title="Unlink this file in Shoko and return it to Pending">Undo Link</button>`;
     else if(curTab==='anidb_upgraded') btns+=`<span class="dim">Matched via ED2K</span>`;
-    else btns+=`<button onclick="openPick(${r.file_id})">Pick</button><button onclick="doAction('/requeue',${r.file_id},null,this)">Re-queue</button>`;
+    else btns+=`<button onclick="openPick(${r.file_id})" title="Manually search and pick the Shoko series & episode for this file">Pick</button><button onclick="doAction('/requeue',${r.file_id},null,this)" title="Restore this ignored file to Pending for matching">Re-queue</button>`;
     return `<tr><td class="mono"><small class="dim">#${r.file_id}</small>${av}${grad}${mf}<br>${esc(r.rel_path)}</td><td>${match}</td><td><span class="b ${cls}">${r.confidence}%</span><br><small class="dim">${esc(r.source)}</small></td><td><small>${esc(r.reason)}</small></td><td class="acts">${btns}</td></tr>`;
   }).join('');
 }

@@ -940,10 +940,19 @@ def build_remap_plan(series_title):
             "src_name": os.path.basename(c["src_path"]), "dst_name": os.path.basename(dst_path),
         })
 
+    dst_slots_set = {m["dst"] for m in plan}
+    vacated, seen_vac = [], set()
+    for m in plan:
+        if m["cur"] not in dst_slots_set and m["cur"] not in seen_vac:
+            seen_vac.add(m["cur"])
+            vs, ve = int(m["cur"][1:3]), int(m["cur"][4:])
+            vep = slot_to_ep.get((vs, ve))
+            if vep and vep.get("id"):
+                vacated.append({"slot": m["cur"], "ep_id": int(vep["id"]), "title": vep.get("title") or "TBA", "monitored": bool(vep.get("monitored"))})
     return {
         "series_id": sid, "title": series_title, "path": spath, "mount_ok": mount_ok,
         "mount_msg": "" if mount_ok else f"Folder '{spath}' not accessible — mount your library into this container (read-write) at the same path Sonarr uses.",
-        "plan": plan, "skipped": skipped,
+        "plan": plan, "skipped": skipped, "vacated": vacated,
     }
 
 
@@ -958,7 +967,7 @@ def build_all_remap_preview():
         if not res.get("mount_ok"):
             mount_ok, mount_msg = False, res.get("mount_msg") or "Mount missing"
         if res["plan"]:
-            shows.append({"title": t, "safe": len(res["plan"]), "skipped": len(res["skipped"]), "sample": res["plan"][:3]})
+            shows.append({"title": t, "safe": len(res["plan"]), "skipped": len(res["skipped"]), "vacated": [v["slot"] for v in (res.get("vacated") or [])], "sample": res["plan"][:3]})
             tot_safe += len(res["plan"])
             tot_skip += len(res["skipped"])
     return {"all": True, "mount_ok": mount_ok, "mount_msg": mount_msg, "shows": shows, "total_safe": tot_safe, "total_skipped": tot_skip}
@@ -1040,7 +1049,24 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
             c.executemany("UPDATE arr_audits SET status='remapped', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", [(x[3],) for x in staged])
             c.execute("INSERT INTO remap_history (series_id, title, path, file_count, moves_json, status) VALUES (?, ?, ?, ?, ?, 'applied')",
                       (sid, series_title, spath, len(journal), json.dumps(journal, ensure_ascii=False)))
-        msg = f"Remapped {len(staged)} file(s) for {series_title}, synced Sonarr & cleaned Shoko paths!"
+        retry_slots = []
+        vac_list = res.get("vacated") or []
+        if vac_list:
+            try:
+                eps_after = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=20) or []
+                after_by_id = {int(e["id"]): e for e in eps_after if e.get("id")}
+                retry_ids = []
+                for v in vac_list:
+                    ep_now = after_by_id.get(int(v["ep_id"]))
+                    if ep_now and not ep_now.get("hasFile") and ep_now.get("monitored"):
+                        retry_ids.append(int(v["ep_id"]))
+                        retry_slots.append(v["slot"])
+                if retry_ids:
+                    http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": retry_ids}, timeout=20)
+            except Exception as rx:
+                print(f"[WARN] Post-remap vacated EpisodeSearch failed ({series_title}): {rx}")
+        retry_str = f" + retrying search for {len(retry_slots)} vacated slot(s) ({', '.join(retry_slots[:5])})" if retry_slots else ""
+        msg = f"Remapped {len(staged)} file(s) for {series_title}, synced Sonarr & cleaned Shoko paths{retry_str}!"
         config.set_state(progress=msg)
         print(f"[REMAP] {msg}")
         config.diag_log("REMAP", msg)
@@ -1378,6 +1404,9 @@ def run_ai_task_planner(only_title=None):
                 """, (tkey, atype, title, action, conf, summary, json.dumps(payload, ensure_ascii=False)))
             planned += 1
 
+        if not only_title:
+            with db.db_conn() as c:
+                c.execute("DELETE FROM ai_tasks WHERE status='proposed' AND task_key NOT IN (SELECT DISTINCT arr_type || '|' || title FROM arr_audits WHERE status='open')")
         if used_llm:
             clients.unload_ollama()
         msg = f"AI Task Planner finished: proposed safe tasks for {planned} show(s)."
@@ -1452,7 +1481,7 @@ def execute_approved_ai_task(task_key):
 
 def execute_all_safe_nondestructive_tasks():
     with db.db_conn() as c:
-        tasks = [dict(r) for r in c.execute("SELECT * FROM ai_tasks WHERE status='proposed' AND confidence >= 90 AND action IN ('remap_show', 'dismiss_alt_order') ORDER BY action, title").fetchall()]
+        tasks = [dict(r) for r in c.execute("SELECT * FROM ai_tasks WHERE status='proposed' AND confidence >= 90 AND action IN ('remap_show', 'dismiss_alt_order') AND task_key IN (SELECT DISTINCT arr_type || '|' || title FROM arr_audits WHERE status='open') ORDER BY action, title").fetchall()]
     if not tasks:
         config.set_state(progress="No safe non-destructive AI tasks (>=90%) to approve.")
         return
