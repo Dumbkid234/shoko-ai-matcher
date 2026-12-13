@@ -1,0 +1,149 @@
+# Shoko AI Matcher
+
+An all-in-one, self-hosted **anime library matcher, `*Arr` guard and self-healing sidecar** for **Shoko Server**, **Sonarr**, **Radarr** and **Jellyfin**. It bundles **Ollama + Python 3** (pure standard library, no pip dependencies) with a Shoko-inspired dark web UI.
+
+[![Docker Image](https://img.shields.io/badge/GHCR-shoko--ai--matcher-4F8BFF?logo=docker&logoColor=white)](https://github.com/Dumbkid234/shoko-ai-matcher/pkgs/container/shoko-ai-matcher)
+![Python stdlib](https://img.shields.io/badge/Python-3%20stdlib-22C55E)
+![Ollama bundled](https://img.shields.io/badge/LLM-Ollama%20bundled-8B5CF6)
+
+---
+
+## Why this exists
+
+AniDB/Shoko, TVDB/Sonarr and TMDB/Radarr often disagree on anime seasons, split cours, `S00` specials, early streaming drops and release-group numbering. Shoko AI Matcher sits alongside Shoko Server and bridges those gaps deterministically first, falling back to a local LLM only for genuinely hard edge cases.
+
+## Key features
+
+- **Episode-level deterministic matching (Pass 1, no GPU)**
+  - Uses the daily-updated [`anibridge-mappings`](https://github.com/anibridge/anibridge-mappings) (`mappings.min.json`) for exact episode ranges, offsets and ratios across TVDB, TMDB, IMDb, AniDB, AniList and MAL, with [`Kometa-Team/Anime-IDs`](https://github.com/Kometa-Team/Anime-IDs) as a fallback.
+  - Resolves split cours, `S00` specials, `Other` episodes and early streaming drops (±8 days) without waking the GPU.
+  - Optional **Auto Tier-1** toggle links clean 98–99% deterministic matches automatically.
+- **Local AI agent (Pass 2, bundled Ollama)**
+  - Runs a tool-calling agent (`qwen3:8b` by default) with AniList, SearXNG, Shoko MediaInfo and auto-import of missing AniDB series, for obscure specials, double episodes and early streaming releases.
+  - **Jellyfin VRAM yielding:** pauses and unloads Ollama whenever Jellyfin starts heavy GPU video transcodes.
+- **Two-stage `*Arr` Guard (Arr Guard tab)**
+  - **Stage 1, pre-rename grab and stuck-queue guard:** inspects Sonarr/Radarr `On Grab` webhooks and polls the queues every 2 minutes to catch impossible future or fresh Blu-rays, mislabeled extras (`NCOP`/`NCED`/`Trailer`) and year/episode conflicts *before* import. Optional **Auto-Blocklist** for blatant grabs, plus 1-click **Smart Import** for downloads stuck on "Manual Interaction Required".
+  - **Stage 2, Shoko ED2K ground-truth audit:** cross-checks already-recognized Shoko files (including duplicate episodes and duplicate hashes) against Sonarr and Radarr, in parallel over pooled HTTP/1.1 keep-alive connections.
+  - **Atomic remapper (Preview & Remap, Undo Remap):** fixes swapped or shifted season packs in place with a 2-phase `_remap_tmp/` move and strict collision checks, then runs Sonarr `RescanSeries` + `RenameSeries` and Shoko `RemoveMissingFiles`, and keeps a rollback journal.
+  - **1-click Delete, Blocklist & Search:** deletes the bad or duplicate file, marks its grab as failed via `/api/v3/history/failed/{id}` (which blocklists the release), triggers a fresh search and cleans up Shoko.
+  - **AI task planner (Ask AI to Plan Fixes):** uses the LLM plus [SeaDex](https://releases.moe) and SearXNG to propose bounded, human-approved fixes per show.
+- **Real-time Shoko SignalR and self-healing loop**
+  - Connects to Shoko's `/signalr/aggregate` hub: `FileNotMatched` triggers an immediate match, `FileMatched` an immediate ED2K audit.
+  - Queues AVDump3 automatically, rescans manual links on an age-based schedule (12 h → 2 d → 7 d → 30 d) and tracks **AniDB Upgraded** graduations.
+- **Overrides and diagnostics**
+  - Permanent per-show overrides: ignore the Arr audit for a show, or map a TVDB season to an AniDB ID with an episode offset.
+  - Built-in **System Health** check and a **Debug Report** JSON export.
+
+---
+
+## How the pipeline works
+
+```text
+New file imported (Sonarr / Radarr)
+        │
+        ▼
+[1] Stage 1 Grab Guard (pre-rename) ──► flags / auto-blocklists bad grabs before import
+        │
+        ▼
+[2] Shoko Server native ED2K hash + offline importer
+        ├── Matched ──────► SignalR FileMatched ──► Stage 2 ED2K audit (misfiles & duplicates)
+        └── Unrecognized ─► SignalR FileNotMatched / webhook waiter
+                              ├── Pass 1: AniBridge + *Arr + runtime/audio guards (no GPU)
+                              └── Pass 2: local Ollama agent + AniList + SearXNG (yields to Jellyfin)
+        │
+        ▼
+[3] Background self-healing (auto-AVDump + tiered manual-link rescans → AniDB Upgraded)
+```
+
+---
+
+## Quick start
+
+### Option A: Unraid (recommended)
+
+1. Add a container using the image `ghcr.io/dumbkid234/shoko-ai-matcher:latest`.
+2. **Port:** `8766` → `8766` (web UI and webhooks).
+3. **Paths:**
+
+   | Container path | Example Unraid host path | Purpose |
+   |---|---|---|
+   | `/data` | `/mnt/cache/appdata/shoko-ai-matcher/data` | SQLite DB (`queue.db`) and mapping caches |
+   | `/root/.ollama` | `/mnt/cache/appdata/shoko-ai-matcher/ollama` | Ollama models (survive image updates) |
+   | `/anime` | `/mnt/user/Anime` | Optional, read-write. Required for in-app atomic remap |
+   | `/Anime Movies` | `/mnt/user/Anime Movies` | Optional, read-write. Movie path checks |
+
+4. **GPU passthrough (Unraid 7 / NVIDIA CDI):** add a device with the value `nvidia.com/gpu=all`. Don't set a low `--memory` cap: the bundled Ollama needs about 6–8 GB of RAM headroom to load an 8B model.
+5. **Extra parameters:**
+
+   ```text
+   --restart=unless-stopped --env-file /mnt/cache/appdata/shoko-ai-matcher/env.list
+   ```
+
+   Or add the variables one by one, using [`.env.example`](.env.example) as a reference.
+
+### Option B: Docker Compose
+
+Copy `.env.example` to `.env`, fill in your URLs and API keys, then run:
+
+```bash
+docker compose up -d
+```
+
+Open `http://<your-server-ip>:8766` and choose **Tools ▾ → System Health** to confirm that every connected service, SignalR, the GPU and the mounts show OK.
+
+---
+
+## Sonarr & Radarr webhook setup
+
+In both Sonarr and Radarr, go to **Settings → Connect → + → Webhook**:
+
+- **Name:** `Shoko AI Matcher`
+- **URL:** `http://shoko-ai-matcher:8766/webhook/arr` (or `http://<server-ip>:8766/webhook/arr`)
+- **Method:** `POST`
+- **Triggers:**
+  - **On Grab** (enables the Stage 1 pre-rename guard)
+  - **On File Import** / **On Import**
+  - **On File Upgrade** / **On Upgrade**
+
+Click **Test**, then **Save**.
+
+---
+
+## Environment variables
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `SHOKO_URL` | Yes | — | Base URL of Shoko Server (e.g. `http://shoko-server:8111`) |
+| `SHOKO_API_KEY` | Yes | — | Shoko Server API key |
+| `OLLAMA_URL` | No | `http://127.0.0.1:11434` | Uses the bundled Ollama when `127.0.0.1`/`localhost`; point elsewhere to use an external Ollama |
+| `OLLAMA_MODEL` | No | `qwen3:8b` | Ollama model used by the AI agent and task planner |
+| `AUTO_PULL_MODEL` | No | `true` | Pull `OLLAMA_MODEL` into `/root/.ollama` on startup if it's missing |
+| `ANIME_SONARR_URL` | No | — | Sonarr v3/v4 URL for anime series |
+| `ANIME_SONARR_API_KEY` | No | — | Sonarr API key |
+| `ANIME_RADARR_URL` | No | — | Radarr v3+ URL for anime movies |
+| `ANIME_RADARR_API_KEY` | No | — | Radarr API key |
+| `JELLYFIN_URL` | No | — | Jellyfin URL (enables GPU VRAM yielding during transcodes) |
+| `JELLYFIN_API_KEY` | No | — | Jellyfin API key |
+| `VRAM_PAUSE_THRESHOLD_MB` | No | `1100` | Pause and unload Ollama when Jellyfin's estimated transcode VRAM exceeds this (MiB) |
+| `SEARXNG_URL` | No | `http://SearXNG:8080` | Local SearXNG JSON search URL |
+| `AUTO_AVDUMP` | No | `true` | Queue each new unrecognized file for Shoko AVDump3 once |
+| `PRE_RESCAN_COOLDOWN_HOURS` | No | `12` | Minimum hours between priority AniDB pre-rescans of the same file |
+| `SCAN_INTERVAL_HOURS` | No | `6` | Background scan and manual-link graduation interval |
+| `WEBHOOK_DELAY_SEC` | No | `90` | Fallback delay when a webhook contains no filename |
+| `WEBHOOK_MAX_WAIT_SEC` | No | `900` | Maximum seconds to wait for Shoko to finish hashing large files |
+| `PORT` | No | `8766` | Web UI and webhook HTTP port |
+
+---
+
+## Web UI tabs
+
+- **Pending:** unrecognized Shoko files with confidence scores, *Early Release* / *Check Metadata* flags, the Pick dialog (local search and global AniDB import) and a full debug trace.
+- **Arr Guard:** show cards grouped by problem: pre-rename bad grabs, stuck queue downloads (Smart Import), swapped packs (Preview Remap, Undo Remap), wrong or duplicate files (Delete, Blocklist & Search), cross-app duplicates (Delete & Unmonitor S00), and Ask AI to Plan Fixes.
+- **Overrides:** permanent per-show rules (ignore the Arr audit, or a custom TVDB season → AniDB ID + offset).
+- **Approved / AniDB Upgraded / Manual Links / Ignored:** the full audit trail, with 1-click Undo Link and graduation tracking.
+
+---
+
+## Documentation & internals
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module layout, matching tiers, safety guardrails and REST API endpoints.

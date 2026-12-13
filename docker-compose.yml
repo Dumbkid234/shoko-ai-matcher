@@ -1,0 +1,17 @@
+services:
+  shoko-ai-matcher:
+    image: ghcr.io/dumbkid234/shoko-ai-matcher:latest
+    container_name: shoko-ai-matcher
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "8766:8766"
+    volumes:
+      - ./data:/data
+      - ./ollama:/root/.ollama
+      - /mnt/user/Anime:/anime
+      - "/mnt/user/Anime Movies:/Anime Movies"
+    # CDI NVIDIA GPU passthrough (Docker 25+ / Unraid 7+)
+    devices:
+      - nvidia.com/gpu=all
