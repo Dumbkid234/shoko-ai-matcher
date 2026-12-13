@@ -322,6 +322,18 @@ class WebHandler(BaseHTTPRequestHandler):
                 with db.db_conn() as c:
                     c.execute("UPDATE arr_audits SET status='dismissed', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (akey,))
                 msg = "Dismissed audit alert."
+            elif self.path == "/audit_reopen":
+                akey = (form.get("audit_key") or [""])[0]
+                with db.db_conn() as c:
+                    r = c.execute("SELECT arr_type, title FROM arr_audits WHERE audit_key=?", (akey,)).fetchone()
+                    if not r:
+                        raise RuntimeError("Audit entry not found")
+                    c.execute("UPDATE arr_audits SET status='open', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (akey,))
+                    c.execute("DELETE FROM ai_tasks WHERE task_key=?", (f"{r['arr_type']}|{r['title']}",))
+                msg = f"Re-opened audit alert for {r['title']}."
+            elif self.path == "/audit_reopen_suspect_alt":
+                n_rows, n_shows = audit.reopen_suspect_alt_order()
+                msg = f"Re-opened {n_rows} suspect ALT_ORDER alert(s) across {n_shows} show(s) for review." if n_rows else "No suspect ALT_ORDER alerts found."
             elif self.path == "/audit_clear_resolved":
                 with db.db_conn() as c:
                     c.execute("DELETE FROM arr_audits WHERE status IN ('blocklisted', 'deleted', 'alt_order', 'remapped', 'rescued')")

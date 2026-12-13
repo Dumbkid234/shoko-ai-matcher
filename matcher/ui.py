@@ -415,7 +415,7 @@ function renderTable(){
 
   if(curTab==='audit'){
     th.innerHTML='<tr><th>Show / Category</th><th>Summary &amp; AI Plan</th><th>Sample Mismatch</th><th>Actions</th></tr>';
-    const allRows=(lastData.rows||[]).filter(r=>!q||((r.title||'')+' '+(r.target_label||'')+' '+(r.actual_label||'')+' '+(r.reason||'')+' '+(r.arr_type||'')).toLowerCase().includes(q));
+    const allRows=(lastData.rows||[]).filter(r=>!q||((r.title||'')+' '+(r.target_label||'')+' '+(r.actual_label||'')+' '+(r.reason||'')+' '+(r.arr_type||'')+' '+(r.status||'')).toLowerCase().includes(q));
     if(!allRows.length){tb.innerHTML='<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">No *Arr issues detected — library is clean!</td></tr>';return;}
 
     const openG={}, resolved=[];
@@ -482,8 +482,10 @@ function renderTable(){
       html+=rhist.map(h=>`<tr><td><b>${esc(h.title)}</b> <span class="b hi">REMAPPED</span></td><td><small>${h.file_count} file(s) remapped</small></td><td class="mono"><small class="dim">${esc(h.path)} • ${esc(h.created_at)}</small></td><td class="acts"><button class="warn" onclick="doAction('/audit_undo_remap',null,'history_id=${h.id}',this)">Undo Remap</button></td></tr>`).join('');
     }
     if(resolved.length){
-      html+=`<tr><td colspan="4" class="dim" style="background:var(--surface2)"><b>Recently Resolved (${resolved.length})</b></td></tr>`;
-      html+=resolved.slice(0,20).map(r=>`<tr style="opacity:.65"><td><b>${esc(r.title)}</b> <span class="b hi">${esc(r.status.toUpperCase())}</span></td><td><small>${esc(r.target_label)}</small></td><td class="mono"><small>${esc((r.reason||'').slice(0,180))}</small></td><td><small class="dim">${esc(r.arr_type)}</small></td></tr>`).join('');
+      const altCnt=resolved.filter(r=>r.status==='alt_order').length;
+      const rBtn=altCnt?` <button class="warn" style="margin-left:10px;padding:3px 9px;font-size:11px" onclick="doAction('/audit_reopen_suspect_alt',null,null,this)">Re-open Suspect ALT_ORDER (${altCnt})</button>`:'';
+      html+=`<tr><td colspan="4" class="dim" style="background:var(--surface2)"><b>Recently Resolved (${resolved.length})</b>${rBtn}</td></tr>`;
+      html+=resolved.slice(0,100).map(r=>`<tr style="opacity:.78"><td><b>${esc(r.title)}</b> <span class="b hi">${esc(r.status.toUpperCase())}</span> <span class="b av">${esc(r.arr_type)}</span></td><td><small>${esc(r.target_label)}</small></td><td class="mono"><small>${esc((r.reason||'').slice(0,220))}</small></td><td class="acts"><button data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_reopen',this)">Re-open</button></td></tr>`).join('');
     }
     tb.innerHTML=html; return;
   }

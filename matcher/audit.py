@@ -1145,7 +1145,7 @@ def run_ai_task_planner(only_title=None):
                 "- 'delete_unmonitor': Delete Sonarr S00 duplicate & unmonitor when stage is 'dup_cross_app' (valid copy already in Radarr).\n"
                 "- 'blocklist_queue': Cancel & blocklist bad pre-rename download in queue.\n"
                 "- 'rescue_queue': Smart-import a stuck 'Manual Interaction Required' queue item.\n"
-                "- 'dismiss_alt_order': Leave files untouched & dismiss ONLY for intentional TVDB vs AniDB ordering differences (Broadcast vs Chronological, DVD vs Aired, or S00 alternate-cut specials like Open Matte / Deculture Edition). NEVER choose this for 'dup_cross_app' or regular-season (S01+) 'Wrong Duplicate Episode!'.\n"
+                "- 'dismiss_alt_order': Leave files untouched & dismiss ONLY for intentional TVDB vs AniDB ordering differences (Broadcast vs Chronological, DVD vs Aired, or S00 alternate-cut specials like Open Matte / Deculture Edition). NEVER choose this for 'radarr' movies, 'Exact ED2K duplicate', 'dup_cross_app', or regular-season (S01+) 'Wrong Duplicate Episode!'. If remap_info.safe > 0 for shifted/swapped episodes (not intentional broadcast-vs-chronological like Haruhi), prefer 'remap_show'.\n"
                 "- 'manual_review': Ambiguous, dup_same needing human choice, >3 deletions needed, or unsafe to automate.\n\n"
                 f"SHOW: {title} ({atype}) | OPEN ALERTS: {len(items)}\n"
                 f"DRY-RUN REMAP INFO: {json.dumps(remap_info, ensure_ascii=False)}\n"
@@ -1178,21 +1178,24 @@ def run_ai_task_planner(only_title=None):
             payload = {"audit_keys": [x["audit_key"] for x in items]}
             main_wrong_dups = [
                 x for x in post_items
-                if "Wrong Duplicate Episode!" in (x.get("reason") or "")
-                and not (x.get("target_label") or "").startswith("S00")
+                if ("Wrong Duplicate Episode!" in (x.get("reason") or "") or "Exact ED2K duplicate" in (x.get("reason") or ""))
+                and (not (x.get("target_label") or "").startswith("S00") or "Exact ED2K duplicate" in (x.get("reason") or ""))
             ]
-            if action == "dismiss_alt_order" and (dup_cross_items or main_wrong_dups):
-                if main_wrong_dups and len(main_wrong_dups) == len(post_items) and not dup_cross_items:
+            if action == "dismiss_alt_order" and (atype == "radarr" or dup_cross_items or main_wrong_dups):
+                if atype == "radarr":
+                    action, conf = "manual_review", min(conf, 50)
+                    summary = "[Guardrail: Radarr movies cannot be dismissed as TVDB/AniDB alt-ordering] Verify wrong movie match & Delete/Blocklist."
+                elif main_wrong_dups and len(main_wrong_dups) == len(post_items) and not dup_cross_items:
                     del_targets = [x for x in main_wrong_dups if x.get("arr_file_id")]
                     if 1 <= len(del_targets) <= 3:
                         action, conf = "delete_blocklist_search", 90
-                        summary = f"[Guardrail: confirmed main-season wrong duplicate, not alt ordering] Delete, blocklist & re-search {del_targets[0]['target_label']}."
+                        summary = f"[Guardrail: confirmed duplicate/wrong episode, not alt ordering] Delete, blocklist & re-search {del_targets[0]['target_label']}."
                         payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in del_targets]
                     else:
                         action, conf = "manual_review", 50
                 else:
                     action, conf = "manual_review", min(conf, 50)
-                    summary = f"[Guardrail: cannot alt-order dismiss cross-app/main-season duplicate] {summary}"
+                    summary = f"[Guardrail: cannot alt-order dismiss cross-app/duplicate alert] {summary}"
             elif action == "delete_unmonitor":
                 del_targets = [x for x in dup_cross_items if x.get("arr_file_id")]
                 if not del_targets or len(del_targets) > 3:
@@ -1484,6 +1487,104 @@ def _audit_duplicate_episode_groups(ep_groups, arr_idx, mapping_idx, cache, igno
     return hits
 
 
+def _collect_shoko_file_into_ep_groups(f, ep_groups, seen_pairs):
+    fid = int(f["ID"])
+    fsize = int(f.get("Size") or 0)
+    locs = f.get("Locations") or []
+    for sblk in (f.get("SeriesIDs") or []):
+        sm = sblk.get("SeriesID") or {}
+        shoko_sid, shoko_aid = sm.get("ID"), sm.get("AniDB")
+        tmov = [int(x) for x in ((sm.get("TMDB") or {}).get("Movie") or []) if str(x).isdigit()]
+        if not shoko_sid:
+            continue
+        for ep in (sblk.get("EpisodeIDs") or []):
+            if not ep.get("ID"):
+                continue
+            gkey = (int(shoko_sid), int(ep["ID"]))
+            for loc in locs:
+                rp = loc.get("RelativePath") or loc.get("AbsolutePath") or ""
+                if not rp:
+                    continue
+                pk = (gkey, fid, rp)
+                if pk in seen_pairs:
+                    continue
+                seen_pairs.add(pk)
+                ep_groups.setdefault(gkey, []).append({"fid": fid, "rel_path": rp, "anidb_id": shoko_aid, "tmdb_movies": tmov, "size": fsize})
+
+
+def _fetch_shoko_duplicate_groups():
+    # Query Shoko 6 native Duplicate Hash (include_only=Duplicates) + Multi-Release (ReleaseManagement/Series)
+    ep_groups, seen_pairs, hash_dups, rm_series = {}, set(), 0, 0
+    try:
+        page = 1
+        while True:
+            qs = urllib.parse.urlencode([("include_only", "Duplicates"), ("include", "XRefs"), ("include", "AbsolutePaths"), ("pageSize", 200), ("page", page)])
+            data = http_pool.shoko_req("GET", f"/api/v3/File?{qs}", timeout=30)
+            batch = data.get("List", []) if isinstance(data, dict) else (data or [])
+            if not batch:
+                break
+            hash_dups += len(batch)
+            for f in batch:
+                _collect_shoko_file_into_ep_groups(f, ep_groups, seen_pairs)
+            total = data.get("Total", hash_dups) if isinstance(data, dict) else hash_dups
+            if hash_dups >= total or len(batch) < 200:
+                break
+            page += 1
+    except Exception as e:
+        print(f"[WARN] Shoko native duplicate-hash fetch failed: {e}")
+
+    try:
+        sids, page = set(), 1
+        while True:
+            rm = http_pool.shoko_req("GET", f"/api/v3/ReleaseManagement/Series?pageSize=200&page={page}", timeout=20)
+            lst = rm.get("List", []) if isinstance(rm, dict) else (rm or [])
+            if not lst:
+                break
+            for item in lst:
+                sid = item.get("SeriesID") or item.get("ID") or (item.get("IDs") or {}).get("ID")
+                if sid:
+                    sids.add(int(sid))
+            total = rm.get("Total", len(sids)) if isinstance(rm, dict) else len(sids)
+            if len(sids) >= total or len(lst) < 200:
+                break
+            page += 1
+        rm_series = len(sids)
+        for sid in sorted(sids):
+            sp = 1
+            while True:
+                qs = urllib.parse.urlencode([("include", "XRefs"), ("include", "AbsolutePaths"), ("pageSize", 200), ("page", sp)])
+                fdata = http_pool.shoko_req("GET", f"/api/v3/Series/{sid}/File?{qs}", timeout=20)
+                fbatch = fdata.get("List", []) if isinstance(fdata, dict) else (fdata or [])
+                if not fbatch:
+                    break
+                for f in fbatch:
+                    _collect_shoko_file_into_ep_groups(f, ep_groups, seen_pairs)
+                if len(fbatch) < 200:
+                    break
+                sp += 1
+    except Exception as e:
+        print(f"[WARN] Shoko ReleaseManagement duplicate fetch skipped: {e}")
+
+    return ep_groups, hash_dups, rm_series
+
+
+def reopen_suspect_alt_order():
+    # Re-open ALT_ORDER rows with red flags (Radarr movies, duplicates, exact remap slots, or >=365d gaps)
+    reopen_keys, show_keys = [], set()
+    with db.db_conn() as c:
+        rows = [dict(r) for r in c.execute("SELECT audit_key, arr_type, title, reason FROM arr_audits WHERE status='alt_order'").fetchall()]
+        for r in rows:
+            rsn = r.get("reason") or ""
+            gaps = [int(m) for m in re.findall(r"(\d+)d gap", rsn)]
+            if r["arr_type"] == "radarr" or "Exact ED2K duplicate" in rsn or "Wrong Duplicate Episode" in rsn or "Actually belongs in Sonarr S" in rsn or (gaps and max(gaps) >= 365):
+                reopen_keys.append((r["audit_key"],))
+                show_keys.add((f"{r['arr_type']}|{r['title']}",))
+        if reopen_keys:
+            c.executemany("UPDATE arr_audits SET status='open', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", reopen_keys)
+            c.executemany("DELETE FROM ai_tasks WHERE task_key=?", list(show_keys))
+    return len(reopen_keys), len(show_keys)
+
+
 def run_arr_audit(full_library=False, arr_idx=None, cache=None):
     if not config.audit_lock.acquire(blocking=False):
         return False, "Audit already running"
@@ -1587,6 +1688,24 @@ def run_arr_audit(full_library=False, arr_idx=None, cache=None):
                                 found += 1
                 except Exception:
                     pass
+
+            try:
+                if not was_running:
+                    config.set_state(progress="Checking Shoko native Duplicate Files & Release Management lists...")
+                dup_ep_groups, n_hdup, n_rms = _fetch_shoko_duplicate_groups()
+                dup_hits = _audit_duplicate_episode_groups(dup_ep_groups, arr_idx, mapping_idx, cache, ignored_titles)
+                dup_keys = set()
+                for d in dup_hits:
+                    dup_keys.add(d["audit_key"])
+                    if upsert_arr_audit(**d):
+                        found += 1
+                with db.db_conn() as c:
+                    open_dups = c.execute("SELECT audit_key FROM arr_audits WHERE stage IN ('dup_cross_app','dup_same') AND status='open'").fetchall()
+                    stale_dups = [(r["audit_key"],) for r in open_dups if r["audit_key"] not in dup_keys]
+                    if stale_dups:
+                        c.executemany("DELETE FROM arr_audits WHERE audit_key=?", stale_dups)
+            except Exception as e:
+                print(f"[WARN] Shoko native duplicate audit failed: {e}")
 
         msg = f"Arr Audit ({'Full' if full_library else 'Queue+Recent'}): {q_flag} bad grab(s)" + (f" ({q_bl} auto-blocklisted)" if q_bl else "") + (f", {q_stuck} stuck" if q_stuck else "") + f", {found} hash mismatch(es) across {checked:,} file(s)"
         if not was_running:
