@@ -7,7 +7,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import llm_agent, audit, clients, config, db, engine, http_pool, jobs, mappings, signalr, telemetry, ui
+from . import llm_agent, audit, clients, config, db, engine, http_pool, jobs, mappings, signalr, telemetry, ui, verify
 
 # Header the Web UI sends on every POST. Browsers won't let another website add it to a
 # cross-site request, so actions (deletes, remaps) can't be triggered from other pages.
@@ -73,7 +73,7 @@ def get_api_state(tab="pending", since_sig=""):
     unchanged = bool(since_sig) and since_sig == sig
 
     return {
-        "version": config.VERSION, "model": config.OLLAMA_MODEL, "vram_limit_mb": config.VRAM_PAUSE_MB,
+        "version": config.VERSION, "model": config.OLLAMA_MODEL, "vram_limit_mb": config.VRAM_PAUSE_MB, "gpu": clients.gpu_snapshot(), "verify_summary": verify.last_result().get("summary"), "verify_at": verify.last_result().get("ran_at"),
         "anibridge_edges": mappings.MAPPINGS.anibridge_edges,
         "state": config.get_state_snapshot(), "avdump": _get_avdump_info(),
         "settings": {
@@ -373,6 +373,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 with db.db_conn() as c:
                     c.execute("DELETE FROM arr_audits WHERE status IN ('blocklisted', 'deleted', 'alt_order', 'remapped', 'rescued')")
                 msg = "Cleared resolved audit entries."
+            elif self.path == "/verify_fixes":
+                _, msg = jobs.submit("verify_fixes", "Verify recent fixes & remaps", verify.verify_recent_fixes)
             elif self.path == "/ai_plan_tasks":
                 only_t = (form.get("series") or [""])[0].strip() or None
                 _, msg = jobs.submit(f"ai_plan:{only_t or '*'}", f"AI Task Planner ({only_t or 'all open shows'})", audit.run_ai_task_planner, only_t)

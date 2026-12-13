@@ -148,6 +148,7 @@ tr.subrow td{background:var(--input)}
     <button class="imp" onclick="doAction('/ai_plan_tasks',null,null,this)" title="Have AI + guardrails propose the safest action for every open Arr Guard show">Ask AI to Plan Fixes</button>
     <button class="ok" onclick="doAction('/ai_approve_safe',null,null,this)" title="Approve non-destructive >=90% AI plans (lossless Remaps & Alt-Order Dismissals only — never deletes)">Approve Safe AI (&ge;90%)</button>
     <button onclick="openRemapAllModal()" title="Preview lossless in-place file remaps & vacated-slot retries across all open Sonarr shows">Preview Remap All</button>
+    <button onclick="doAction('/verify_fixes',null,null,this)" title="Re-check every show fixed in the last 7 days (remaps, deletes, moves) against Shoko's ED2K data and Sonarr/Radarr as they are now. Read-only; details go into the Debug Report">Verify Fixes</button>
     <button onclick="doAction('/audit_clear_resolved',null,null,this)" title="Remove resolved/dismissed history rows from Recently Resolved">Clear Resolved</button>
   </div>
 
@@ -509,7 +510,8 @@ function renderTable(){
     if(resolved.length){
       const altCnt=resolved.filter(r=>r.status==='alt_order').length;
       const rBtn=altCnt?` <button class="warn" style="margin-left:10px;padding:3px 9px;font-size:11px" onclick="doAction('/audit_reopen_suspect_alt',null,null,this)" title="Re-open past ALT_ORDER dismissals with red flags (Radarr movies, duplicates, remap slots, or >=365d gaps)">Re-open Suspect ALT_ORDER (${altCnt})</button>`:'';
-      html+=`<tr><td colspan="4" class="dim" style="background:var(--surface2)"><b>Recently Resolved (${resolved.length})</b>${rBtn}</td></tr>`;
+      const vSum=lastData.verify_summary?` <span style="margin-left:10px;color:${/all OK/.test(lastData.verify_summary)?'var(--muted,#9CA3AF)':'var(--warn)'}" title="Last Verify Fixes run (${esc(lastData.verify_at||'')})">${esc(lastData.verify_summary)}</span>`:'';
+      html+=`<tr><td colspan="4" class="dim" style="background:var(--surface2)"><b>Recently Resolved (${resolved.length})</b>${rBtn}${vSum}</td></tr>`;
       html+=resolved.slice(0,100).map(r=>`<tr style="opacity:.78"><td><b>${esc(r.title)}</b> <span class="b hi">${esc(r.status.toUpperCase())}</span> <span class="b av">${esc(r.arr_type)}</span></td><td><small>${esc(r.target_label)}</small></td><td class="mono"><small>${esc((r.reason||'').slice(0,220))}</small></td><td class="acts"><button data-key="${esc(r.audit_key)}" onclick="auditAct('/audit_reopen',this)" title="Move this resolved alert back to Open for review or re-planning">Re-open</button></td></tr>`).join('');
     }
     tb.innerHTML=html; return;
@@ -588,7 +590,12 @@ async function poll(){
     document.getElementById('st-av').textContent='AVDump: '+lastData.avdump;
     const vp=document.getElementById('st-vram');
     if(st.jf_auth_error){vp.textContent='VRAM: Jellyfin key rejected';vp.className='pill fail';vp.title='Jellyfin answered 401/403, so GPU yielding during transcodes is OFF. Check JELLYFIN_API_KEY (Jellyfin Dashboard > API Keys). Retries every 10 minutes.';}
-    else{vp.textContent=`VRAM: ~${st.jf_vram_mb}/${lastData.vram_limit_mb} MiB (${st.jf_transcodes} vid)`;vp.className='pill'+(st.paused_vram?' paused':'');vp.title='Estimated GPU memory used by Jellyfin video transcodes vs the pause threshold';}
+    else{const g=lastData.gpu||null, lim=lastData.vram_limit_mb, tc=st.jf_transcodes, tcs=`${tc} transcode${tc===1?'':'s'}`;
+      if(g){vp.textContent=`GPU: ${g.used_mb}/${g.total_mb} MiB · Jellyfin ${tcs}`;
+        vp.title=`Measured with nvidia-smi on ${g.name}: Ollama ${g.ollama_mb} MiB, everything else ${g.other_mb} MiB (GPU load ${g.util_pct}%). The AI pauses when Jellyfin video transcodes are estimated at ${lim} MiB or more (now ~${st.jf_vram_mb} MiB).`;}
+      else{vp.textContent=`Jellyfin: ${tcs} (est. ${st.jf_vram_mb}/${lim} MiB)`;
+        vp.title=`Estimated GPU memory for Jellyfin video transcodes (450 MiB up to 1080p, 1100 MiB for 4K). The AI pauses at ${lim} MiB. Real GPU memory isn't shown because nvidia-smi isn't available in the container.`;}
+      vp.className='pill'+(st.paused_vram?' paused':'');}
     const eb=document.getElementById('errbox');
     if(st.last_error){eb.textContent=st.last_error;eb.style.display='block';}else{eb.style.display='none';}
     const a1=!!(lastData.settings&&lastData.settings.auto_approve_tier1), bl=!!(lastData.settings&&lastData.settings.auto_blocklist_arr);

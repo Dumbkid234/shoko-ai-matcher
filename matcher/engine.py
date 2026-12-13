@@ -755,6 +755,12 @@ _RE_FILE_SE = re.compile(r"S(\d{1,2})E(\d{1,4})(?:\s*-\s*(\d{1,4}))?", re.I)
 _RE_GENERIC_LABEL = re.compile(r"^Episode (\d+) - (?:Episode \d+|TBA|TBD)?$", re.I)
 
 
+def _verify_result():
+    from . import verify
+    r = verify.last_result()
+    return r if r.get("ran_at") else "not run yet: click 'Verify Fixes' in the Arr Guard tab"
+
+
 def _suspect_generic_links(limit=40):
     """Linked files whose Shoko episode only has a placeholder title and whose number disagrees with the
     filename (SxxEyy / absolute). These are the date-only mismatches from before v8.3."""
@@ -1203,6 +1209,7 @@ def build_debug_report(max_traces=15):
         "report_version": 2,
         "system_health": {
             "process_rss_mb": rss_mb, "db_size_mb": db_mb,
+            "gpu": clients.gpu_snapshot() or "nvidia-smi not available in the container",
             "db_wal_mb": round(os.path.getsize(wal) / (1024 * 1024), 2) if os.path.exists(wal) else 0,
             "db_table_rows": table_rows,
             "threads": threading.active_count(),
@@ -1240,6 +1247,7 @@ def build_debug_report(max_traces=15):
         "human_overrides": feedback,
         "arr_audit": {"counts": audit_counts, "by_show": audit_by_show, "dismissed_false_positives": audit_dismissed, "ai_tasks": audit_tasks},
         "suspect_links": _suspect_generic_links(),
+        "fix_verification": _verify_result(),
         "problem_traces": problem_traces,
         "recent_events": config.get_diag_logs(80),
     }

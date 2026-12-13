@@ -1,5 +1,7 @@
 """Service clients: Shoko v3, slim ArrIndex, Jellyfin VRAM, Ollama, AniList, SearXNG, SeaDex."""
 import collections
+import shutil
+import subprocess
 import gc
 import os
 import re
@@ -86,6 +88,39 @@ def invalidate_arr_lists():
 
 
 _jf_auth_fail_until = 0.0
+_gpu_peak = {"used_mb": 0, "other_mb": 0, "at": ""}
+
+
+def gpu_snapshot():
+    """Real GPU memory from nvidia-smi (injected by the NVIDIA runtime; the Ollama base image asks for the
+    'utility' capability). Ollama's own share comes from /api/ps. None when nvidia-smi isn't available.
+    Display + Debug Report only: pausing still uses the Jellyfin transcode estimate, because the measured
+    figure includes Ollama's runtime overhead and would make the AI pause/unload/reload in a loop."""
+    def _run():
+        exe = shutil.which("nvidia-smi")
+        if not exe:
+            return None
+        try:
+            out = subprocess.run([exe, "--query-gpu=memory.used,memory.total,utilization.gpu,name", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, timeout=5).stdout.strip().splitlines()
+            used, total, util, name = [x.strip() for x in out[0].split(",", 3)]
+            used, total = int(float(used)), int(float(total))
+        except Exception:
+            return None
+        ollama_mb = 0
+        try:
+            ps = http_pool.http_json("GET", f"{config.OLLAMA_URL}/api/ps", timeout=3) or {}
+            ollama_mb = int(sum(int(m.get("size_vram") or 0) for m in (ps.get("models") or [])) / 1048576)
+        except Exception:
+            pass
+        other = max(0, used - ollama_mb)
+        if used > _gpu_peak["used_mb"]:
+            _gpu_peak.update(used_mb=used, at=time.strftime("%Y-%m-%d %H:%M:%S"))
+        if other > _gpu_peak["other_mb"]:
+            _gpu_peak["other_mb"] = other
+        return {"name": name, "used_mb": used, "total_mb": total, "util_pct": int(float(util or 0)),
+                "ollama_mb": ollama_mb, "other_mb": other, "peak": dict(_gpu_peak)}
+    return config.ttl_cached("gpu_snapshot", 10.0, _run)
 
 
 def check_jellyfin_vram(force=False):
