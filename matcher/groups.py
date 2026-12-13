@@ -1,10 +1,10 @@
 """Shoko Groups doctor: Shokofin turns Shoko groups into Jellyfin collections, so keep them sensible.
 
-Uses Shoko's own AniDB relations (the same data Shoko groups by) and treats the groups you named
-yourself as deliberate:
-  * Continuity links  Prequel / Sequel / Main story / Full story / Side story / Summary
-  * Loose links       Alternative setting / version, Same setting, Shared characters, Other
-                      (Gundam UC vs Cosmic Era: you split those on purpose, so loose links never move anything)
+Uses Shoko's own AniDB relations AND your Shoko "Auto Group Series" settings (excluded relation types,
+the dissimilar-titles test, movie/OVA exclusions), so a link only counts when Shoko itself would group by
+it. Shoko applies those rules once, when a series is first added; this re-applies them to the whole
+library without "Recreate All Groups", and treats the groups you named yourself as deliberate.
+Without readable settings it falls back to continuity links only (prequel/sequel/parent/full/side story/summary).
 
 Checks
   move     A series sitting alone in an auto-named group whose continuity relatives all live in one
@@ -21,12 +21,56 @@ Nothing is ever moved out of a group you named. Every applied change can be undo
 import collections
 import datetime
 import json
+import re
 import time
 
 from . import config, db, http_pool
 from .collection import shoko_list_all
 
-STRONG = {"prequel", "sequel", "mainstory", "fullstory", "sidestory", "summary", "20", "21", "22", "40", "41", "42"}
+STRONG = {"prequel", "sequel", "parentstory", "fullstory", "sidestory", "summary"}
+# API relation names -> the names Shoko's grouping settings use
+_REL_ALIASES = {"mainstory": "parentstory", "sharedcharacters": "character", "20": "prequel", "21": "parentstory", "22": "fullstory",
+                "40": "sequel", "41": "sidestory", "42": "summary", "0": "other", "1": "samesetting", "2": "alternativesetting",
+                "3": "alternativeversion", "4": "character"}
+_SECONDARY = {"alternativesetting", "alternativeversion", "samesetting", "character", "other"}
+_ALL_REL = STRONG | _SECONDARY
+_TITLE_NOISE = re.compile(r"[^\w\s]|\d|gekijouban|the animation|the movie", re.I)
+
+
+def _norm_rel(t):
+    k = str(t).replace("_", "").replace(" ", "").lower()
+    return _REL_ALIASES.get(k, k)
+
+
+def _titles_similar(a, b):
+    """Shoko's own 'dissimilar titles' test (AutoAnimeGroupCalculator): half the words, or 40% of the shorter title."""
+    ta = _TITLE_NOISE.sub("", (a or "").replace("-", " ")).split()
+    tb = _TITLE_NOISE.sub("", (b or "").replace("-", " ")).split()
+    matches = match_len = 0
+    for x in ta:
+        for y in tb:
+            if x.lower() == y.lower():
+                match_len += len(x)
+                matches += 1
+                break
+    if not matches:
+        return False
+    shortest = min(sum(map(len, ta)), sum(map(len, tb)))
+    return matches >= min(len(ta), len(tb)) // 2 or match_len >= max(1, int(shortest * 0.4))
+
+
+def shoko_rules():
+    """Mirror Shoko's Auto Group Series settings so suggestions agree with how Shoko groups."""
+    try:
+        st = http_pool.shoko_req("GET", "/api/v3/Settings", timeout=15) or {}
+        ex = st.get("AutoGroupSeriesRelationExclusions")
+        if isinstance(ex, list):
+            ex = {str(x).replace(" ", "").lower() for x in ex}
+            return {"source": "shoko", "included": _ALL_REL - ex, "dissimilar_test": "allowdissimilartitleexclusion" in ex,
+                    "no_movie": "movie" in ex, "no_ova": "ova" in ex, "excluded": sorted(ex)}
+    except Exception:
+        pass
+    return {"source": "default", "included": set(STRONG), "dissimilar_test": False, "no_movie": False, "no_ova": False, "excluded": []}
 _last = {"ran_at": None, "summary": None}
 
 
@@ -55,12 +99,24 @@ def _date(v):
         return None
 
 
-def _rel_kind(t):
-    return "strong" if str(t).replace("_", "").replace(" ", "").lower() in STRONG else "loose"
+def _rel_kind(t, rules=None, a=None, b=None):
+    """'strong' when Shoko's own grouping rules would join the two series, else 'loose'."""
+    r = _norm_rel(t)
+    rules = rules or {"included": STRONG, "dissimilar_test": False}
+    if r not in rules["included"]:
+        return "loose"
+    if a and b:
+        if (rules.get("no_movie") and "movie" in (a.get("type", "").lower(), b.get("type", "").lower())) or \
+           (rules.get("no_ova") and "ova" in (a.get("type", "").lower(), b.get("type", "").lower())):
+            return "loose"
+        if rules.get("dissimilar_test") and r in _SECONDARY and not _titles_similar(a.get("title"), b.get("title")):
+            return "loose"
+    return "strong"
 
 
 # ----------------------------------------------------------------------------------------------- load
 def load():
+    rules = shoko_rules()
     series = {}
     for s in shoko_list_all("/api/v3/Series"):
         ids = s.get("IDs") or {}
@@ -85,7 +141,7 @@ def load():
     def add(a1, a2, t):
         s1, s2 = by_aid.get(int(a1 or 0)), by_aid.get(int(a2 or 0))
         if s1 and s2 and s1 != s2:
-            k = _rel_kind(t)
+            k = _rel_kind(t, rules, anime.get(int(a1)), anime.get(int(a2)))
             if edges[s1].get(s2) != "strong":
                 edges[s1][s2] = k
                 edges[s2][s1] = k
@@ -101,6 +157,7 @@ def load():
                     add((r.get("IDs") or {}).get("AniDB"), (r.get("RelatedIDs") or {}).get("AniDB"), r.get("Type"))
             except Exception:
                 pass
+    load.rules = rules
     return series, groups, anime, edges
 
 
@@ -213,7 +270,13 @@ def check():
         c.executemany("INSERT OR IGNORE INTO group_fixes (fix_key, kind, title, reason, detail_json, safe, status) VALUES (?, ?, ?, ?, ?, ?, 'proposed')",
                       [r for r in rows if r[0] not in dismissed])
     n_safe = sum(1 for r in rows if r[5] and r[0] not in dismissed)
-    summary = (f"Shoko Groups: {len(series)} series in {len(groups)} groups checked in {round(time.time() - t0)}s: "
+    rules = getattr(load, "rules", {}) or {}
+    labels = {"allowdissimilartitleexclusion": "Dissimilar Titles", "samesetting": "Same Setting", "alternativesetting": "Alternative Setting",
+              "alternativeversion": "Alternative Version", "character": "Character", "other": "Other", "movie": "Movie", "ova": "OVA",
+              "prequel": "Prequel", "sequel": "Sequel", "parentstory": "Parent Story", "sidestory": "Side Story", "fullstory": "Full Story", "summary": "Summary"}
+    rule_txt = ("using your Shoko grouping settings (excluding " + ", ".join(labels.get(x, x) for x in rules.get("excluded") or []) + ")") if rules.get("source") == "shoko" \
+        else "using default continuity rules (Shoko settings not readable)"
+    summary = (f"Shoko Groups: {len(series)} series in {len(groups)} groups checked in {round(time.time() - t0)}s {rule_txt}: "
                f"{len(rows)} suggestion(s), {n_safe} safe to apply automatically")
     _last.update(ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), summary=summary)
     config.diag_log("GROUPS", summary)
