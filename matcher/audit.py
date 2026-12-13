@@ -635,11 +635,24 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
                     reasons.append(f"Shoko ED2K says episode already aired {shoko_dt.isoformat()} ('{shoko_ep['title']}'), but Sonarr filed it in undated TBA slot S{s_arr:02d}E{e_arr:02d}")
                 if not reasons and expected_tvdb_slots and not title_same:
                     arr_nt, shoko_nt = parser.norm_title(aep.get("title")), parser.norm_title(shoko_ep.get("title"))
-                    if arr_nt not in ("", "tba", "tbd") and shoko_nt and not parser._RE_GENERIC_EP.match(shoko_nt) and not re.match(r"^(volume|vol|part|complete\s+movie|web)\s*\d*$", shoko_nt):
-                        if s_arr > 0:
-                            severity = "blatant"
+                    same_air_dt = bool(shoko_dt and arr_dt and abs((arr_dt - shoko_dt).days) <= 2)
+                    ep_in_title = bool(shoko_ep.get("number") and re.search(rf"\beps?\.?\s*0*{int(shoko_ep['number'])}\b", aep.get("title") or "", re.I))
+                    if not same_air_dt and not ep_in_title and arr_nt not in ("", "tba", "tbd") and shoko_nt and not parser._RE_GENERIC_EP.match(shoko_nt) and not re.match(r"^(volume|vol|part|complete\s+movie|web)\s*\d*$", shoko_nt):
                         es0, ee0 = expected_tvdb_slots[0]
-                        reasons.append(f"Shoko ED2K ({shoko_ep['type']} {shoko_ep['number']} '{shoko_ep['title']}') maps via AniBridge to S{es0:02d}E{ee0:02d}, disagreeing with Sonarr S{s_arr:02d}E{e_arr:02d} ('{aep.get('title')}')")
+                        s00_ok = True
+                        if es0 == 0 and arr_hint.get("sonarr_series_id"):
+                            # TVDB S00 numbering often drifts from AniBridge; require target title or air-date corroboration
+                            tgt_ep = arr_idx.find_matching_sonarr_slot(arr_hint["sonarr_series_id"], shoko_ep, expected_tvdb_slots=[(es0, ee0)])
+                            s00_ok = False
+                            if tgt_ep and int(tgt_ep.get("seasonNumber") or 0) == 0 and int(tgt_ep.get("episodeNumber") or 0) == ee0:
+                                t_dt = parser.parse_date(tgt_ep.get("airDate"))
+                                t_same = parser.titles_genuinely_match(tgt_ep.get("title"), shoko_ep.get("title"))
+                                d_same = bool(shoko_dt and t_dt and abs((t_dt - shoko_dt).days) <= 7)
+                                s00_ok = t_same or d_same
+                        if s00_ok:
+                            if s_arr > 0 and es0 > 0:
+                                severity = "blatant"
+                            reasons.append(f"Shoko ED2K ({shoko_ep['type']} {shoko_ep['number']} '{shoko_ep['title']}') maps via AniBridge to S{es0:02d}E{ee0:02d}, disagreeing with Sonarr S{s_arr:02d}E{e_arr:02d} ('{aep.get('title')}')")
 
     if reasons and arr_type == "sonarr" and shoko_ep and arr_hint.get("sonarr_series_id"):
         real_slot = arr_idx.find_matching_sonarr_slot(arr_hint["sonarr_series_id"], shoko_ep, expected_tvdb_slots=expected_tvdb_slots)
@@ -706,7 +719,14 @@ def _remap_resolve_from_fields(s_aid, s_type, s_num, s_title, s_air, eps, tvdb_i
                 ab_slots.append((int(ab_s), int(ae)))
         valid_ab = [sl for sl in ab_slots if any(int(ep.get("seasonNumber") or 0) == sl[0] and int(ep.get("episodeNumber") or 0) == sl[1] for ep in eps)]
         if len(valid_ab) == 1:
-            return valid_ab[0]
+            ab_s0, ab_e0 = valid_ab[0]
+            if ab_s0 > 0:
+                return valid_ab[0]
+            tgt = next((ep for ep in eps if int(ep.get("seasonNumber") or 0) == 0 and int(ep.get("episodeNumber") or 0) == ab_e0), None)
+            if tgt:
+                t_dt, s_dt0 = parser.parse_date(tgt.get("airDate")), parser.parse_date(s_air)
+                if parser.titles_genuinely_match(tgt.get("title"), s_title) or (t_dt and s_dt0 and abs((t_dt - s_dt0).days) <= 7):
+                    return valid_ab[0]
     s_dt = parser.parse_date(s_air)
     is_sp = (s_type or "").lower() != "episode"
     best_ep, best_sc = None, 59
@@ -1205,14 +1225,32 @@ def run_ai_task_planner(only_title=None):
                 planned += 1
                 continue
 
-            remap_info = {"safe": 0, "skipped": 0, "mount_ok": False, "sample_moves": [], "sample_skips": []}
+            remap_info = {"safe": 0, "skipped": 0, "mount_ok": False, "pattern": "none", "sample_moves": [], "sample_skips": []}
             if atype == "sonarr" and post_items:
                 try:
                     rp = build_remap_plan(title)
+                    rplan = rp.get("plan") or []
+                    cross_main, deltas = 0, set()
+                    for m in rplan:
+                        cs, ce = int(m["cur"][1:3]), int(m["cur"][4:])
+                        ds, de = int(m["dst"][1:3]), int(m["dst"][4:])
+                        if cs > 0 and ds > 0:
+                            if cs != ds:
+                                cross_main += 1
+                            else:
+                                deltas.add(de - ce)
+                    if not rplan:
+                        pat = "none"
+                    elif cross_main >= 3 and (cross_main * 4 >= len(rplan) or len(deltas) >= 4):
+                        pat = "cross_season_scramble"
+                    elif len(deltas) <= 2:
+                        pat = "uniform_shift"
+                    else:
+                        pat = "mixed_swap"
                     remap_info = {
-                        "safe": len(rp.get("plan") or []), "skipped": len(rp.get("skipped") or []),
-                        "mount_ok": bool(rp.get("mount_ok")),
-                        "sample_moves": [f"{m['cur']}->{m['dst']}" for m in (rp.get("plan") or [])[:5]],
+                        "safe": len(rplan), "skipped": len(rp.get("skipped") or []),
+                        "mount_ok": bool(rp.get("mount_ok")), "pattern": pat,
+                        "sample_moves": [f"{m['cur']}->{m['dst']}" for m in rplan[:5]],
                         "sample_skips": [f"{s['label']}: {s['reason']}" for s in (rp.get("skipped") or [])[:4]],
                     }
                 except Exception:
@@ -1237,7 +1275,7 @@ def run_ai_task_planner(only_title=None):
             prompt = (
                 "You are a careful anime library advisor recommending ONE safe action for human approval.\n"
                 "Choose ONLY from:\n"
-                "- 'remap_show': Lossless atomic in-place remap in Sonarr (ONLY if remap_info.safe > 0 and files are genuinely swapped/shifted).\n"
+                "- 'remap_show': Lossless atomic in-place remap in Sonarr (ONLY if remap_info.safe > 0 and remap_info.pattern != 'cross_season_scramble'; if pattern is 'cross_season_scramble' like broadcast-vs-chronological, choose 'dismiss_alt_order').\n"
                 "- 'delete_blocklist_search': Delete wrong/duplicate file(s), blocklist via /history/failed, and re-search (ONLY for <= 3 confirmed wrong/duplicate files; ALWAYS use this for regular-season S01+ 'Wrong Duplicate Episode!' where another slot already holds that episode).\n"
                 "- 'delete_unmonitor': Delete Sonarr S00 duplicate & unmonitor when stage is 'dup_cross_app' (valid copy already in Radarr).\n"
                 "- 'blocklist_queue': Cancel & blocklist bad pre-rename download in queue.\n"
@@ -1304,17 +1342,21 @@ def run_ai_task_planner(only_title=None):
                 if remap_info["safe"] <= 0:
                     action, conf = "manual_review", min(conf, 50)
                     summary = f"[Guardrail: 0 safe remaps] {summary}"
+                elif remap_info.get("pattern") == "cross_season_scramble":
+                    action, conf = "dismiss_alt_order", 85
+                    summary = f"[Guardrail: cross-season scramble (likely broadcast vs chronological alt-ordering)] {summary}"
                 else:
                     payload["safe_count"] = remap_info["safe"]
             elif action == "delete_blocklist_search":
                 del_targets = [x for x in post_items if x.get("arr_file_id")]
                 non_blatant = [x for x in del_targets if x.get("severity") != "blatant" and "Wrong Duplicate Episode!" not in (x.get("reason") or "") and "Exact ED2K duplicate" not in (x.get("reason") or "")]
+                s00_non_dup = [x for x in del_targets if (x.get("target_label") or "").startswith("S00") and "Wrong Duplicate Episode!" not in (x.get("reason") or "") and "Exact ED2K duplicate" not in (x.get("reason") or "")]
                 if not del_targets or len(del_targets) > 3:
                     action, conf = "manual_review", min(conf, 50)
                     summary = f"[Guardrail: bulk delete >3 files blocked ({len(del_targets)} files)] {summary}"
-                elif non_blatant:
+                elif non_blatant or s00_non_dup:
                     action, conf = "manual_review", min(conf, 55)
-                    summary = f"[Guardrail: warn-level mismatch cannot auto-plan delete; verify before deleting] {summary}"
+                    summary = f"[Guardrail: warn/non-duplicate S00 mismatch cannot auto-plan delete; verify before deleting] {summary}"
                 else:
                     payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in del_targets]
             elif action == "blocklist_queue" and not pre_items:
