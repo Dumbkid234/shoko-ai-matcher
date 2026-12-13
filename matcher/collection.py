@@ -27,7 +27,7 @@ ONE_HOP = {"ALTERNATIVE", "SPIN_OFF"}                                   # list t
 MAX_NODES_PER_FRANCHISE = 80
 CACHE_DAYS = 7
 _QUERY = """query ($ids: [Int], $page: Int) { Page(page: $page, perPage: 50) { media(id_in: $ids, type: ANIME) {
-  id format episodes status duration startDate { year month day } title { romaji english }
+  id format episodes status duration genres description(asHtml: false) startDate { year month day } title { romaji english }
   relations { edges { relationType node { id type format } } } } } }"""
 
 _kometa = {"mtime": None, "by_aid": {}, "aid_by_anilist": {}}

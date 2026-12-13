@@ -163,6 +163,10 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
     <button class="ok" onclick="doAction('/groups_apply_safe',null,null,this)" title="Apply only the SAFE suggestions: a series alone in an automatic group whose continuity relatives all live in one collection. Each can be undone">Apply All Safe</button>
     <button id="btn-autogrp" onclick="toggleSetting('auto_sort_groups',this)" title="After every scheduled scan, check groups and apply the SAFE moves automatically (new sequels/OVAs join their collection). Review items are never applied automatically">Auto-Sort: --</button>
     <span id="grp-sum" class="dim" style="font-size:12px"></span>
+    <details id="grp-prefs" style="flex-basis:100%"><summary class="dim" style="cursor:pointer;font-size:12px" title="Your grouping taste, in plain words. The AI follows it (and what you applied, dismissed or undid before) over relation data">Grouping preferences for the AI</summary>
+      <textarea id="grp-pref-txt" rows="3" oninput="this.dataset.dirty=1" style="width:100%;margin-top:6px;background:#17181F;color:inherit;border:1px solid #2c2f3d;border-radius:6px;padding:6px;font:inherit;font-size:12px"></textarea>
+      <button onclick="saveGroupPrefs(this)" title="Save these preferences. The next AI Review re-asks every case with them">Save Preferences</button>
+    </details>
   </div>
 
   <div id="col-bar" class="panel">
@@ -282,6 +286,7 @@ async function doAction(path,fid,extra,btn){
   }catch(e){toast('Error: '+e);}
   finally{if(btn) btn.disabled=false;}
 }
+function saveGroupPrefs(btn){delete document.getElementById('grp-pref-txt').dataset.dirty;doAction('/set_setting',null,'k=group_preferences&v='+encodeURIComponent(document.getElementById('grp-pref-txt').value.trim()),btn);}
 function toggleSetting(k,btn){const cur=lastData&&lastData.settings?lastData.settings[k]:false; doAction('/set_setting',null,'k='+encodeURIComponent(k)+'&v='+(cur?'false':'true'),btn);}
 function auditAct(p,btn){doAction(p,null,'audit_key='+encodeURIComponent(btn.dataset.key),btn);}
 function approveAiTask(btn){doAction('/ai_approve_task',null,'task_key='+encodeURIComponent(btn.dataset.tkey),btn);}
@@ -450,17 +455,18 @@ function renderTable(){
 
   if(curTab==='groups'){
     document.getElementById('grp-sum').textContent=lastData.groups_summary||'';
+    const pt=document.getElementById('grp-pref-txt'); if(pt&&document.activeElement!==pt&&lastData.settings&&lastData.settings.group_preferences!=null&&!pt.dataset.dirty) pt.value=lastData.settings.group_preferences;
     th.innerHTML='<tr><th>Series</th><th>Suggestion</th><th>Why</th><th>Actions</th></tr>';
-    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',main:'Collection poster/description',ai:'AI: move into collection'};
+    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',main:'Collection poster/description',ai:'AI: move into collection',ai_split:'AI: separate collection'};
     const rows=(lastData.rows||[]).filter(r=>!q||(r.title+' '+r.reason+' '+JSON.stringify(r.detail)).toLowerCase().includes(q));
     if(!rows.length){tb.innerHTML='<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">No suggestions. Click Check Groups to analyse your Shoko groups.</td></tr>';return;}
     tb.innerHTML=rows.map(r=>{const d=r.detail||{};
-      const sugg=r.kind==='main'?`Represent <b>${esc(d.to_name||'')}</b> with <b>${esc(d.series)}</b>`:(d.to_group?`<small class="dim">${esc(d.from_name||'')}</small> &rarr; <b>${esc(d.to_name||'')}</b>`:'<span class="dim">Move it by hand (no related collection)</span>');
+      const sugg=r.kind==='main'?`Represent <b>${esc(d.to_name||'')}</b> with <b>${esc(d.series)}</b>`:((d.to_group||d.own)?`<small class="dim">${esc(d.from_name||'')}</small> &rarr; <b>${esc(d.to_name||'')}</b>`:'<span class="dim">Move it by hand (no related collection)</span>');
       let acts='';
       if(r.status==='applied') acts=`<span class="b hi">Applied</span> <button data-k="${esc(r.fix_key)}" onclick="doAction('/groups_undo',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Put this series/collection back the way it was">Undo</button>`;
-      else{ if(r.kind==='main'||d.to_group) acts+=`<button class="ok" data-k="${esc(r.fix_key)}" onclick="doAction('/groups_apply',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Apply this change in Shoko (can be undone)">Apply</button>`;
+      else{ if(r.kind==='main'||d.to_group||d.own) acts+=`<button class="ok" data-k="${esc(r.fix_key)}" onclick="doAction('/groups_apply',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Apply this change in Shoko (can be undone)">Apply</button>`;
         acts+=`<button data-k="${esc(r.fix_key)}" onclick="doAction('/groups_dismiss',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Keep it as it is and stop suggesting this">Dismiss</button>`;}
-      const ai=d.ai?`<br><span class="b ${d.ai.action==='move'?'newb':'md'}" title="AI verdict (confidence)">AI ${d.ai.confidence}%: ${d.ai.action==='move'?'move':'keep'}</span> <small>${esc(d.ai.reason||'')}</small>`:'';
+      const ai=d.ai?`<br><span class="b ${d.ai.action!=='keep'?'newb':'md'}" title="AI verdict (confidence)">AI ${d.ai.confidence}%: ${d.ai.action==='move'?'move':(d.ai.action==='own'?'separate':'keep')}</span> <small>${esc(d.ai.reason||'')}</small>`:'';
       return `<tr><td><b>${esc(r.title)}</b><br><span class="b ${r.safe?'hi':'md'}">${r.safe?'Safe':'Review'}</span> <span class="b newb">${esc(kLbl[r.kind]||r.kind)}</span></td><td>${sugg}</td><td><small>${esc(r.reason)}</small>${ai}</td><td class="acts">${acts}</td></tr>`;}).join('');
     return;
   }

@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "9.4"
+VERSION = "9.5"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -47,7 +47,7 @@ ANIME_IDS_PATH = "/data/anime_ids.json"
 ANIME_IDS_URL = "https://raw.githubusercontent.com/Kometa-Team/Anime-IDs/master/anime_ids.json"
 
 TIER1_SOURCES = {"AniBridge+Arr", "Override+Arr", "IDs+Arr", "IDs+Arr ±1d", "Arr Title", "Auto-Import+Arr"}
-ALLOWED_SETTINGS = {"auto_approve_tier1", "auto_blocklist_arr", "auto_sort_groups"}
+ALLOWED_SETTINGS = {"auto_approve_tier1", "auto_blocklist_arr", "auto_sort_groups", "group_preferences"}
 
 scan_lock = threading.Lock()
 audit_lock = threading.Lock()
