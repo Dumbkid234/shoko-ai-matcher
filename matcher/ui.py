@@ -587,8 +587,8 @@ async function poll(){
     document.getElementById('st-last').textContent='Last: '+(st.last_run||'Never');
     document.getElementById('st-av').textContent='AVDump: '+lastData.avdump;
     const vp=document.getElementById('st-vram');
-    vp.textContent=`VRAM: ~${st.jf_vram_mb}/${lastData.vram_limit_mb} MiB (${st.jf_transcodes} vid)`;
-    vp.className='pill'+(st.paused_vram?' paused':'');
+    if(st.jf_auth_error){vp.textContent='VRAM: Jellyfin key rejected';vp.className='pill fail';vp.title='Jellyfin answered 401/403, so GPU yielding during transcodes is OFF. Check JELLYFIN_API_KEY (Jellyfin Dashboard > API Keys). Retries every 10 minutes.';}
+    else{vp.textContent=`VRAM: ~${st.jf_vram_mb}/${lastData.vram_limit_mb} MiB (${st.jf_transcodes} vid)`;vp.className='pill'+(st.paused_vram?' paused':'');vp.title='Estimated GPU memory used by Jellyfin video transcodes vs the pause threshold';}
     const eb=document.getElementById('errbox');
     if(st.last_error){eb.textContent=st.last_error;eb.style.display='block';}else{eb.style.display='none';}
     const a1=!!(lastData.settings&&lastData.settings.auto_approve_tier1), bl=!!(lastData.settings&&lastData.settings.auto_blocklist_arr);

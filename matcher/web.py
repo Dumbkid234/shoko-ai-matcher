@@ -22,7 +22,7 @@ def _get_avdump_info():
             return f"{'Installed' if avs.get('Installed') else 'Not Installed'} (active={len(avs.get('Sessions') or [])})"
         except Exception:
             return "unknown"
-    return config.ttl_cached("avdump_status", 5.0, _fetch)
+    return config.ttl_cached("avdump_status", 60.0, _fetch)
 
 
 def _manual_link_rows():
@@ -113,7 +113,7 @@ def run_health_check():
         _probe("Jellyfin", lambda: f"Connected (VRAM ~{clients.check_jellyfin_vram(force=True)[0]} MiB)")
     if config.SEARXNG_URL:
         _probe("SearXNG", lambda: f"OK ({len(http_pool.http_json('GET', f'{config.SEARXNG_URL}/search?q=anime&format=json', timeout=6).get('results') or [])} results)")
-    _probe("SeaDex (releases.moe)", lambda: f"OK ({len(http_pool.http_json('GET', 'https://releases.moe/api/collections/entries/records?perPage=1', timeout=6).get('items') or [])} record)")
+    _probe("SeaDex", lambda: f"OK ({len(http_pool.http_json('GET', 'https://seadex.moe/api/collections/entries/records?perPage=1', timeout=6).get('items') or [])} record)")
 
     mounts = {}
     for mp in ["/data"] + config.MEDIA_PATHS:

@@ -60,7 +60,7 @@ def _service_of(host, port):
     h = (host or "").lower()
     if "anilist" in h:
         return "anilist"
-    if "releases.moe" in h:
+    if "releases.moe" in h or "seadex" in h:
         return "seadex"
     if "github" in h:
         return "github"
@@ -69,6 +69,8 @@ def _service_of(host, port):
 
 def _path_template(path):
     p = (path or "/").split("?", 1)[0]
+    if "/PathEndsWith/" in p:                       # filename lookups: group them, don't list each title
+        p = p.split("/PathEndsWith/", 1)[0] + "/PathEndsWith/{name}"
     return _DIGITS.sub("{n}", p)[:80]
 
 

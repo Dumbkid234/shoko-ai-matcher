@@ -1550,7 +1550,7 @@ def run_ai_task_planner(only_title=None):
                 else:
                     resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
                         "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
-                        "options": {"temperature": 0.1, "num_ctx": 5120, "num_predict": 300},
+                        "options": {"temperature": 0.1, "num_ctx": config.LLM_NUM_CTX, "num_predict": 300},
                         "messages": [{"role": "user", "content": prompt}],
                     }, timeout=120)
                     txt = ((resp.get("message") or {}).get("content") or "").strip()
@@ -1927,16 +1927,21 @@ def _audit_duplicate_episode_groups(ep_groups, arr_idx, mapping_idx, cache, igno
                 if len(slots) == len(good) and len({s for s, _ in slots}) == 1:
                     is_complete_movie_split = True
             if not is_complete_movie_split:
-                good.sort(key=lambda x: x["ent"].get("size") or 0, reverse=True)
+                # Best slot match first (Violet Evergarden: S01E13 must beat a bigger S00 movie file), then size
+                good.sort(key=lambda x: (x["score"], x["ent"].get("size") or 0), reverse=True)
                 keeper = good[0]
                 for extra in good[1:]:
+                    same_slot = extra["tlbl"].split(" - ")[0] == keeper["tlbl"].split(" - ")[0]
+                    why = (f"Duplicate files linked to same Shoko episode ({ep_lbl}): keeping larger {keeper['fn'][:80]} or delete this extra copy."
+                           if same_slot else
+                           f"Two different slots hold {ep_lbl}: {keeper['tlbl']} matches it best (score {keeper['score']} vs {extra['score']}). This slot ({extra['tlbl']}) likely holds the wrong file; verify before deleting.")
                     hits.append({
                         "audit_key": f"dups:{extra['atype']}:{extra['ah']['arr_file_id']}",
                         "stage": "dup_same", "arr_type": extra["atype"], "severity": "warn",
                         "title": extra["ah"].get("title") or extra["fn"],
                         "target_label": extra["tlbl"],
                         "actual_label": f"Duplicate of: {keeper['fn']} || Shoko: {shoko_series_name} (AniDB #{shoko_aid}) | {ep_lbl}",
-                        "reason": f"Duplicate files linked to same Shoko episode ({ep_lbl}): keeping larger {keeper['fn'][:80]} or delete this extra copy.",
+                        "reason": why,
                         "arr_file_id": int(extra["ah"]["arr_file_id"]), "shoko_file_id": extra["ent"]["fid"],
                     })
     return hits
@@ -2052,7 +2057,7 @@ def run_arr_audit(full_library=False, arr_idx=None, cache=None):
         mappings.MAPPINGS.refresh_if_needed()
         mapping_idx = mappings.MAPPINGS
         arr_idx = arr_idx or clients.ArrIndex(load_history=(not full_library))
-        cache = cache or clients.ScanCache(max_entries=250 if full_library else 0)
+        cache = cache or clients.ScanCache(max_entries=3000 if full_library else 0)
         ignored_titles = _ignored_audit_titles()
 
         checked, found = 0, 0
@@ -2063,7 +2068,7 @@ def run_arr_audit(full_library=False, arr_idx=None, cache=None):
             ep_groups = {}
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
                 while True:
-                    qs = urllib.parse.urlencode([("include", "XRefs"), ("include", "AbsolutePaths"), ("pageSize", 100), ("page", page)])
+                    qs = urllib.parse.urlencode([("include", "XRefs"), ("include", "AbsolutePaths"), ("pageSize", 250), ("page", page)])
                     data = http_pool.shoko_req("GET", f"/api/v3/File?{qs}", timeout=45)
                     batch = data.get("List", []) if isinstance(data, dict) else (data or [])
                     if not batch:
@@ -2094,7 +2099,7 @@ def run_arr_audit(full_library=False, arr_idx=None, cache=None):
                                 found += 1
                     total = data.get("Total", checked) if isinstance(data, dict) else checked
                     config.set_state(stage="audit_full", cur=checked, total=total, sub=f"Page {page} (4x parallel) • {found} mismatch(es) found", progress=f"Full *Arr Audit: {checked:,} / {total:,} files ({found} issue(s))")
-                    if checked >= total or len(batch) < 100:
+                    if checked >= total or len(batch) < 250:
                         break
                     if page % 5 == 0:
                         gc.collect()

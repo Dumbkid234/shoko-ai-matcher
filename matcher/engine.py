@@ -254,10 +254,13 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
                 all_eps.append((s, e))
 
     def ep_num_safe(e):
+        # Date-only matches against generic/TBA titles picked "Episode N+1" when AniDB's
+        # upcoming-episode dates were off (user undos: Secret Saint E12->13, Seven Knights E11->12).
+        # Without a real title match, the episode number must agree too, in every season.
         if is_s00 or parser.titles_genuinely_match(target_title, e["title"]):
             return True
-        if aep.get("season") == 1 and e.get("type") == "Episode" and e.get("number") is not None:
-            return e["number"] in (aep.get("episode"), aep.get("absolute"))
+        if e.get("type") == "Episode" and e.get("number") is not None:
+            return e["number"] in (aep.get("episode"), aep.get("absolute"), aep.get("scene_episode"), aep.get("scene_absolute"))
         return True
 
     def mk(s, e, conf, src, rsn, flag=""):
@@ -492,7 +495,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                 "model": config.OLLAMA_MODEL, "stream": False,
                 "think": (False if force_nothink else (turn < max_turns - 1)),
                 "keep_alive": "2m", "tools": turn_tools,
-                "options": {"temperature": 0.1, "num_ctx": 6144, "num_predict": 2048},
+                "options": {"temperature": 0.1, "num_ctx": config.LLM_NUM_CTX, "num_predict": 2048},
                 "messages": messages,
             },
             timeout=240,

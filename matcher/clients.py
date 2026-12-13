@@ -1,4 +1,5 @@
 """Service clients: Shoko v3, slim ArrIndex, Jellyfin VRAM, Ollama, AniList, SearXNG, SeaDex."""
+import collections
 import gc
 import os
 import re
@@ -13,7 +14,7 @@ class ScanCache:
     """Thread-safe per-scan memoization cache with hit/miss telemetry & optional cap."""
     def __init__(self, max_entries=0):
         self._lock = threading.Lock()
-        self._store = {}
+        self._store = collections.OrderedDict()   # LRU: evict least-recently used, not everything
         self.max_entries = int(max_entries)
         self.hits = {}
         self.misses = {}
@@ -23,12 +24,13 @@ class ScanCache:
         with self._lock:
             if key in self._store:
                 self.hits[cat] = self.hits.get(cat, 0) + 1
+                self._store.move_to_end(key)
                 return self._store[key]
         val = fn()
         with self._lock:
             if key not in self._store:
-                if self.max_entries and len(self._store) >= self.max_entries:
-                    self._store.clear()
+                while self.max_entries and len(self._store) >= self.max_entries:
+                    self._store.popitem(last=False)
                 self.misses[cat] = self.misses.get(cat, 0) + 1
                 self._store[key] = val
             return self._store[key]
@@ -66,12 +68,21 @@ class ScanCache:
                             e["has_file"] = True
 
 
+_jf_auth_fail_until = 0.0
+
+
 def check_jellyfin_vram(force=False):
     if not config.JELLYFIN_URL or not config.JELLYFIN_KEY:
         return 0, 0
+    if time.time() < _jf_auth_fail_until:
+        return 0, 0   # key was rejected recently: don't hammer Jellyfin, retry in a few minutes
     def _fetch():
+        global _jf_auth_fail_until
         try:
-            sessions = http_pool.http_json("GET", f"{config.JELLYFIN_URL}/Sessions", headers={"X-Emby-Token": config.JELLYFIN_KEY}, timeout=5) or []
+            # Jellyfin 12 disables the legacy X-Emby-Token header by default; use the current scheme
+            sessions = http_pool.http_json("GET", f"{config.JELLYFIN_URL}/Sessions", headers={
+                "Authorization": f'MediaBrowser Client="shoko-ai-matcher", Version="{config.VERSION}", Token="{config.JELLYFIN_KEY}"',
+            }, timeout=5) or []
             est_mb, vid_trans = 0, 0
             for s in sessions:
                 ti = s.get("TranscodingInfo")
@@ -79,9 +90,15 @@ def check_jellyfin_vram(force=False):
                     continue
                 vid_trans += 1
                 est_mb += 1100 if (ti.get("Width") or 0) > 1920 else 450
-            config.set_state(jf_vram_mb=est_mb, jf_transcodes=vid_trans)
+            config.set_state(jf_vram_mb=est_mb, jf_transcodes=vid_trans, jf_auth_error=False)
             return est_mb, vid_trans
-        except Exception:
+        except Exception as e:
+            if "HTTP 401" in str(e) or "HTTP 403" in str(e):
+                if not config.get_state_snapshot().get("jf_auth_error"):
+                    print("[WARN] Jellyfin rejected the API key (401/403): VRAM yielding is OFF until JELLYFIN_API_KEY is fixed")
+                    config.diag_log("JELLYFIN", "API key rejected (401/403): VRAM yielding disabled; retrying every 10 min")
+                config.set_state(jf_auth_error=True, jf_vram_mb=0, jf_transcodes=0)
+                _jf_auth_fail_until = time.time() + 600
             return 0, 0
     if force:
         return _fetch()
@@ -175,14 +192,14 @@ def searxng_search(query, mapping_idx=None, cache=None):
 
 
 def seadex_lookup(anilist_id, cache=None):
-    """Query SeaDex (releases.moe) for community-recommended release groups for an AniList ID."""
+    """Query SeaDex (seadex.moe) for community-recommended release groups for an AniList ID."""
     if not anilist_id:
         return []
     al_id = int(anilist_id)
     def _run():
         try:
             qs = urllib.parse.urlencode({"filter": f"(alID={al_id})", "expand": "trs", "perPage": 1})
-            data = http_pool.http_json("GET", f"https://releases.moe/api/collections/entries/records?{qs}", timeout=8)
+            data = http_pool.http_json("GET", f"https://seadex.moe/api/collections/entries/records?{qs}", timeout=8)
             items = data.get("items") or []
             if not items:
                 return []
@@ -498,7 +515,8 @@ class ArrIndex:
     def __init__(self, load_history=True):
         self.load_history = load_history
         self._ep_lock = threading.Lock()
-        self.sonarr_by_folder, self.sonarr_by_tvdb, self.sonarr_ep_cache = {}, {}, {}
+        self.sonarr_by_folder, self.sonarr_by_tvdb = {}, {}
+        self.sonarr_ep_cache = collections.OrderedDict()   # LRU per Sonarr series
         self.radarr_by_file, self.radarr_by_folder, self.radarr_by_imdb, self.radarr_by_tmdb = {}, {}, {}, {}
         self.radarr_hist_cache = {}
         self._load()
@@ -693,6 +711,8 @@ class ArrIndex:
         sid = series["id"]
         with self._ep_lock:
             cache_entry = self.sonarr_ep_cache.get(sid)
+            if cache_entry is not None:
+                self.sonarr_ep_cache.move_to_end(sid)
         if cache_entry is None:
             try:
                 efiles = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=20) or []
@@ -735,8 +755,8 @@ class ArrIndex:
                         ef_by_file[bn] = slim_ef
                 cache_entry = {"by_file": fname_map, "ef_by_file": ef_by_file, "ef_by_id": ef_by_id, "all_eps": eps, "hist": hidx}
                 with self._ep_lock:
-                    if not self.load_history and len(self.sonarr_ep_cache) >= 24:
-                        self.sonarr_ep_cache.clear()
+                    while not self.load_history and len(self.sonarr_ep_cache) >= 800:
+                        self.sonarr_ep_cache.popitem(last=False)
                     self.sonarr_ep_cache[sid] = cache_entry
             except Exception as e:
                 print(f"[WARN] Sonarr episode load failed for {sid}: {e}")

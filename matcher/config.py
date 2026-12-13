@@ -15,11 +15,13 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "8.2"
+VERSION = "8.3"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:8b")
+# Every LLM call uses the same context size: Ollama reloads the model whenever num_ctx changes
+LLM_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "8192"))
 # Sonarr / Radarr (SONARR_* / RADARR_*; legacy ANIME_SONARR_* / ANIME_RADARR_* still accepted)
 ANIME_SONARR_URL = (os.environ.get("SONARR_URL") or os.environ.get("ANIME_SONARR_URL") or "").rstrip("/")
 ANIME_SONARR_KEY = os.environ.get("SONARR_API_KEY") or os.environ.get("ANIME_SONARR_API_KEY") or ""

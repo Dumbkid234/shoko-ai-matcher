@@ -185,7 +185,7 @@ def investigate_arr_show(atype, title, items, remap_info, seadex_groups, cache=N
             msgs.append({"role": "user", "content": "Final turn: call submit_plan now with your verified conclusion."})
         resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
             "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
-            "options": {"temperature": 0.1, "num_ctx": 8192, "num_predict": 450},
+            "options": {"temperature": 0.1, "num_ctx": config.LLM_NUM_CTX, "num_predict": 450},
             "messages": msgs, "tools": tools,
         }, timeout=120)
         m = resp.get("message") or {}
@@ -258,7 +258,7 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
         )
         resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
             "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
-            "options": {"temperature": 0.05, "num_ctx": 4096, "num_predict": 180},
+            "options": {"temperature": 0.05, "num_ctx": config.LLM_NUM_CTX, "num_predict": 180},
             "messages": [{"role": "user", "content": prompt}],
         }, timeout=60)
         txt = ((resp.get("message") or {}).get("content") or "").strip()
@@ -297,7 +297,7 @@ def suggest_overrides_from_history():
     try:
         resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
             "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
-            "options": {"temperature": 0.1, "num_ctx": 6144, "num_predict": 700},
+            "options": {"temperature": 0.1, "num_ctx": config.LLM_NUM_CTX, "num_predict": 700},
             "messages": [{"role": "user", "content": prompt}],
         }, timeout=90)
         txt = ((resp.get("message") or {}).get("content") or "").strip()
@@ -341,7 +341,7 @@ def generate_library_triage(debug_report):
     try:
         resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
             "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
-            "options": {"temperature": 0.2, "num_ctx": 8192, "num_predict": 800},
+            "options": {"temperature": 0.2, "num_ctx": config.LLM_NUM_CTX, "num_predict": 800},
             "messages": [{"role": "user", "content": prompt}],
         }, timeout=120)
         return ((resp.get("message") or {}).get("content") or "No triage output.").strip()
