@@ -151,6 +151,7 @@ Click **Test**, then **Save**.
   - *Own show* (toggles): spin-off series with another cast (Railgun vs Index), remakes and alternate versions (Kanon 2002 vs 2006), alternate universes, parodies and crossovers.
   - *Keep Versions Together* (per collection, Collections view): remakes/alternate versions inside that collection stay one show, e.g. Fate/stay night 2006 + Unlimited Blade Works + Heaven's Feel.
   - Anything else is a matter of taste and goes to the AI, which is given these rules plus your own preferences.
+  - The AI's reference material: AniDB/AniList relations (with a glossary of what each relation means), TVDB via Sonarr, the opening of the English Wikipedia article (fetched directly; no SearXNG needed), r/anime's curated watch-order wiki when Reddit allows it, and SearXNG results limited to trusted anime sites. Everything is cached for 30 days; a source that fails is retried the next day. The Debug Report shows each source's status under `groups.sources`.
 - **Posters:** finds larger copies of the AniDB poster (TMDB/AniList), applies strong matches and pushes them to Jellyfin.
 - **Approved / AniDB Upgraded / Manual Links / Ignored:** the full audit trail, with 1-click Undo Link and graduation tracking.
 

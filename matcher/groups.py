@@ -31,6 +31,7 @@ import hashlib
 import json
 import re
 import time
+import urllib.parse
 
 from . import config, db, http_pool
 from .anidata import shoko_list_all
@@ -941,8 +942,131 @@ def _anilist_blurb(lib, sid):
 
 
 _TRUSTED = ("wikipedia.org", "animenewsnetwork.com", "anidb.net", "anilist.co", "myanimelist.net", "livechart.me",
-            "thetvdb.com", "fandom.com", "crunchyroll.com", "themoviedb.org", "anime-planet.com", "kitsu.app")
+            "thetvdb.com", "fandom.com", "crunchyroll.com", "themoviedb.org", "anime-planet.com", "kitsu.app", "chiaki.site")
+_TRUSTED_PATHS = ("reddit.com/r/anime/wiki",)   # r/anime's human-curated watch order guides (not the rest of Reddit)
 WEB_CACHE_DAYS = 30
+_UA = {"User-Agent": "shoko-ai-matcher (https://github.com/Dumbkid234/shoko-ai-matcher; self-hosted anime library tool)"}
+
+
+def _cached(key, fn, days=WEB_CACHE_DAYS):
+    """Small 30-day cache (web_cache table) shared by all outside sources. Failures are cached for a day."""
+    now = int(time.time())
+    with db.db_conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS web_cache (q TEXT PRIMARY KEY, results_json TEXT NOT NULL, at INTEGER NOT NULL)")
+        r = c.execute("SELECT results_json, at FROM web_cache WHERE q=?", (key,)).fetchone()
+    if r:
+        val = json.loads(r["results_json"])
+        failed = isinstance(val, dict) and val.get("_failed")
+        if now - r["at"] < (86400 if failed else days * 86400):
+            return None if failed else val
+    try:
+        val = fn()
+    except Exception as e:
+        config.diag_log("GROUPS", f"source unavailable ({key.split(':')[0]}): {str(e)[:120]}")
+        val = {"_failed": True}
+    with db.db_conn() as c:
+        c.execute("INSERT OR REPLACE INTO web_cache (q, results_json, at) VALUES (?, ?, ?)", (key, json.dumps(val), now))
+    return None if isinstance(val, dict) and val.get("_failed") else val
+
+
+def _get_json(url, timeout=15):
+    raw = http_pool.http_bytes("GET", url, headers=dict(_UA, Accept="application/json"), timeout=timeout)   # raises on 4xx/5xx
+    return json.loads(raw.decode("utf-8", "replace"))
+
+
+def wikipedia_intro(title):
+    """Opening paragraphs of the best-matching English Wikipedia article for an anime. Wikipedia's lead usually
+    says outright whether something is a sequel, spin-off, remake or set in the same universe. No SearXNG needed."""
+    def run():
+        qs = urllib.parse.urlencode({"action": "query", "format": "json", "redirects": 1, "generator": "search",
+                                     "gsrsearch": f"{title} anime", "gsrlimit": 3, "prop": "extracts", "exintro": 1,
+                                     "explaintext": 1, "exchars": 900})
+        pages = (_get_json(f"https://en.wikipedia.org/w/api.php?{qs}").get("query") or {}).get("pages") or {}
+        words = {w for w in _WORD.findall(title.lower()) if w not in _STOP and len(w) > 2}
+        best = []
+        for p in sorted(pages.values(), key=lambda p: p.get("index", 99)):
+            t, ext = p.get("title") or "", re.sub(r"\s+", " ", p.get("extract") or "").strip()
+            if ext and words & set(_WORD.findall(t.lower())):
+                best.append(f"Wikipedia '{t}': {ext[:700]}")
+        return best[:2]
+    return _cached(f"wiki:{title.lower()}", run)
+
+
+def _ranime_sections():
+    """r/anime's watch order wiki, split into franchise sections (fetched once, cached 30 days)."""
+    def run():
+        md = ""
+        for host in ("https://old.reddit.com", "https://www.reddit.com"):
+            try:
+                md = ((_get_json(f"{host}/r/anime/wiki/watch_order.json").get("data") or {}).get("content_md") or "")
+                if md:
+                    break
+            except Exception:
+                continue
+        if not md:
+            raise RuntimeError("r/anime wiki not reachable (Reddit may block this server)")
+        secs, cur, buf = {}, None, []
+        for line in md.splitlines():
+            m = re.match(r"\s*(?:#{1,4}\s*|\*\*)(.+?)(?:\*\*)?\s*$", line)
+            if m and len(m.group(1)) < 90 and not line.strip().startswith(("* ", "- ")):
+                if cur and buf:
+                    secs[cur] = "\n".join(buf)[:1500]
+                cur, buf = m.group(1).strip(" #*"), []
+            elif cur and line.strip():
+                buf.append(line.strip())
+        if cur and buf:
+            secs[cur] = "\n".join(buf)[:1500]
+        return secs
+    return _cached("ranime:watch_order", run) or {}
+
+
+def ranime_watch_order(*names):
+    """The r/anime watch order section for a franchise, if the wiki has one."""
+    secs = _ranime_sections()
+    if not secs:
+        return None
+    for n in names:
+        nt = _norm_title(n)
+        if len(nt) < 3:
+            continue
+        for head, body in secs.items():
+            h = _norm_title(head)
+            if h and (nt.startswith(h) or h.startswith(nt)) and len(h) >= 3:
+                return f"r/anime watch order '{head}': {body[:900]}"
+    return None
+
+
+def sources_status():
+    """For the Debug Report: what the AI's outside sources have returned lately (counts only, no content)."""
+    out = {"searxng": bool(config.SEARXNG_URL)}
+    try:
+        with db.db_conn() as c:
+            c.execute("CREATE TABLE IF NOT EXISTS web_cache (q TEXT PRIMARY KEY, results_json TEXT NOT NULL, at INTEGER NOT NULL)")
+            for name, pat in (("wikipedia", "wiki:%"), ("ranime_wiki", "ranime:%"), ("web_search", "%")):
+                rows = c.execute("SELECT results_json FROM web_cache WHERE q LIKE ? AND q NOT LIKE 'wiki:%' AND q NOT LIKE 'ranime:%'" if name == "web_search"
+                                 else "SELECT results_json FROM web_cache WHERE q LIKE ?", (pat,)).fetchall()
+                failed = sum(1 for r in rows if '"_failed"' in r["results_json"])
+                empty = sum(1 for r in rows if r["results_json"] in ("[]", "{}", "null"))
+                out[name] = {"cached": len(rows), "failed_today": failed, "nothing_found": empty}
+    except Exception as e:
+        out["error"] = str(e)[:120]
+    return out
+
+
+def outside_sources(lib, sid, gid=None):
+    """Reference material for the AI beyond Shoko's own data: Wikipedia's article lead and r/anime's watch order."""
+    out = {}
+    names = [lib.series[sid]["name"]] + ([lib.gname(gid)] if gid and lib.named(gid) else [])
+    try:
+        w = wikipedia_intro(re.sub(r"\s*\(\d{4}\)$", "", names[0]))
+        if w:
+            out["wikipedia"] = w
+        r = ranime_watch_order(*names)
+        if r:
+            out["ranime_watch_order"] = r
+    except Exception as e:
+        config.diag_log("GROUPS", f"outside sources failed: {str(e)[:120]}")
+    return out
 
 
 def _web(lib, sid, cache):
@@ -970,8 +1094,9 @@ def _web(lib, sid, cache):
             with db.db_conn() as c:
                 c.execute("INSERT OR REPLACE INTO web_cache (q, results_json, at) VALUES (?, ?, ?)", (q, json.dumps(hits), now))
         for h in hits:
-            dom = re.sub(r"^https?://(www\.)?|/.*$", "", h.get("url") or "")
-            if not any(dom.endswith(t) for t in _TRUSTED) or h.get("url") in seen:
+            dom = re.sub(r"^https?://(www\.|old\.)?|/.*$", "", h.get("url") or "")
+            path = re.sub(r"^https?://(www\.|old\.)?", "", h.get("url") or "")
+            if not (any(dom.endswith(t) for t in _TRUSTED) or path.startswith(_TRUSTED_PATHS)) or h.get("url") in seen:
                 continue
             seen.add(h.get("url"))
             out.append((0 if "wikipedia" in dom else 1, f"{dom}: {h.get('title', '')[:90]} - {h.get('snippet', '')[:220]}"))
@@ -1002,6 +1127,7 @@ def _case_context(lib, sid, kind, cands, why, split, cache=None):
     w = _web(lib, sid, cache)
     if w:
         ctx["web"] = w
+    ctx.update(outside_sources(lib, sid, S[sid]["group"]))
     return ctx
 
 
@@ -1012,7 +1138,15 @@ _PRINCIPLES = (
     "A collection the owner named may be themed on purpose (e.g. 'Alternate Universes') and hold unrelated shows; respect owner notes.\n"
     "SOURCES: each entry shows how Sonarr/Radarr (TVDB/TMDB, i.e. Western TV) lists it: entries in the same Sonarr show are its seasons "
     "and specials; a different Sonarr show is usually a different Western show. AniDB/AniList relations say how stories connect "
-    "(titles of related entries you don't own are included). Web snippets come from reliable anime sites; use them to confirm, not to invent.\n"
+    "(titles of related entries you don't own are included). Web snippets come from reliable anime sites; use them to confirm, not to invent. "
+    "'wikipedia' is the article's opening (it usually says outright: sequel, spin-off, remake, same universe); 'ranime_watch_order' is "
+    "r/anime's human-curated watch order for the franchise (entries listed in one order belong together; entries it lists as separate "
+    "or optional are their own show).\n"
+    "RELATION GLOSSARY (AniDB): sequel/prequel = direct continuation; side story = happens during the parent's story; same setting = same "
+    "world/timeline, different characters (same universe); alternative setting = same characters, different world/timeline (alternate "
+    "universe); alternative version = same characters and setting, story told again differently (remake/version/route); character/other "
+    "= shares characters, unrelated story; summary/full story = recap of the other. AniList SPIN_OFF = different leads; ALTERNATIVE = "
+    "another version.\n"
     "RULES: only state facts that appear in DATA (relations, AniList, TVDB, web). Never invent a sequel/prequel link; if DATA shows no "
     "link between a series and a collection, do not move it there. Prefer 'keep' when unsure. Follow THE OWNER'S PREFERENCES and past "
     "decisions over relation data.\n")
@@ -1179,9 +1313,12 @@ def _show_context(lib, gid):
         rows.append(r)
     g = lib.groups.get(gid) or {}
     cur = int(g.get("preferred") or g.get("main") or 0)
-    return {"show": lib.gname(gid), "group_id": gid, "named_by_owner": lib.named(gid), "owner_note": lib.note(gid) or None,
-            "current_representative": S[cur]["name"] if cur in S else None, "members": rows,
-            "other_collections": [_gdesc(lib, g2, 8) for g2, _ in outside.most_common(6)]}
+    ctx = {"show": lib.gname(gid), "group_id": gid, "named_by_owner": lib.named(gid), "owner_note": lib.note(gid) or None,
+           "current_representative": S[cur]["name"] if cur in S else None, "members": rows,
+           "other_collections": [_gdesc(lib, g2, 8) for g2, _ in outside.most_common(6)]}
+    if mem:
+        ctx.update(outside_sources(lib, cur if cur in S else mem[0], gid))
+    return ctx
 
 
 def ai_review_group(gid):
