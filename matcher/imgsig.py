@@ -98,6 +98,13 @@ def _extend(v, t):
 
 def jpeg_luma_dc(data):
     """-> (width, height, cols, rows, block means) for the first (luma) component."""
+    d = jpeg_dc(data)
+    return d["w"], d["h"], d["cols"], d["rows"], d["vals"]
+
+
+def jpeg_dc(data):
+    """Block means of every colour component: {'w','h','cols','rows','vals'} for luma (Y) plus 'chroma':
+    [(cols, rows, vals) for Cb, Cr] (empty for grayscale). Chroma is usually subsampled (fewer blocks)."""
     if data[:2] != b"\xff\xd8":
         raise ImageError("not a JPEG")
     pos, n = 2, len(data)
@@ -147,7 +154,9 @@ def jpeg_luma_dc(data):
                 c["pred"] = 0
             frame = {"w": w, "h": h, "comps": comps, "mcux": mcux, "mcuy": mcuy}
             comp_y = comps[0]
-            grid = [None] * (comp_y["bw"] * comp_y["bh"])
+            for c in comps:
+                c["grid"] = [None] * (c["bw"] * c["bh"])
+            grid = comp_y["grid"]
         elif marker in (0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
             raise ImageError("lossless/arithmetic JPEG not supported")
         elif marker == 0xC4:                                 # DHT
@@ -173,27 +182,26 @@ def jpeg_luma_dc(data):
             ss, se, ahal = seg[1 + 2 * ns], seg[2 + 2 * ns], seg[3 + 2 * ns]
             ah, al = ahal >> 4, ahal & 15
             chunks, pos = _unstuff(data, pos)
-            wanted = any(c is comp_y for c, _, _ in sc) and (not progressive or (ss == 0 and ah == 0))
+            wanted = any(not _done(c) for c, _, _ in sc) and (not progressive or (ss == 0 and ah == 0))
             if wanted:
-                _scan(frame, sc, chunks, restart, progressive, ss, se, al, dc_t, ac_t, grid, comp_y)
-                if all(v is not None for v in _real(grid, comp_y)):
-                    break   # every luma DC known: the rest of the file isn't needed
+                _scan(frame, sc, chunks, restart, progressive, ss, se, al, dc_t, ac_t)
+                if all(_done(c) for c in frame["comps"]):
+                    break   # every DC value known: the rest of the file isn't needed
     if not frame or grid is None:
         raise ImageError("no image data")
-    q0 = (qt.get(comp_y["tq"]) or 1)
-    vals = []
-    for by in range(comp_y["ch"]):
-        for bx in range(comp_y["cw"]):
-            v = grid[by * comp_y["bw"] + bx]
-            vals.append(128.0 + (v or 0) * q0 / 8.0)
-    return frame["w"], frame["h"], comp_y["cw"], comp_y["ch"], vals
+    def means(c):
+        q0 = qt.get(c["tq"]) or 1
+        return [128.0 + (c["grid"][by * c["bw"] + bx] or 0) * q0 / 8.0 for by in range(c["ch"]) for bx in range(c["cw"])]
+    chroma = [(c["cw"], c["ch"], means(c)) for c in frame["comps"][1:3] if _done(c)] if len(frame["comps"]) == 3 else []
+    return {"w": frame["w"], "h": frame["h"], "cols": comp_y["cw"], "rows": comp_y["ch"], "vals": means(comp_y), "chroma": chroma}
 
 
-def _real(grid, c):
-    return (grid[by * c["bw"] + bx] for by in range(c["ch"]) for bx in range(c["cw"]))
+def _done(c):
+    g = c["grid"]
+    return all(g[by * c["bw"] + bx] is not None for by in range(c["ch"]) for bx in range(c["cw"]))
 
 
-def _scan(frame, sc, chunks, restart, progressive, ss, se, al, dc_t, ac_t, grid, comp_y):
+def _scan(frame, sc, chunks, restart, progressive, ss, se, al, dc_t, ac_t):
     """Decode DC of every block in this scan (AC codes are skipped)."""
     interleaved = len(sc) > 1
     for c, _, _ in sc:
@@ -219,14 +227,12 @@ def _scan(frame, sc, chunks, restart, progressive, ss, se, al, dc_t, ac_t, grid,
                         for v in range(c["v"]):
                             for h in range(c["h"]):
                                 dc = _block(bits, c, td, ta, progressive, se, al, dc_t, ac_t)
-                                if c is comp_y:
-                                    grid[(my * c["v"] + v) * c["bw"] + mx * c["h"] + h] = dc
+                                c["grid"][(my * c["v"] + v) * c["bw"] + mx * c["h"] + h] = dc
                 else:
                     bx, by = u
                     c, td, ta = sc[0]
                     dc = _block(bits, c, td, ta, progressive, se, al, dc_t, ac_t)
-                    if c is comp_y:
-                        grid[by * c["bw"] + bx] = dc
+                    c["grid"][by * c["bw"] + bx] = dc
         except (ImageError, KeyError, IndexError):
             continue   # damaged chunk: keep what was read
 
@@ -281,6 +287,8 @@ def png_luma(data, max_side=96):
     step = max(1, max(w, h) // max_side)
     cols, rows = -(-w // step), -(-h // step)
     acc = [0.0] * (cols * rows)
+    acb = [0.0] * (cols * rows)
+    acr = [0.0] * (cols * rows)
     cnt = [0] * (cols * rows)
     prev = bytearray(stride)
     p = 0
@@ -312,15 +320,18 @@ def png_luma(data, max_side=96):
             if ctype == 3:
                 k = line[i] * 3
                 r, g, b = plte[k], plte[k + 1], plte[k + 2]
-                lum = 0.299 * r + 0.587 * g + 0.114 * b
             elif ch >= 3:
-                lum = 0.299 * line[i] + 0.587 * line[i + 1] + 0.114 * line[i + 2]
+                r, g, b = line[i], line[i + 1], line[i + 2]
             else:
-                lum = line[i]
+                r = g = b = line[i]
             j = ry * cols + x // step
-            acc[j] += lum
+            acc[j] += 0.299 * r + 0.587 * g + 0.114 * b
+            acb[j] += 128 - 0.168736 * r - 0.331264 * g + 0.5 * b      # JPEG's YCbCr, so both formats compare alike
+            acr[j] += 128 + 0.5 * r - 0.418688 * g - 0.081312 * b
             cnt[j] += 1
-    return w, h, cols, rows, [a / c if c else 0.0 for a, c in zip(acc, cnt)]
+    avg = lambda a: [x / c if c else 0.0 for x, c in zip(a, cnt)]
+    png_luma.chroma = [(cols, rows, avg(acb)), (cols, rows, avg(acr))] if ctype in (2, 3, 6) else []
+    return w, h, cols, rows, avg(acc)
 
 
 # ------------------------------------------------------------------------------------- fingerprints
@@ -347,20 +358,32 @@ def _resample(vals, cols, rows, x0, y0, x1, y1, gw=GW, gh=GH):
 
 
 def decode_map(data):
+    """-> dict(w, h, cols, rows, vals, chroma=[(cols, rows, vals) for Cb, Cr])."""
     if data[:2] == b"\xff\xd8":
-        return jpeg_luma_dc(data)
+        return jpeg_dc(data)
     if data[:8] == b"\x89PNG\r\n\x1a\n":
-        return png_luma(data)
+        w, h, cols, rows, vals = png_luma(data)
+        return {"w": w, "h": h, "cols": cols, "rows": rows, "vals": vals, "chroma": getattr(png_luma, "chroma", [])}
     raise ImageError("unsupported image format (JPEG/PNG only)")
 
 
+def _shrink(cols, rows, vals, mc=48, mr=72):
+    if cols * rows > mc * mr:
+        return mc, mr, _resample(vals, cols, rows, 0, 0, cols, rows, mc, mr)
+    return cols, rows, vals
+
+
 def signature(data):
-    """Brightness map of an image (bytes) -> {'w','h','cols','rows','map'} kept small enough to store."""
-    w, h, cols, rows, vals = decode_map(data)
-    if cols * rows > 48 * 72:          # keep stored maps small: pre-shrink big maps to 48 x 72
-        vals = _resample(vals, cols, rows, 0, 0, cols, rows, 48, 72)
-        cols, rows = 48, 72
-    return {"w": w, "h": h, "cols": cols, "rows": rows, "map": [round(v, 1) for v in vals]}
+    """Brightness map (+ colour maps) of an image (bytes), kept small enough to store."""
+    d = decode_map(data)
+    cols, rows, vals = _shrink(d["cols"], d["rows"], d["vals"])
+    sig = {"w": d["w"], "h": d["h"], "cols": cols, "rows": rows, "map": [round(v, 1) for v in vals]}
+    if len(d.get("chroma") or []) == 2:
+        sig["chroma"] = []
+        for cc, cr, cv in d["chroma"]:
+            cc, cr, cv = _shrink(cc, cr, cv, 24, 36)
+            sig["chroma"].append({"cols": cc, "rows": cr, "map": [round(v, 1) for v in cv]})
+    return sig
 
 
 def _z(v):
@@ -372,37 +395,98 @@ def _z(v):
 
 
 _CROPS = (0.0, 0.03, 0.06, 0.1)
+COLOUR_MIN_SD = 4.0      # a colour channel this flat (near-greyscale poster) says nothing: skip the colour check
+COLOUR_MIN_CORR = 0.55   # same artwork keeps its colour layout; below this the colours differ
+COLOUR_FAIL_CAP = 0.70   # ...and the match is capped under the review threshold
 
 
-def _variants(s):
-    """z-scored grids of the image under small crops: (left=right, top, bottom) fractions."""
-    cols, rows, vals = s["cols"], s["rows"], s["map"]
+def _params():
     out = []
     for cx in _CROPS[:3]:
         for top in _CROPS:
             for bot in _CROPS:
-                if top + bot > 0.16:
-                    continue
-                z = _z(_resample(vals, cols, rows, cols * cx, rows * top, cols * (1 - cx), rows * (1 - bot)))
-                if z:
-                    out.append(z)
+                if top + bot <= 0.16:
+                    out.append((cx, top, bot))
     return out
 
 
-def similarity(a, b):
-    """Best Pearson correlation of the two brightness maps when either or both are cropped a little (borders,
-    trimmed logo bands, slightly different framing). ~0.95+ = same artwork; different artwork stays below ~0.6."""
+_PARAMS = _params()
+
+
+def _crop(m, p, gw=GW, gh=GH):
+    cx, top, bot = p
+    cols, rows = m["cols"], m["rows"]
+    return _resample(m["map"], cols, rows, cols * cx, rows * top, cols * (1 - cx), rows * (1 - bot), gw, gh)
+
+
+def _variants(s):
+    """{crop params: z-scored grid} under small crops (left=right, top, bottom fractions)."""
+    out = {}
+    for p in _PARAMS:
+        z = _z(_crop(s, p))
+        if z:
+            out[p] = z
+    return out
+
+
+def _sd(g):
+    m = sum(g) / len(g)
+    return (sum((x - m) ** 2 for x in g) / len(g)) ** 0.5
+
+
+def _colour(a, b, pa, pb):
+    """Colour agreement at the crops that matched best -> (corr or None, why or None).
+    A colourful poster vs a greyscale/sepia copy is a mismatch; two near-greyscale posters can't be judged (None)."""
+    ca, cb = a.get("chroma"), b.get("chroma")
+    if not ca and not cb:
+        return None, None
+    grids_a = [_crop(m, pa, 6, 9) for m in (ca or [])]
+    grids_b = [_crop(m, pb, 6, 9) for m in (cb or [])]
+    vivid = lambda gs: (sum(_sd(g) for g in gs) / len(gs)) if gs else 0.0   # spread of colour across the poster
+    va, vb = vivid(grids_a), vivid(grids_b)
+    hi, lo = max(va, vb), min(va, vb)
+    if hi >= 2 * COLOUR_MIN_SD and lo < hi / 3:
+        return -1.0, "one is in colour, the other is greyscale/monochrome"
+    vals = []
+    for ga, gb in zip(grids_a, grids_b):
+        if _sd(ga) < COLOUR_MIN_SD or _sd(gb) < COLOUR_MIN_SD:
+            continue
+        za, zb = _z(ga), _z(gb)
+        if za and zb:
+            vals.append(sum(x * y for x, y in zip(za, zb)) / len(za))
+    if not vals:
+        return None, None
+    c = round(sum(vals) / len(vals), 3)
+    return c, (None if c >= COLOUR_MIN_CORR else "the colours differ")
+
+
+def compare(a, b):
+    """-> (score, details). Score = best brightness correlation over small crops of either image; if both posters
+    are colourful and their colour layout disagrees, the score is capped below the review threshold."""
     za = _z(_resample(a["map"], a["cols"], a["rows"], 0, 0, a["cols"], a["rows"]))
     zb = _z(_resample(b["map"], b["cols"], b["rows"], 0, 0, b["cols"], b["rows"]))
     if not za or not zb:
-        return 0.0
+        return 0.0, {"luma": 0.0}
     quick = sum(x * y for x, y in zip(za, zb)) / len(za)
     if quick < 0.4:
-        return round(quick, 3)    # clearly different artwork: skip the crop search (most pairs end here)
+        return round(quick, 3), {"luma": round(quick, 3)}   # clearly different artwork: skip the crop search
     va, vb = a.get("_v") or _variants(a), b.get("_v") or _variants(b)
     a["_v"], b["_v"] = va, vb   # reuse crop variants when the same image is compared again
     if not va or not vb:
-        return 0.0
-    n = len(va[0])
-    best = max(sum(x * y for x, y in zip(p, q)) for p in va for q in vb) / n
-    return round(best, 3)
+        return 0.0, {"luma": 0.0}
+    n = len(za)
+    best, bp = -1.0, (None, None)
+    for pa, p in va.items():
+        for pb, q in vb.items():
+            v = sum(x * y for x, y in zip(p, q))
+            if v > best:
+                best, bp = v, (pa, pb)
+    luma = round(best / n, 3)
+    col, why = _colour(a, b, *bp)
+    score = luma if not why else min(luma, COLOUR_FAIL_CAP)
+    return round(score, 3), {"luma": luma, "colour": col, **({"colour_mismatch": why} if why else {})}
+
+
+def similarity(a, b):
+    """Same artwork ~0.94+, different artwork stays under ~0.6 (see compare)."""
+    return compare(a, b)[0]

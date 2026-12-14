@@ -3,7 +3,8 @@
 AniDB posters are usually the right key visual but small (~240x340). The same artwork often exists in Shoko at
 TMDB resolution (1000x1500+), and AniList has a ~460px cover. For each Shoko series whose poster is still the
 AniDB one, every candidate is fingerprinted (imgsig: 8x8-block brightness maps, thumbnails only) and compared
-with the AniDB poster. Only the SAME artwork qualifies:
+with the AniDB poster. Only the SAME artwork qualifies (same brightness layout AND, for colour posters, the same colours; a
+greyscale/sepia or recoloured copy of the same layout doesn't count):
 
   similarity >= 0.90 and >= 1.5x the resolution   -> applied automatically (when Auto-Upgrade is on)
   0.72 .. 0.90                                     -> suggestion with both images side by side
@@ -132,13 +133,14 @@ def assess(sid, aid=None, v6_hint=None):
             if not url:
                 continue
             cs = _sig(url)
-            sim = imgsig.similarity(rs, cs)
+            sim, det = imgsig.compare(rs, cs)
             w, h = c.get("w"), c.get("h")
             if c.get("upload") and not w:            # AniList: real size of the cover that would be uploaded
                 big = _sig(c["url"])
                 w, h = big["w"], big["h"]
             gain = round((w or 0) / ref_w, 2) if w and ref_w else None
             scored.append({"key": c["key"], "source": c["source"], "w": w, "h": h, "lang": c.get("lang"), "sim": sim, "gain": gain,
+                           "colour": det.get("colour"), "colour_mismatch": det.get("colour_mismatch"),
                            "url": c.get("url") or c.get("remote") or c.get("shoko_path"), "probe": url, "upload": bool(c.get("upload")),
                            "preview": (_tmdb_thumb(c, "w342") if not c.get("upload") else c.get("probe")) or url,
                            "id": c.get("id"), "v6": c.get("v6")})
@@ -147,7 +149,8 @@ def assess(sid, aid=None, v6_hint=None):
     good = [s for s in scored if "sim" in s and s["sim"] >= REVIEW_SIM and (s["gain"] or 0) >= MIN_GAIN]
     detail = {"ref": {"key": ref["key"], "w": ref_w, "h": ref_h, "probe": ref_url, "id": ref.get("id"), "source": ref["source"]},
               "current": pref["key"] if pref else None, "v6": bool(v6),
-              "checked": sorted(({k: s.get(k) for k in ("source", "w", "sim", "lang", "error")} for s in scored), key=lambda s: -(s.get("sim") or -1))[:8]}
+              "checked": sorted(({k: s.get(k) for k in ("source", "w", "sim", "lang", "colour", "colour_mismatch", "error") if s.get(k) is not None}
+                                 for s in scored), key=lambda s: -(s.get("sim") or -1))[:8]}
     if not good:
         return "none", detail
     # same artwork first, then a language-neutral/Japanese version (same text as the AniDB scan), then resolution

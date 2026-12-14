@@ -486,7 +486,7 @@ function renderTable(){
         :`<button class="ok" onclick="doAction('/posters_apply',null,'sid=${sid}',this)" title="Make this Shoko's preferred poster and refresh it in Jellyfin (can be undone)">Apply</button><button onclick="doAction('/posters_dismiss',null,'sid=${sid}',this)" title="Keep the current poster; this series won't be suggested again">Dismiss</button>${alts?'<div style="margin-top:6px" class="dim" title="Other matching versions">'+alts+'</div>':''}`;
       return `<tr><td><b>${esc(r.name)}</b></td><td>${img('ref')}<br><small class="dim">${esc(ref.source||'AniDB')} ${ref.w||'?'}x${ref.h||'?'}</small></td>
         <td>${img('cand',d.applied?d.applied.key:'')}<br><small class="dim">${esc(b.source||'')} ${b.w||'?'}x${b.h||'?'}${b.lang?' · '+esc(b.lang):''}${b.gain?' · '+b.gain+'x':''}</small></td>
-        <td>${tier}<br><small title="Fingerprint similarity: 1.0 = identical brightness layout">similarity ${b.sim}</small></td><td class="acts">${acts}</td></tr>`;}).join('');
+        <td>${tier}<br><small title="Fingerprint similarity: 1.0 = identical brightness layout">similarity ${b.sim}</small>${b.colour!=null?`<br><small class="dim" title="Colour layout agreement (1.0 = identical colours)">colour ${b.colour}</small>`:'<br><small class="dim" title="Greyscale posters: compared on brightness only">colour n/a</small>'}</td><td class="acts">${acts}</td></tr>`;}).join('');
     return;
   }
   if(curTab==='groups'){
