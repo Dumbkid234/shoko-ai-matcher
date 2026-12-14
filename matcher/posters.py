@@ -54,8 +54,17 @@ def _norm_image(p):
     return d
 
 
+_remote_param = {"q": "?includeRemoteUrl=True"}   # Shoko v6: include each image's source URL (v5 ignores it)
+
+
 def series_posters(sid):
-    js = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}/Images?includeRemoteUrl=Always", timeout=20) or {}
+    try:
+        js = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}/Images{_remote_param['q']}", timeout=20) or {}
+    except RuntimeError as ex:
+        if "HTTP 400" not in str(ex) or not _remote_param["q"]:
+            raise
+        _remote_param["q"] = ""   # this Shoko doesn't know the parameter: ask without it from now on
+        js = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}/Images", timeout=20) or {}
     return [_norm_image(p) for p in (js.get("Posters") or [])]
 
 
@@ -175,11 +184,12 @@ def scan(batch=None, auto=None):
     now = int(time.time())
     with db.db_conn() as c:
         seen = {r["series_id"]: dict(r) for r in c.execute("SELECT series_id, status, checked_at FROM poster_upgrades")}
-    due = [sid for sid in series if sid not in seen
+    due = [sid for sid in series if sid not in seen or seen[sid]["status"] == "error"
            or (seen[sid]["status"] not in ("applied", "dismissed") and now - (seen[sid]["checked_at"] or 0) > RECHECK_DAYS * 86400)]
     due.sort(key=lambda x: (seen.get(x, {}).get("checked_at") or 0, x))
     todo = due[:batch]
     counts = {"candidate": 0, "none": 0, "custom": 0, "no_anidb": 0, "error": 0, "applied": 0}
+    first_error = None
     for n, sid in enumerate(todo, 1):
         name, aid = series[sid]
         if n % 10 == 1:
@@ -188,6 +198,7 @@ def scan(batch=None, auto=None):
             status, detail = assess(sid, aid)
         except Exception as ex:
             status, detail = "error", {"note": str(ex)[:200]}
+            first_error = first_error or f"{name}: {str(ex)[:160]}"
         counts[status] = counts.get(status, 0) + 1
         with db.db_conn() as c:
             c.execute("INSERT INTO poster_upgrades (series_id, name, status, detail_json, checked_at) VALUES (?, ?, ?, ?, ?) "
@@ -207,7 +218,8 @@ def scan(batch=None, auto=None):
         return True, summary
     summary = (f"Posters: checked {len(todo)} series: {counts['applied']} upgraded automatically, "
                f"{counts['candidate'] - counts['applied']} to review, {counts['none']} without a larger copy of the same artwork, "
-               f"{counts['custom']} already custom" + (f", {counts['error']} error(s)" if counts["error"] else "") + (f"; {left} more next run" if left else ""))
+               f"{counts['custom']} already custom" + (f", {counts['no_anidb']} without an AniDB poster" if counts["no_anidb"] else "")
+               + (f", {counts['error']} error(s), retried next run (first: {first_error})" if counts["error"] else "") + (f"; {left} more next run" if left else ""))
     _last.update(ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), summary=summary)
     config.diag_log("POSTERS", summary)
     config.set_state(progress=summary)
