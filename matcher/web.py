@@ -404,6 +404,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 msg = "Cleared resolved audit entries."
             elif self.path == "/posters_scan":
                 _, msg = jobs.submit("posters", "Find high-resolution posters (same artwork)", posters.scan)
+            elif self.path == "/posters_sync":
+                _, msg = jobs.submit("posters_sync", "Push upgraded posters to Jellyfin", lambda: (True, posters.push_to_jellyfin(force=True) or "Nothing to push"))
             elif self.path == "/posters_apply_strong":
                 _, msg = jobs.submit("posters_apply", "Apply strong poster matches", posters.apply_all_strong)
             elif self.path in ("/posters_apply", "/posters_undo", "/posters_dismiss"):

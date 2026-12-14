@@ -152,6 +152,7 @@ def assess(sid, aid=None, v6_hint=None):
                            "colour": det.get("colour"), "colour_mismatch": det.get("colour_mismatch"),
                            "url": c.get("url") or c.get("remote") or c.get("shoko_path"), "probe": url, "upload": bool(c.get("upload")),
                            "preview": (_tmdb_thumb(c, "w342") if not c.get("upload") else c.get("probe")) or url,
+                           "available": c.get("available", True),
                            "id": c.get("id"), "v6": c.get("v6")})
         except Exception as ex:
             scored.append({"key": c["key"], "source": c["source"], "error": str(ex)[:120]})
@@ -207,19 +208,21 @@ def scan(batch=None, auto=None):
         b = detail.get("best") if status == "candidate" else None
         if auto and b and b["sim"] >= AUTO_SIM and (b["gain"] or 0) >= MIN_GAIN:
             try:
-                apply(sid, auto=True)
+                apply(sid, auto=True, sync=False)
                 counts["applied"] += 1
             except Exception as ex:
                 print(f"[WARN] Poster auto-upgrade failed for {name}: {str(ex)[:160]}")
     left = max(0, len(due) - len(todo))
+    jf = push_to_jellyfin()          # everything applied but not yet confirmed in Jellyfin, incl. this run's upgrades
     if not todo:
-        summary = "Posters: every series was checked recently; nothing due (new series are checked on the next run)"
+        summary = "Posters: every series was checked recently; nothing due (new series are checked on the next run)" + (f". {jf}" if jf else "")
         _last.update(ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), summary=summary)
         return True, summary
     summary = (f"Posters: checked {len(todo)} series: {counts['applied']} upgraded automatically, "
                f"{counts['candidate'] - counts['applied']} to review, {counts['none']} without a larger copy of the same artwork, "
                f"{counts['custom']} already custom" + (f", {counts['no_anidb']} without an AniDB poster" if counts["no_anidb"] else "")
-               + (f", {counts['error']} error(s), retried next run (first: {first_error})" if counts["error"] else "") + (f"; {left} more next run" if left else ""))
+               + (f", {counts['error']} error(s), retried next run (first: {first_error})" if counts["error"] else "") + (f"; {left} more next run" if left else "")
+               + (f". {jf}" if jf else ""))
     _last.update(ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), summary=summary)
     config.diag_log("POSTERS", summary)
     config.set_state(progress=summary)
@@ -242,12 +245,27 @@ def _set_preferred(sid, img, v6):
         http_pool.shoko_req("PUT", f"/api/v3/Series/{sid}/Images/Poster", payload={"ID": int(iid), "Source": src}, timeout=30)
 
 
+def ensure_available(sid, key, v6):
+    """Shokofin only hands Jellyfin images that Shoko has downloaded. On Shoko v6 a listed TMDB poster may not be:
+    download it now. -> True when Shoko has the file (or can't tell: v5 lists only downloaded images)."""
+    if not v6 or not key or ":" in str(key):
+        return True
+    img = next((i for i in series_posters(sid) if i["key"] == key), None)
+    if img is None:
+        return False
+    if img.get("available", True):
+        return True
+    http_pool.shoko_req("POST", f"/api/v3/Image/Management/{key}/Download", timeout=120)
+    img = next((i for i in series_posters(sid) if i["key"] == key), None)
+    return bool(img and img.get("available", True))
+
+
 def _clear_preferred(sid, v6):
     path = f"/api/v3/Series/{sid}/Images/Primary/Default" if v6 else f"/api/v3/Series/{sid}/Images/Poster"
     http_pool.shoko_req("DELETE", path, timeout=30)
 
 
-def apply(sid, auto=False, key=None):
+def apply(sid, auto=False, key=None, sync=True):
     """Make the best (or the chosen) candidate Shoko's preferred poster, then refresh Jellyfin."""
     _ensure_tables()
     with db.db_conn() as c:
@@ -268,11 +286,13 @@ def apply(sid, auto=False, key=None):
                              headers={"apikey": config.SHOKO_KEY, "Content-Type": ctype}, body=body, timeout=60)
     else:
         _set_preferred(sid, best, v6)
+        if not ensure_available(sid, best["key"], v6):
+            print(f"[WARN] Posters: Shoko couldn't download the {best['source']} poster for '{r['name']}'; Jellyfin will keep the old one")
     undo = {"previous": d.get("current"), "v6": v6}
     with db.db_conn() as c:
         c.execute("UPDATE poster_upgrades SET status='applied', undo_json=?, detail_json=?, updated_at=CURRENT_TIMESTAMP WHERE series_id=?",
                   (json.dumps(undo), json.dumps(dict(d, applied=best, auto=auto)), int(sid)))
-    jf = refresh_jellyfin(sid)
+    jf = sync_jellyfin([int(sid)]) if sync else ""
     msg = f"'{r['name']}': poster upgraded to {best['source']} {best.get('w') or '?'}x{best.get('h') or '?'} (same artwork, {best['sim']:.2f})" + (f"; {jf}" if jf else "")
     config.diag_log("POSTERS", ("Auto: " if auto else "") + msg)
     return True, msg
@@ -290,7 +310,7 @@ def undo(sid):
         _clear_preferred(int(sid), u.get("v6"))
     with db.db_conn() as c:
         c.execute("UPDATE poster_upgrades SET status='dismissed', updated_at=CURRENT_TIMESTAMP WHERE series_id=?", (int(sid),))
-    refresh_jellyfin(sid)
+    sync_jellyfin([int(sid)], mark=False)
     return True, f"'{r['name']}': back to the {(d.get('ref') or {}).get('source') or 'previous'} poster (won't be suggested again)"
 
 
@@ -307,42 +327,129 @@ def apply_all_strong():
     done = 0
     for sid in rows:
         try:
-            done += int(apply(sid)[0])
+            done += int(apply(sid, sync=False)[0])
         except Exception as ex:
             print(f"[WARN] Poster upgrade {sid} failed: {str(ex)[:120]}")
-    return True, f"Upgraded {done} poster(s) with a strong same-artwork match"
+    jf = push_to_jellyfin()
+    return True, f"Upgraded {done} poster(s) with a strong same-artwork match" + (f". {jf}" if jf else "")
 
 
 # ------------------------------------------------------------------------------------------- Jellyfin
-_jf_map = {"at": 0, "by_series": {}}
+_jf_map = {"at": 0, "by_series": {}, "by_group": {}}
 
 
 def _jf_headers():
     return {"Authorization": f'MediaBrowser Client="shoko-ai-matcher", Version="{config.VERSION}", Token="{config.JELLYFIN_KEY}"'}
 
 
-def refresh_jellyfin(sid):
-    """Re-pull images for the Jellyfin items Shokofin made from this Shoko series (show/season/movie)."""
-    if not config.JELLYFIN_URL or not config.JELLYFIN_KEY or db.get_setting("poster_jf_refresh", "true").lower() == "false":
+def _jf_enabled():
+    return bool(config.JELLYFIN_URL and config.JELLYFIN_KEY) and db.get_setting("poster_jf_refresh", "true").lower() != "false"
+
+
+def _clear_shokofin_cache():
+    """Shokofin keeps Shoko's answers up to 2 hours: run its 'Clear Plugin Cache' task so the refresh sees the new
+    preferred poster. -> True when the task ran (or wasn't needed)."""
+    try:
+        tasks = http_pool.http_json("GET", f"{config.JELLYFIN_URL}/ScheduledTasks", headers=_jf_headers(), timeout=20) or []
+        t = next((t for t in tasks if t.get("Key") == "ShokoClearPluginCache"), None)
+        if not t:
+            return False
+        http_pool.http_bytes("POST", f"{config.JELLYFIN_URL}/ScheduledTasks/Running/{t['Id']}", headers=_jf_headers(), timeout=20)
+        for _ in range(30):
+            time.sleep(1)
+            st = http_pool.http_json("GET", f"{config.JELLYFIN_URL}/ScheduledTasks/{t['Id']}", headers=_jf_headers(), timeout=10) or {}
+            if st.get("State") == "Idle":
+                return True
+        return True
+    except Exception as ex:
+        print(f"[WARN] Posters: couldn't clear Shokofin's cache ({str(ex)[:100]}); Jellyfin may show the old poster for up to 2 hours")
+        return False
+
+
+def _jf_items(sids):
+    if time.time() - _jf_map["at"] > 600:
+        js = http_pool.http_json("GET", f"{config.JELLYFIN_URL}/Items?Recursive=true&IncludeItemTypes=Series,Season,Movie,BoxSet"
+                                 "&Fields=ProviderIds&EnableImages=false&EnableUserData=false", headers=_jf_headers(), timeout=90) or {}
+        by, byg = {}, {}
+        for it in js.get("Items") or []:
+            pids = it.get("ProviderIds") or {}
+            for key, dest in (("Shoko Series", by), ("Shoko Group", byg)):
+                for x in str(pids.get(key) or "").split(","):
+                    if x.strip().isdigit():
+                        dest.setdefault(int(x), []).append(it["Id"])
+        _jf_map.update(at=time.time(), by_series=by, by_group=byg)
+    out = {}
+    for sid in sids:
+        ids = list(_jf_map["by_series"].get(int(sid), []))
+        # Shoko Group structure: the Jellyfin show is the group and takes its poster from the group's main series
+        try:
+            g = (http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}", timeout=10) or {}).get("IDs") or {}
+            for gid in {g.get("ParentGroup"), g.get("TopLevelGroup")} - {None}:
+                ids += [i for i in _jf_map["by_group"].get(int(gid), []) if i not in ids]
+        except Exception:
+            pass
+        out[sid] = ids
+    return out
+
+
+def sync_jellyfin(sids, mark=True):
+    """Clear Shokofin's cache once, then make Jellyfin re-pull the images of these series' items."""
+    if not sids or not _jf_enabled():
         return ""
     try:
-        if time.time() - _jf_map["at"] > 600:
-            js = http_pool.http_json("GET", f"{config.JELLYFIN_URL}/Items?Recursive=true&IncludeItemTypes=Series,Season,Movie,BoxSet"
-                                     "&Fields=ProviderIds&EnableImages=false&EnableUserData=false", headers=_jf_headers(), timeout=60) or {}
-            by = {}
-            for it in js.get("Items") or []:
-                v = (it.get("ProviderIds") or {}).get("Shoko Series")
-                for x in str(v or "").split(","):
-                    if x.strip().isdigit():
-                        by.setdefault(int(x), []).append(it["Id"])
-            _jf_map.update(at=time.time(), by_series=by)
-        ids = _jf_map["by_series"].get(int(sid), [])
-        for iid in ids:
-            http_pool.http_bytes("POST", f"{config.JELLYFIN_URL}/Items/{iid}/Refresh?Recursive=false&MetadataRefreshMode=Default"
-                                 "&ImageRefreshMode=FullRefresh&ReplaceAllImages=true&ReplaceAllMetadata=false", headers=_jf_headers(), timeout=30)
-        return f"Jellyfin refreshing {len(ids)} item(s)" if ids else "not found in Jellyfin yet (it will show after the next metadata refresh)"
+        cleared = _clear_shokofin_cache()
+        items = _jf_items(sids)
+        n_items, missing = 0, 0
+        for sid, ids in items.items():
+            for iid in ids:
+                http_pool.http_bytes("POST", f"{config.JELLYFIN_URL}/Items/{iid}/Refresh?Recursive=false&MetadataRefreshMode=Default"
+                                     "&ImageRefreshMode=FullRefresh&ReplaceAllImages=true&ReplaceAllMetadata=false", headers=_jf_headers(), timeout=30)
+                n_items += 1
+            missing += 0 if ids else 1
+            if mark and not ids:   # not in Jellyfin (yet): try again tomorrow, don't clear Shokofin's cache every run
+                with db.db_conn() as c:
+                    r = c.execute("SELECT detail_json FROM poster_upgrades WHERE series_id=?", (int(sid),)).fetchone()
+                    if r:
+                        d = json.loads(r["detail_json"])
+                        d["sync_missing"] = int(time.time())
+                        c.execute("UPDATE poster_upgrades SET detail_json=? WHERE series_id=?", (json.dumps(d), int(sid)))
+            if mark and ids:
+                with db.db_conn() as c:
+                    r = c.execute("SELECT detail_json FROM poster_upgrades WHERE series_id=?", (int(sid),)).fetchone()
+                    if r:
+                        d = json.loads(r["detail_json"])
+                        d["synced"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                        c.execute("UPDATE poster_upgrades SET detail_json=? WHERE series_id=?", (json.dumps(d), int(sid)))
+        return (f"Jellyfin: refreshing {n_items} item(s)" + ("" if cleared else " (Shokofin cache not cleared: may take up to 2 h)")
+                + (f"; {missing} series not found in Jellyfin" if missing else ""))
     except Exception as ex:
         return f"Jellyfin refresh failed ({str(ex)[:80]})"
+
+
+def push_to_jellyfin(force=False):
+    """Upgrades applied but not yet confirmed in Jellyfin: make sure Shoko has the file, then refresh them together."""
+    _ensure_tables()
+    with db.db_conn() as c:
+        rows = [(r["series_id"], json.loads(r["detail_json"])) for r in c.execute(
+            "SELECT series_id, detail_json FROM poster_upgrades WHERE status='applied'")]
+    todo = []
+    for sid, d in rows:
+        if not force and (d.get("synced") or time.time() - (d.get("sync_missing") or 0) < 86400):
+            continue
+        a = d.get("applied") or {}
+        try:
+            if not a.get("upload") and not ensure_available(sid, a.get("key"), d.get("v6")):
+                print(f"[WARN] Posters: series {sid}: Shoko couldn't download the chosen poster")
+                continue
+        except Exception as ex:
+            print(f"[WARN] Posters: series {sid}: {str(ex)[:120]}")
+            continue
+        todo.append(sid)
+    return sync_jellyfin(todo) if todo else ""
+
+
+def refresh_jellyfin(sid):
+    return sync_jellyfin([int(sid)])
 
 
 # -------------------------------------------------------------------------------------------- views
