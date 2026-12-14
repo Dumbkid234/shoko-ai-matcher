@@ -11,7 +11,8 @@ ANILIST_URL = "https://graphql.anilist.co"
 CACHE_DAYS = 7
 _QUERY = """query ($ids: [Int], $page: Int) { Page(page: $page, perPage: 50) { media(id_in: $ids, type: ANIME) {
   id format episodes status genres description(asHtml: false) startDate { year month day } title { romaji english }
-  relations { edges { relationType node { id type format } } } } } }"""
+  relations { edges { relationType node { id type format startDate { year } title { romaji english } } } } } } }"""
+_SCHEMA = 2   # bump when _QUERY gains fields: older cache entries are refetched
 
 _kometa = {"mtime": None, "by_aid": {}, "aid_by_anilist": {}}
 
@@ -71,10 +72,16 @@ def anilist_fetch(ids):
     now, out, need = int(time.time()), {}, []
     with db.db_conn() as c:
         c.execute("CREATE TABLE IF NOT EXISTS anilist_cache (id INTEGER PRIMARY KEY, data_json TEXT NOT NULL, fetched_at INTEGER NOT NULL)")
-        for i in ids:
-            r = c.execute("SELECT data_json, fetched_at FROM anilist_cache WHERE id=?", (i,)).fetchone()
-            if r and now - r["fetched_at"] < CACHE_DAYS * 86400:
-                out[i] = json.loads(r["data_json"])
+        rows = {}
+        for k in range(0, len(ids), 500):   # one query per 500 ids instead of one per id
+            part = ids[k:k + 500]
+            for r in c.execute(f"SELECT id, data_json, fetched_at FROM anilist_cache WHERE id IN ({','.join('?' * len(part))})", part):
+                rows[r["id"]] = r
+        for i in dict.fromkeys(ids):
+            r = rows.get(i)
+            m = json.loads(r["data_json"]) if r and now - r["fetched_at"] < CACHE_DAYS * 86400 else None
+            if m and m.get("_v") == _SCHEMA:
+                out[i] = m
             else:
                 need.append(i)
     for k in range(0, len(need), 50):
@@ -85,6 +92,7 @@ def anilist_fetch(ids):
                 media = ((res.get("data") or {}).get("Page") or {}).get("media") or []
                 with db.db_conn() as c:
                     for m in media:
+                        m["_v"] = _SCHEMA
                         out[int(m["id"])] = m
                         c.execute("INSERT OR REPLACE INTO anilist_cache (id, data_json, fetched_at) VALUES (?, ?, ?)", (int(m["id"]), json.dumps(m), now))
                 break
@@ -94,8 +102,20 @@ def anilist_fetch(ids):
                     continue
                 print(f"[WARN] AniList batch failed: {str(ex)[:120]}")
                 break
-        time.sleep(2.1)   # stay under AniList's degraded limit of 30 requests/minute
+        if k + 50 < len(need):
+            time.sleep(2.1)   # stay under AniList's degraded limit of 30 requests/minute
     return out
+
+
+def anilist_related(m, limit=14):
+    """AniList relations of one entry as readable lines, titles included (also for entries you don't own)."""
+    out = []
+    for e in ((m.get("relations") or {}).get("edges") or []):
+        nd = e.get("node") or {}
+        if nd.get("type") not in (None, "ANIME"):
+            continue
+        out.append(f"{e.get('relationType')}: {anilist_title(nd)} ({nd.get('format') or '?'}, {(nd.get('startDate') or {}).get('year') or '?'})")
+    return out[:limit]
 
 
 def anilist_title(m):

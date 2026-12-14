@@ -45,13 +45,38 @@ LABELS = {"allowdissimilartitleexclusion": "Dissimilar Titles", "samesetting": "
           "prequel": "Prequel", "sequel": "Sequel", "parentstory": "Parent Story", "sidestory": "Side Story", "fullstory": "Full Story", "summary": "Summary"}
 _SERIES_TYPES = {"tv", "tvseries", "web", "1", "5"}
 _MAIN_WORTHY = {"tv", "tvseries", "web", "ova", "1", "5", "2"}          # can represent a show
-_MINOR_TYPES = {"movie", "tvspecial", "musicvideo", "other", "unknown", ""}
 _REVERSE = {"prequel": "sequel", "sequel": "prequel", "sidestory": "parentstory", "parentstory": "sidestory",
             "fullstory": "summary", "summary": "fullstory"}
 _SECONDARY = {"alternativesetting", "alternativeversion", "samesetting", "character", "other"}
 _ALL_REL = STRONG | _SECONDARY
 _TITLE_NOISE = re.compile(r"[^\w\s]|\d|gekijouban|the animation|the movie", re.I)
 _RANK = {"strong": 3, "opinion": 2, "loose": 1}
+# How separate two linked entries are, Western-TV wise (low = same show). Hard rules act on these.
+_CAT_ORDER = {"continuity": 0, "newshow": 1, "spinoff": 2, "remake": 3, "crossover": 4}
+_AL_CAT = {"SPIN_OFF": "spinoff", "ALTERNATIVE": "remake", "CHARACTER": "crossover", "OTHER": "crossover"}
+_CAT_TXT = {"spinoff": "spin-offs are separate shows", "remake": "remakes are separate shows", "crossover": "crossovers and loosely related shows stay separate"}
+RULES = {"spinoff": "group_rule_spinoffs", "remake": "group_rule_remakes", "crossover": "group_rule_crossovers"}
+
+
+def _rel_cat(r, k):
+    if r == "alternativeversion":
+        return "remake"
+    if r in _SECONDARY:
+        return "crossover"
+    if r in ("sidestory", "parentstory") and k == "opinion":
+        return "spinoff"
+    return "continuity"
+
+
+def _worst(*cats):
+    return max(cats, key=lambda c: _CAT_ORDER.get(c, 0))
+
+
+def hard_rules():
+    """Your taste rules the AI can't overrule (default on)."""
+    return {cat: db.get_setting(key, "true").lower() != "false" for cat, key in RULES.items()}
+
+
 _AL_KIND = {"SEQUEL": "strong", "PREQUEL": "strong", "SUMMARY": "strong", "COMPILATION": "strong", "CONTAINS": "strong",
             "PARENT": "strong", "SIDE_STORY": "strong", "SPIN_OFF": "opinion", "ALTERNATIVE": "opinion", "CHARACTER": "loose", "OTHER": "loose"}
 
@@ -167,6 +192,13 @@ def _ensure_tables():
         c.execute("CREATE TABLE IF NOT EXISTS group_settings (group_id INTEGER PRIMARY KEY, name TEXT, note TEXT DEFAULT '', locked INTEGER DEFAULT 0, "
                   "updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
         c.execute("CREATE TABLE IF NOT EXISTS series_pins (series_id INTEGER PRIMARY KEY, name TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        c.execute("CREATE TABLE IF NOT EXISTS group_state (series_id INTEGER PRIMARY KEY, group_id INTEGER, group_name TEXT, series_name TEXT)")
+        c.execute("CREATE TABLE IF NOT EXISTS group_app_moves (series_id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        for col in ("series_ids", "group_names"):   # what a decision was about, for picking relevant memories
+            try:
+                c.execute(f"ALTER TABLE group_feedback ADD COLUMN {col} TEXT DEFAULT ''")
+            except Exception:
+                pass
 
 
 def _house_rules():
@@ -199,7 +231,8 @@ class Library:
                 k = self.kom["by_aid"].get(aid) or {}
                 self.series[int(ids["ID"])] = {"id": int(ids["ID"]), "aid": aid, "name": s.get("Name") or f"Series #{ids['ID']}",
                                                "group": int(ids.get("ParentGroup") or 0), "top": int(ids.get("TopLevelGroup") or 0),
-                                               "tvdb": k.get("tvdb_id"), "tvdb_season": k.get("tvdb_season"), "anilist": k.get("anilist_id")}
+                                               "tvdb": k.get("tvdb_id"), "tvdb_season": k.get("tvdb_season"), "anilist": k.get("anilist_id"),
+                                               "tmdb_movie": k.get("tmdb_movie_id")}
         self.groups = {}
         # includeEmpty: Shoko hides groups whose series have no files yet; they still exist and hold series
         for g in shoko_list_all("/api/v3/Group", "&topLevelOnly=false&includeEmpty=true"):
@@ -224,6 +257,7 @@ class Library:
         self.house, self.pins = _house_rules()
         self._load_relations()
         self.al_links = {}
+        self.al_cat = {}
 
     def _add_group(self, g):
         ids = g.get("IDs") or {}
@@ -263,6 +297,7 @@ class Library:
                     failed += 1
             self.stats["relations"] = f"{n} AniDB relations (per series; bulk failed: {str(ex)[:60]}; {failed} series failed)"
         self.edges = collections.defaultdict(dict)   # sid -> {sid: kind}
+        self.cat = collections.defaultdict(dict)     # sid -> {sid: continuity|newshow|spinoff|remake|crossover}
         self.rtypes = collections.defaultdict(dict)  # sid -> {sid: label}
         for a, nb in aadj.items():
             s1 = by_aid.get(a)
@@ -271,7 +306,10 @@ class Library:
             for b, (r, k) in nb.items():
                 s2 = by_aid.get(b)
                 if s2 and s2 != s1:
-                    self._edge(s1, s2, self._western(s1, s2, k), LABELS.get(r, r))
+                    kw = self._western(s1, s2, k)
+                    cat = "newshow" if (kw != k and _rel_cat(r, k) == "continuity") else _rel_cat(r, k)
+                    rr = _REVERSE.get(r, r)
+                    self._edge(s1, s2, kw, LABELS.get(r, r), cat, LABELS.get(rr, rr))
         # Bridges: season 2 -> film you don't own -> season 3 is still one story. Walk through up to two
         # entries you don't own (continuity only for the second hop); the link is as weak as its weakest step.
         bridged = 0
@@ -287,9 +325,12 @@ class Library:
                         kk = min(k, k2, key=lambda z: _RANK[z])
                         s2 = by_aid.get(b)
                         if s2 and s2 != s1:
-                            kk = self._western(s1, s2, kk)
-                            lbl = f"{LABELS.get(r, r)} → {LABELS.get(r2, r2)} via AniDB #{', #'.join(map(str, path))} (not in your library)"
-                            bridged += self._edge(s1, s2, kk, lbl)
+                            kw = self._western(s1, s2, kk)
+                            cat = _worst(_rel_cat(r, k), _rel_cat(r2, k2), "newshow" if kw != kk else "continuity")
+                            via = f" via AniDB #{', #'.join(map(str, path))} (not in your library)"
+                            lbl = f"{LABELS.get(r, r)} → {LABELS.get(r2, r2)}{via}"
+                            rlbl = f"{LABELS.get(_REVERSE.get(r2, r2), r2)} → {LABELS.get(_REVERSE.get(r, r), r)}{via}"
+                            bridged += self._edge(s1, s2, kw, lbl, cat, rlbl)
                         elif not s2 and b != a and b not in path and depth == 1 and kk == "strong":
                             nxt.append((b, kk, r, path + [b]))
                 frontier = nxt
@@ -305,13 +346,15 @@ class Library:
             return "opinion"
         return k
 
-    def _edge(self, s1, s2, k, label):
+    def _edge(self, s1, s2, k, label, cat="continuity", rlabel=None):
+        """label: how s2 relates to s1 ('Sequel' = s2 is the sequel); rlabel: the same link seen from s2."""
         old = self.edges[s1].get(s2)
-        if old and _RANK[old] >= _RANK[k]:
+        if old and (_RANK[old] > _RANK[k] or (_RANK[old] == _RANK[k] and _CAT_ORDER[self.cat[s1][s2]] <= _CAT_ORDER[cat])):
             return 0
         self.edges[s1][s2] = self.edges[s2][s1] = k
+        self.cat[s1][s2] = self.cat[s2][s1] = cat
         self.rtypes[s1][s2] = label
-        self.rtypes[s2].setdefault(s1, label)
+        self.rtypes[s2][s1] = rlabel or label
         return 1
 
     # ------------------------------------------------------------------ small accessors
@@ -337,11 +380,39 @@ class Library:
         g = self.groups.get(gid, {})
         return len(self.members.get(gid, ())) == 1 and not g.get("custom") and not self.kids.get(gid)
 
+    def arr_titles(self):
+        """Your Sonarr/Radarr libraries: how Western TV lists each show (TVDB id -> title) and film (TMDB id -> title)."""
+        if not hasattr(self, "_arr"):
+            self._arr = ({}, {})
+            try:
+                from . import clients
+                if config.ANIME_SONARR_URL:
+                    self._arr[0].update({int(x["tvdbId"]): x.get("title") for x in clients.sonarr_series_list() if x.get("tvdbId")})
+                if config.ANIME_RADARR_URL:
+                    self._arr[1].update({int(x["tmdbId"]): x.get("title") for x in clients.radarr_movie_list() if x.get("tmdbId")})
+            except Exception as ex:
+                print(f"[WARN] Groups: Sonarr/Radarr titles unavailable ({str(ex)[:80]})")
+        return self._arr
+
+    def western(self, sid):
+        """'Sonarr: "A Certain Magical Index" season 2' - the Western listing, the best reference for show boundaries."""
+        s = self.series[sid]
+        son, rad = self.arr_titles()
+        if s.get("tvdb"):
+            seas = s.get("tvdb_season")
+            where = "specials" if seas == 0 else (f"season {seas}" if seas is not None else "")
+            t = son.get(int(s["tvdb"]))
+            return (f'Sonarr: "{t}" {where}' if t else f"TVDB show #{s['tvdb']} {where}").strip()
+        if s.get("tmdb_movie"):
+            t = rad.get(int(s["tmdb_movie"]))
+            return f'Radarr film: "{t}"' if t else f"TMDB film #{s['tmdb_movie']}"
+        return ""
+
     def ent(self, sid):
         a = self.anime.get(self.series[sid]["aid"]) or {}
         s = self.series[sid]
-        tv = f", TVDB {s['tvdb']}" + (f" S{s['tvdb_season']}" if s.get("tvdb_season") is not None else "") if s.get("tvdb") else ""
-        return f"{s['name']} [{a.get('type') or '?'}, {a['air'].year if a.get('air') else '?'}{tv}]"
+        w = self.western(sid)
+        return f"{s['name']} [{a.get('type') or '?'}, {a['air'].year if a.get('air') else '?'}{', ' + w if w else ''}]"
 
     # ------------------------------------------------------------------ evidence
     def anilist_links(self, sids):
@@ -362,7 +433,10 @@ class Library:
                     if (e.get("node") or {}).get("type") not in (None, "ANIME") or not nid:
                         continue
                     if nid in al_to_sid and al_to_sid[nid] != x:
-                        self.al_links[x][al_to_sid[nid]] = (_AL_KIND.get(rt, "loose"), f"AniList {rt}")
+                        y = al_to_sid[nid]
+                        k, c = self._al_kind_cat(x, y, rt)
+                        self.al_links[x][y] = (k, f"AniList {rt}")
+                        self.al_cat.setdefault(x, {})[y] = c
                     elif _AL_KIND.get(rt) == "strong":
                         pending[x].append((nid, rt))
                         second.add(nid)
@@ -373,13 +447,27 @@ class Library:
                         y = al_to_sid.get(int((e.get("node") or {}).get("id") or 0))
                         rt2 = e.get("relationType")
                         if y and y != x and y not in self.al_links[x]:
-                            kk = "strong" if _AL_KIND.get(rt2) == "strong" else _AL_KIND.get(rt2, "loose")
-                            self.al_links[x][y] = (kk, f"AniList {rt} → {rt2} via AniList #{nid} (not in your library)")
+                            k2, c2 = self._al_kind_cat(x, y, rt2)
+                            self.al_links[x][y] = (k2, f"AniList {rt} → {rt2} via AniList #{nid} (not in your library)")
+                            self.al_cat.setdefault(x, {})[y] = _worst(_AL_CAT.get(rt, "continuity"), c2)
         except Exception as ex:
             print(f"[WARN] Groups: AniList links unavailable ({str(ex)[:80]})")
 
+    def _al_kind_cat(self, x, y, rt):
+        """AniList relation -> (kind, category) with the same Western checks as AniDB links: a SIDE_STORY/PARENT that is
+        a full TV/web series is a possible spin-off show, and TV/web continuity across different TVDB shows is a new show."""
+        k, c = _AL_KIND.get(rt, "loose"), _AL_CAT.get(rt, "continuity")
+        if rt in ("SIDE_STORY", "PARENT"):
+            side = y if rt == "SIDE_STORY" else x
+            if self.typ(side) in _SERIES_TYPES:
+                return "opinion", "spinoff"
+        if k == "strong" and self._western(x, y, k) != k:
+            return "opinion", "newshow"
+        return k, c
+
     def ties(self, x, others):
-        """Evidence that x belongs with any of `others` -> list of (strength, text). strength: strong|opinion|loose."""
+        """Evidence that x belongs with any of `others` -> list of (strength, text, category).
+        strength: strong|opinion|loose; category: continuity|newshow|spinoff|remake|crossover|tvdb|title."""
         out = []
         s = self.series[x]
         for y in others:
@@ -387,14 +475,14 @@ class Library:
                 continue
             k = self.edges.get(x, {}).get(y)
             if k:
-                out.append((k, f"AniDB {self.rtypes.get(x, {}).get(y, 'related')}: {self.series[y]['name']}"))
+                out.append((k, f"AniDB {self.rtypes.get(x, {}).get(y, 'related')}: {self.series[y]['name']}", self.cat.get(x, {}).get(y, "continuity")))
             al = self.al_links.get(x, {}).get(y)
             if al:
-                out.append((al[0], f"{al[1]}: {self.series[y]['name']}"))
+                out.append((al[0], f"{al[1]}: {self.series[y]['name']}", self.al_cat.get(x, {}).get(y, "continuity")))
             if s.get("tvdb") and s["tvdb"] == self.series[y].get("tvdb"):
-                out.append(("strong", f"same TVDB show (#{s['tvdb']}) as {self.series[y]['name']}"))
+                out.append(("strong", f"same TVDB show (#{s['tvdb']}) as {self.series[y]['name']}", "tvdb"))
             if _titles_similar(s["name"], self.series[y]["name"]):
-                out.append(("loose", f"similar title to {self.series[y]['name']}"))
+                out.append(("loose", f"similar title to {self.series[y]['name']}", "title"))
         return out
 
     def ties_to_group(self, x, gid):
@@ -402,7 +490,7 @@ class Library:
 
     def real_ties_to_group(self, x, gid):
         """Relations or a shared TVDB show; a similar title alone doesn't count ('Gundam' is in every Gundam title)."""
-        return [t for t in self.ties_to_group(x, gid) if not t[1].startswith("similar title")]
+        return [t for t in self.ties_to_group(x, gid) if t[2] != "title"]
 
 
 # -------------------------------------------------------------------------------------------- analyse
@@ -492,17 +580,19 @@ def analyse(lib):
         if len(mem) < 2 or g.get("preferred") or not lib.anime or lib.locked(gid):
             continue
         cur = int(g.get("main") or 0)
-        if not cur or cur not in S or lib.typ(cur) not in _MINOR_TYPES:
+        # you accepted TV series over OVAs (R.O.D, Munto, Tamayura...): anything but a TV/web series may be replaced,
+        # but only by a TV/web entry of the SAME story (never by a remake: El-Hazard's OVA keeps its show)
+        if not cur or cur not in S or lib.typ(cur) in _SERIES_TYPES:
             continue
         # same story only: reachable from the current main over continuity links inside the group
         story, stack = {cur}, [cur]
         while stack:
             y = stack.pop()
             for z, k in lib.edges.get(y, {}).items():
-                if k == "strong" and z in mem and z not in story:
+                if k == "strong" and lib.cat.get(y, {}).get(z) == "continuity" and z in mem and z not in story:
                     story.add(z)
                     stack.append(z)
-        worthy = [x for x in story if lib.typ(x) in _MAIN_WORTHY]
+        worthy = [x for x in story if lib.typ(x) in _SERIES_TYPES]
         if not worthy:
             continue
         best = min(worthy, key=lambda x: (0 if S[x].get("tvdb_season") == 1 else 1, lib.air(x), x))
@@ -518,6 +608,8 @@ def _ai_candidates(lib, fixes):
     """Taste cases -> {sid: (kind, [candidate group ids], why, split)}; split = False or the series ids that would
     leave together as their own show."""
     S, out = lib.series, {}
+    rules = hard_rules()
+    lib.rule_rows, lib.settled = [], 0
     handled = {f[1] for f in fixes if f[0] in ("gather", "move")}
     skip = lambda x: x in lib.pins or lib.locked(S[x]["group"])
 
@@ -538,6 +630,10 @@ def _ai_candidates(lib, fixes):
             continue
         if all(lib.lone(S[y]["group"]) for y in soft) and all(lib.air(sid) < lib.air(y) for y in soft):
             continue   # two lone halves of a remake pair: ask once, about the later one
+        cats = {lib.cat.get(sid, {}).get(y, "continuity") for y in soft}
+        if cats and all(rules.get(c) for c in cats):
+            lib.settled += 1   # only spin-off/remake/crossover links and your rule keeps those separate: nothing to ask
+            continue
         out[sid] = ("loose", {S[y]["group"] for y in soft}, f"A show of its own; related to other shows only by {rels(sid, soft)} "
                     f"(a matter of taste, not continuity)", False)
     # Auto groups holding more than one story strand (joined through a taste link)
@@ -574,9 +670,16 @@ def _ai_candidates(lib, fixes):
                 continue
             elsewhere = {S[y]["group"] for x in comp for y in lib.edges.get(x, {}) if y not in mem}
             strand = f" together with its own {len(comp) - 1} follow-up(s)" if len(comp) > 1 else ""
+            cats = {lib.cat.get(x, {}).get(y, "continuity") for x in comp for y in lib.edges.get(x, {}) if y in mem and y not in comp}
+            if cats and all(rules.get(c) for c in cats):
+                # your rule decides: a spin-off / remake strand inside another show becomes its own show (review, no AI needed)
+                why = "; ".join(_CAT_TXT[c] for c in sorted(cats))
+                lib.rule_rows.append(("split", first, OWN, comp, f"Inside '{lib.gname(gid)}' but linked to {S[core[0]]['name']} only as "
+                                      f"{', '.join(sorted(cats))}{strand}. Your rule: {why}"))
+                continue
             out[first] = ("split", elsewhere, f"Shares '{lib.gname(gid)}' with {S[core[0]]['name']} only through "
-                          f"{rels(first, [y for y in lib.edges.get(first, {}) if y in mem and y not in comp]) or 'a related entry'}{strand} "
-                          f"(a spin-off or remake inside another show?)", comp)
+                          f"{rels(first, [y for y in lib.edges.get(first, {}) if y in mem and y not in comp]) or 'a related entry'}{strand}"
+                          + (" (a sequel TVDB lists as its own show: one show or two?)" if "newshow" in cats else " (a spin-off or remake inside another show?)"), comp)
     # TVDB: same show split over groups / several shows in one auto group
     by_tvdb = collections.defaultdict(set)
     for sid, s in S.items():
@@ -590,6 +693,14 @@ def _ai_candidates(lib, fixes):
             if x == first or x in out or x in handled or skip(x) or not lib.lone(S[x]["group"]):
                 continue
             others = {S[y]["group"] for y in sids if S[y]["group"] != S[x]["group"] and not lib.locked(S[y]["group"])}
+            cats = {lib.cat.get(x, {}).get(y) for y in sids if y in lib.edges.get(x, {})} - {None}
+            if len(others) == 1 and not (cats & {"remake", "crossover"}):
+                tgt = next(iter(others))
+                son = lib.arr_titles()[0].get(int(tv))
+                show = f'"{son}"' if son else f"TVDB #{tv}"
+                lib.rule_rows.append(("tvdb_move", x, tgt, None, f"Sonarr/TVDB lists it as part of the same show ({show}) as everything in "
+                                      f"'{lib.gname(tgt)}'"))
+                continue
             if others:
                 out[x] = ("tvdb", others, f"Sonarr/TVDB lists it as part of the same show (TVDB #{tv}) as entries in another collection", False)
     for gid, mem in lib.members.items():
@@ -631,9 +742,31 @@ def _case_hash(lib, sid, cands):
     return _ctx_hash(sid, gids, [lib.note(g) for g in gids])
 
 
-def _feedback_examples(limit=20):
+_WORD = re.compile(r"[a-z0-9]{3,}")
+_STOP = {"the", "and", "season", "movie", "series", "show", "part", "final", "new", "special", "into", "from", "with", "its", "own"}
+
+
+def _feedback_examples(limit=20, about=None):
+    """Your past decisions for the model: the ones about the same series / collections / franchise words first,
+    then the most recent. `about` = (series ids, group names, title text)."""
     with db.db_conn() as c:
-        return [f"{r['decision']}: {r['note']}" for r in c.execute("SELECT decision, note FROM group_feedback ORDER BY id DESC LIMIT ?", (limit,))]
+        rows = [dict(r) for r in c.execute("SELECT id, decision, note, COALESCE(series_ids,'') AS sids, COALESCE(group_names,'') AS gnames "
+                                           "FROM group_feedback ORDER BY id DESC LIMIT 2000")]
+    if not about:
+        return [f"{r['decision']}: {r['note']}" for r in rows[:limit]]
+    sids, gnames, text = about
+    words = {w for w in _WORD.findall((text or "").lower()) if w not in _STOP}
+
+    def score(r):
+        sc = 0
+        sc += 10 * sum(1 for x in sids if f",{x}," in r["sids"])
+        sc += 5 * sum(1 for g in gnames if g and f"|{g}|" in r["gnames"])
+        sc += len(words & {w for w in _WORD.findall(r["note"].lower()) if w not in _STOP})
+        return sc
+    n_rel = max(1, limit - max(1, limit // 4))   # most slots for related decisions, a few for the latest ones
+    relevant = [r for r in sorted(rows, key=lambda r: (-score(r), -r["id"])) if score(r) >= 2][:n_rel]
+    picked = relevant + [r for r in rows if r not in relevant][:limit - len(relevant)]
+    return [f"{r['decision']}: {r['note']}" for r in picked]
 
 
 def _record_feedback(detail, decision, kind="", reason=""):
@@ -646,8 +779,11 @@ def _record_feedback(detail, decision, kind="", reason=""):
         note = f"moving '{d.get('series')}' from '{d.get('from_name')}' into {tgt}"
     if reason:
         note += f" (reason: {reason})"
+    ids = {d.get("series_id")} | set(d.get("cluster_ids") or [])
+    names = {d.get("from_name"), d.get("to_name")} - {None, "its own show"}
     with db.db_conn() as c:
-        c.execute("INSERT INTO group_feedback (decision, note) VALUES (?, ?)", (decision, note[:400]))
+        c.execute("INSERT INTO group_feedback (decision, note, series_ids, group_names) VALUES (?, ?, ?, ?)",
+                  (decision, note[:400], "," + ",".join(str(x) for x in ids if x) + ",", "|" + "|".join(sorted(n for n in names if n)) + "|"))
 
 
 def _anilist_blurb(lib, sid):
@@ -656,23 +792,52 @@ def _anilist_blurb(lib, sid):
         al = lib.series[sid].get("anilist")
         if al:
             m = anilist_fetch([al]).get(al) or {}
+            from .anidata import anilist_related
             return {"title": anilist_title(m), "format": m.get("format"), "genres": m.get("genres"),
-                    "about": re.sub(r"<[^>]+>|\s+", " ", m.get("description") or "")[:420]}
+                    "about": re.sub(r"<[^>]+>|\s+", " ", m.get("description") or "")[:420],
+                    "anilist_relations_all": anilist_related(m)}
     except Exception:
         pass
     return None
 
 
+_TRUSTED = ("wikipedia.org", "animenewsnetwork.com", "anidb.net", "anilist.co", "myanimelist.net", "livechart.me",
+            "thetvdb.com", "fandom.com", "crunchyroll.com", "themoviedb.org", "anime-planet.com", "kitsu.app")
+WEB_CACHE_DAYS = 30
+
+
 def _web(lib, sid, cache):
+    """Web snippets from reliable anime sources only, cached 30 days. Two angles: how the entry relates to its
+    closest relative, and its place in the watch order."""
     if not config.SEARXNG_URL:
         return None
     from . import clients
     e = lib.edges.get(sid, {})
     rel = sorted(e, key=lambda y: _RANK[e[y]], reverse=True)
+    name = lib.series[sid]["name"]
     other = lib.series[rel[0]]["name"] if rel else ""
-    q = f"{lib.series[sid]['name']} {other} sequel spin-off or remake watch order".strip()
-    hits = [h for h in clients.searxng_search(q, cache=cache) if not h.get("error")][:4]
-    return [f"{h['title']}: {h['snippet']}" for h in hits] or None
+    queries = [f'"{name}" anime' + (f' "{other}" sequel OR spin-off OR remake' if other else " sequel OR spin-off OR remake"),
+               f'"{name}" anime watch order']
+    out, seen = [], set()
+    now = int(time.time())
+    for q in queries:
+        with db.db_conn() as c:
+            c.execute("CREATE TABLE IF NOT EXISTS web_cache (q TEXT PRIMARY KEY, results_json TEXT NOT NULL, at INTEGER NOT NULL)")
+            r = c.execute("SELECT results_json, at FROM web_cache WHERE q=?", (q,)).fetchone()
+        if r and now - r["at"] < WEB_CACHE_DAYS * 86400:
+            hits = json.loads(r["results_json"])
+        else:
+            hits = [h for h in clients.searxng_search(q, cache=cache) if not h.get("error")]
+            with db.db_conn() as c:
+                c.execute("INSERT OR REPLACE INTO web_cache (q, results_json, at) VALUES (?, ?, ?)", (q, json.dumps(hits), now))
+        for h in hits:
+            dom = re.sub(r"^https?://(www\.)?|/.*$", "", h.get("url") or "")
+            if not any(dom.endswith(t) for t in _TRUSTED) or h.get("url") in seen:
+                continue
+            seen.add(h.get("url"))
+            out.append((0 if "wikipedia" in dom else 1, f"{dom}: {h.get('title', '')[:90]} - {h.get('snippet', '')[:220]}"))
+    out.sort(key=lambda t: t[0])
+    return [t[1] for t in out[:5]] or None
 
 
 def _gdesc(lib, gid, limit=14):
@@ -706,6 +871,9 @@ _PRINCIPLES = (
     "seasons, its films/OVAs/recaps are specials. A series belongs in a show only if it is part of that story's watch order. "
     "Spin-offs (different main characters / own storyline), remakes/reboots, crossovers and parodies are separate shows. "
     "A collection the owner named may be themed on purpose (e.g. 'Alternate Universes') and hold unrelated shows; respect owner notes.\n"
+    "SOURCES: each entry shows how Sonarr/Radarr (TVDB/TMDB, i.e. Western TV) lists it: entries in the same Sonarr show are its seasons "
+    "and specials; a different Sonarr show is usually a different Western show. AniDB/AniList relations say how stories connect "
+    "(titles of related entries you don't own are included). Web snippets come from reliable anime sites; use them to confirm, not to invent.\n"
     "RULES: only state facts that appear in DATA (relations, AniList, TVDB, web). Never invent a sequel/prequel link; if DATA shows no "
     "link between a series and a collection, do not move it there. Prefer 'keep' when unsure. Follow THE OWNER'S PREFERENCES and past "
     "decisions over relation data.\n")
@@ -724,15 +892,15 @@ def _chat(prompt, predict=220):
     return j
 
 
-def _owner_block():
-    past = _feedback_examples()
+def _owner_block(about=None):
+    past = _feedback_examples(about=about)
     return (f"OWNER'S PREFERENCES: {preferences()[:1400]}\n"
             + (f"OWNER'S PAST DECISIONS: {json.dumps(past, ensure_ascii=False)[:1600]}\n" if past else ""))
 
 
-def _ask_case(ctx):
+def _ask_case(ctx, about=None):
     opts = '"move" (into a candidate group_id)' + (', "own" (make it a separate show)' if ctx.get("may_split") else "") + ', or "keep"'
-    j = _chat(_PRINCIPLES + _owner_block() + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n"
+    j = _chat(_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n"
               f"Choose {opts}.\n"
               'Respond ONLY with JSON: {"action": "move"|"own"|"keep", "target_group_id": <candidate group_id or 0>, '
               '"confidence": 0-100, "evidence": "the DATA fact you rely on", "reason": "1 short sentence"}')
@@ -749,13 +917,25 @@ def _split_blocker(lib, strand, rest):
     rest_tv = {S[y].get("tvdb") for y in rest if S[y].get("tvdb")}
     strand_tv = {S[x].get("tvdb") for x in strand if S[x].get("tvdb")}
     for x in strand:
-        for k, t in lib.ties(x, rest):
+        for k, t, _c in lib.ties(x, rest):
             if k != "strong":
                 continue
             if t.startswith("same TVDB show"):
                 return t
             if not strand_tv or strand_tv & rest_tv:
                 return t
+    return None
+
+
+def _rule_block(lib, sid, gid):
+    """Your hard rules: a move justified only by spin-off / remake / crossover links is refused."""
+    ties = lib.real_ties_to_group(sid, gid)
+    cats = {t[2] for t in ties}
+    if not cats or cats & {"continuity", "newshow", "tvdb"}:
+        return None
+    rules = hard_rules()
+    if all(rules.get(c) for c in cats):
+        return "your rule: " + "; ".join(_CAT_TXT[c] for c in sorted(cats))
     return None
 
 
@@ -767,6 +947,10 @@ def _gate(lib, sid, v, cands, split):
             v.update(action="keep", blocked="picked a collection outside the candidates")
         elif not lib.real_ties_to_group(sid, v["target"]):
             v.update(action="keep", blocked=f"no relation or shared TVDB show links it to '{lib.gname(v['target'])}': the claim isn't backed by data")
+        else:
+            why = _rule_block(lib, sid, v["target"])
+            if why:
+                v.update(action="keep", blocked=why)
     elif v["action"] == "own":
         if not split:
             v.update(action="keep", blocked="a split wasn't offered for this case")
@@ -790,7 +974,9 @@ def ai_review():
     lib.anilist_links(list(cands))
     with db.db_conn() as c:
         cache = {r["series_id"]: r["ctx_hash"] for r in c.execute("SELECT series_id, ctx_hash FROM group_ai")}
-    pending = [(sid, v) for sid, v in cands.items() if cache.get(sid) != _case_hash(lib, sid, v[1])]
+    order = {"misplaced": 0, "stray": 1, "ambiguous": 2, "tvdb_split": 3, "split": 4, "tvdb": 5, "loose": 6}
+    pending = sorted(((sid, v) for sid, v in cands.items() if cache.get(sid) != _case_hash(lib, sid, v[1])),
+                     key=lambda t: (order.get(t[1][0], 9), lib.series[t[0]]["name"]))   # likely mistakes first
     todo = pending[:AI_MAX_PER_RUN]
     asked = failed = 0
     from . import clients
@@ -799,7 +985,9 @@ def ai_review():
         for n, (sid, (kind, cl, why, split)) in enumerate(todo, 1):
             config.set_state(progress=f"Shoko Groups AI: {n}/{len(todo)} {lib.series[sid]['name'][:60]}")
             try:
-                v = _gate(lib, sid, _ask_case(_case_context(lib, sid, kind, cl, why, split, rc)), cl, split)
+                about = ([sid] + list(split or []), [lib.gname(lib.series[sid]["group"])] + [lib.gname(g) for g in cl],
+                         " ".join([lib.series[sid]["name"]] + [lib.gname(g) for g in cl]))
+                v = _gate(lib, sid, _ask_case(_case_context(lib, sid, kind, cl, why, split, rc), about), cl, split)
                 v["kind"] = kind
                 with db.db_conn() as c:
                     c.execute("INSERT OR REPLACE INTO group_ai (series_id, ctx_hash, verdict_json, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
@@ -867,7 +1055,9 @@ def ai_review_group(gid):
     ctx = _show_context(lib, gid)
     from . import clients
     try:
-        j = _chat(_PRINCIPLES + _owner_block() + f"SHOW: {json.dumps(ctx, ensure_ascii=False)[:9000]}\n"
+        mem_ids = sorted(lib.members.get(gid, ()))
+        about = (mem_ids, [lib.gname(gid)], " ".join([lib.gname(gid)] + [lib.series[x]["name"] for x in mem_ids[:20]]))
+        j = _chat(_PRINCIPLES + _owner_block(about) + f"SHOW: {json.dumps(ctx, ensure_ascii=False)[:9000]}\n"
                   "Lay out this show the Western way. For EVERY member give a role: 'season' (main story, watched in order), 'special' "
                   "(film/OVA/recap/short of this story), 'separate_show' (spin-off, remake or unrelated show that should be its own show), or "
                   "'wrong_show' (belongs in one of other_collections; give its group_id). Pinned members must stay. Also pick the member that "
@@ -907,6 +1097,8 @@ def _gate_show(lib, gid, j):
                 v["blocked"] = "no valid target collection"
             elif not lib.real_ties_to_group(x, tgt):
                 v["blocked"] = f"no relation or shared TVDB show links it to '{lib.gname(tgt)}'"
+            elif _rule_block(lib, x, tgt):
+                v["blocked"] = _rule_block(lib, x, tgt)
             else:
                 v["target"] = tgt
         out["members"][x] = v
@@ -972,6 +1164,52 @@ def _case_verdicts(lib, cands):
     return out
 
 
+# ------------------------------------------------------------------------------- learning your own fixes
+BULK_REGROUP = 40   # more moves than this between two checks = "Recreate All Groups" or similar, not hand fixes
+
+
+def _learn_manual_moves(lib):
+    """Compare groups with the previous check. A series that changed group without this app doing it was moved by
+    you in Shoko: remember it as your decision and pin it so no suggestion ever undoes it."""
+    with db.db_conn() as c:
+        prev = {r["series_id"]: dict(r) for r in c.execute("SELECT * FROM group_state")}
+        app = {r["series_id"] for r in c.execute("SELECT series_id FROM group_app_moves")}
+    learned = []
+    if prev:
+        moved = [x for x, s in lib.series.items() if x in prev and prev[x]["group_id"] != s["group"] and x not in app]
+        if len(moved) > BULK_REGROUP:
+            config.diag_log("GROUPS", f"{len(moved)} series changed group since the last check: looks like a full regroup, not learned as your fixes")
+        else:
+            pin = db.get_setting("group_learn_pin", "true").lower() != "false"
+            for x in moved:
+                old, new = prev[x], lib.series[x]
+                mates = sorted(lib.members.get(new["group"], ()) - {x})
+                note = (f"moving '{new['name']}' from '{old['group_name']}' into '{lib.gname(new['group'])}'"
+                        + (f" (with {', '.join(lib.series[y]['name'] for y in mates[:3])})" if mates else " (its own show)"))
+                with db.db_conn() as c:
+                    c.execute("INSERT INTO group_feedback (decision, note, series_ids, group_names) VALUES (?, ?, ?, ?)",
+                              ("you did this yourself in Shoko", note[:400], f",{x},", f"|{old['group_name']}|{lib.gname(new['group'])}|"))
+                    if pin:
+                        c.execute("INSERT OR REPLACE INTO series_pins (series_id, name) VALUES (?, ?)", (x, new["name"]))
+                if pin:
+                    lib.pins.add(x)
+                learned.append(new["name"])
+            if learned:
+                config.diag_log("GROUPS", f"Learned {len(learned)} fix(es) you made in Shoko" + (" and pinned them" if pin else "") + ": " + ", ".join(learned[:8]))
+    with db.db_conn() as c:
+        c.execute("DELETE FROM group_state")
+        c.executemany("INSERT INTO group_state (series_id, group_id, group_name, series_name) VALUES (?, ?, ?, ?)",
+                      [(x, s["group"], lib.gname(s["group"]), s["name"]) for x, s in lib.series.items()])
+        c.execute("DELETE FROM group_app_moves")
+    lib.stats["learned_manual_fixes"] = len(learned)
+    return learned
+
+
+def _note_app_moves(ids):
+    with db.db_conn() as c:
+        c.executemany("INSERT OR REPLACE INTO group_app_moves (series_id) VALUES (?)", [(int(x),) for x in ids])
+
+
 # ---------------------------------------------------------------------------------------------- check
 def check():
     """Analyse Shoko groups and store proposals. Returns (ok, summary)."""
@@ -980,6 +1218,7 @@ def check():
     config.set_state(progress="Shoko Groups: reading series, groups and relations...")
     lib = Library()
     S = lib.series
+    learned = _learn_manual_moves(lib)
     fixes = analyse(lib)
     cands = _ai_candidates(lib, fixes)
     verdicts = _case_verdicts(lib, cands)
@@ -1017,6 +1256,9 @@ def check():
         detail["ai"] = v
         rows.append((f"ai:{sid}", "ai_split" if v["action"] == "own" else "ai", S[sid]["name"], why, json.dumps(detail, ensure_ascii=False), 0))
         n_ai += 1
+    for kind, first, tgt, comp, why in getattr(lib, "rule_rows", []):
+        d = detail_of(first, tgt, comp)
+        rows.append((f"{kind}:{first}", kind, S[first]["name"], why, json.dumps(d, ensure_ascii=False), 0))
     keys = {r[0] for r in rows}
     for gid, res in shows.items():
         for x, v in res["members"].items():
@@ -1049,7 +1291,9 @@ def check():
     waiting = len(cands) - len(verdicts)
     summary = (f"Shoko Groups: {len(S)} series in {len(lib.groups)} groups checked in {round(time.time() - t0)}s {rule_txt}: "
                f"{len(rows)} suggestion(s), {n_safe} safe to apply automatically" + (f", {n_ai} from AI review" if n_ai else "")
-               + (f"; {waiting} case(s) waiting for AI Review" if waiting > 0 else ""))
+               + (f"; {waiting} case(s) waiting for AI Review" if waiting > 0 else "")
+               + (f"; {lib.settled} taste case(s) settled by your rules" if getattr(lib, "settled", 0) else "")
+               + (f"; learned {len(learned)} fix(es) you made in Shoko" if learned else ""))
     try:
         with db.db_conn() as c:
             c.execute("INSERT OR REPLACE INTO group_layout (id, layout_json) VALUES (1, ?)",
@@ -1175,7 +1419,15 @@ def house_rules_summary():
     return {"locked": [g.get("name") or g["group_id"] for g in gs.values() if g.get("locked")],
             "notes": {(g.get("name") or str(g["group_id"])): g["note"][:200] for g in gs.values() if g.get("note")},
             "pinned_series": [names.get(p) or p for p in sorted(pins)], "preferences_customised": bool((db.get_setting("group_preferences", "") or "").strip()),
-            "feedback_examples": fb, "recent_feedback": _feedback_examples(10)}
+            "feedback_examples": fb, "recent_feedback": _feedback_examples(10), "hard_rules": hard_rules(),
+            "pin_my_shoko_fixes": db.get_setting("group_learn_pin", "true").lower() != "false",
+            "learned_from_shoko": [r["note"] for r in _learned_rows()]}
+
+
+def _learned_rows(limit=15):
+    _ensure_tables()
+    with db.db_conn() as c:
+        return [dict(r) for r in c.execute("SELECT note FROM group_feedback WHERE decision='you did this yourself in Shoko' ORDER BY id DESC LIMIT ?", (limit,))]
 
 
 def fix_rows(limit=1000):
@@ -1213,6 +1465,8 @@ def apply_fix(fix_key):
         _move(d["series_id"], d["to_group"])
         undo = {"op": "move", "series": d["series_id"], "group": d["from_group"]}
         msg = f"Moved '{d['series']}' into '{d['to_name']}'"
+    if r["kind"] != "main":
+        _note_app_moves(d.get("cluster_ids") or [d["series_id"]])
     _record_feedback(d, "accepted", r["kind"])
     with db.db_conn() as c:
         c.execute("UPDATE group_fixes SET status='applied', undo_json=?, updated_at=CURRENT_TIMESTAMP WHERE fix_key=?", (json.dumps(undo), fix_key))
@@ -1238,6 +1492,8 @@ def undo_fix(fix_key):
         except Exception:
             http_pool.shoko_req("POST", "/api/v3/Group", payload={"SeriesIDs": [int(x) for x in [u["series"]] + list(u.get("also") or [])]}, timeout=30)
             msg = f"Moved '{d['series']}' back into a group of its own"
+    if u.get("op") != "preferred":
+        _note_app_moves([u.get("series") or d["series_id"]] + list(u.get("also") or []))
     _record_feedback(d, "rejected (undone after applying)", r["kind"])
     with db.db_conn() as c:
         c.execute("UPDATE group_fixes SET status='undone', updated_at=CURRENT_TIMESTAMP WHERE fix_key=?", (fix_key,))

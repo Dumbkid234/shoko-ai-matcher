@@ -83,6 +83,7 @@ def get_api_state(tab="pending", since_sig=""):
             "auto_blocklist_arr": db.get_setting("auto_blocklist_arr", "false").lower() == "true",
             "auto_sort_groups": db.get_setting("auto_sort_groups", "false").lower() == "true",
             "group_preferences": groups.preferences(),
+            **{k: db.get_setting(k, "true").lower() != "false" for k in ("group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_learn_pin")},
         },
         "counts": {
             "pending": counts.get("pending", 0), "approved": counts.get("approved", 0),

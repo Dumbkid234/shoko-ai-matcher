@@ -162,6 +162,12 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
     <button onclick="doAction('/groups_ai',null,null,this)" title="Ask the AI about the cases the rules can't settle (crossovers, strays, series linked only by relations your Shoko settings exclude, entries Sonarr/TVDB treats as one show). Its picks appear as Review suggestions; they are never applied automatically">AI Review</button>
     <button class="ok" onclick="doAction('/groups_apply_safe',null,null,this)" title="Apply only the SAFE suggestions: a series alone in an automatic group whose continuity relatives all live in one collection. Each can be undone">Apply All Safe</button>
     <button id="btn-autogrp" onclick="toggleSetting('auto_sort_groups',this)" title="After every scheduled scan, check groups and apply the SAFE moves automatically (new sequels/OVAs join their collection). Review items are never applied automatically">Auto-Sort: --</button>
+    <span style="display:inline-flex;gap:4px;flex-wrap:wrap" title="Your taste rules. The AI can't overrule them">
+      <button id="btn-r-spin" onclick="toggleSetting('group_rule_spinoffs',this)" title="Spin-offs (different leads/own story, e.g. Railgun from Index) are separate shows. When on, spin-off links never justify a move and spin-off strands inside a show are suggested as their own show">Spin-offs separate: --</button>
+      <button id="btn-r-remake" onclick="toggleSetting('group_rule_remakes',this)" title="Remakes/reboots/retellings (FMA vs Brotherhood, Fruits Basket 2001 vs 2019) are separate shows. When on, a remake link never justifies a move">Remakes separate: --</button>
+      <button id="btn-r-cross" onclick="toggleSetting('group_rule_crossovers',this)" title="Crossovers and loosely related shows (same setting, shared characters, 'other') stay separate: such links never justify a move">Crossovers separate: --</button>
+      <button id="btn-r-learn" onclick="toggleSetting('group_learn_pin',this)" title="When you move a series by hand in Shoko, the next check learns it as your decision. When on, that series is also pinned so no suggestion ever undoes your fix">Pin my Shoko fixes: --</button>
+    </span>
     <span id="grp-sum" class="dim" style="font-size:12px"></span>
     <details id="grp-prefs" style="flex-basis:100%"><summary class="dim" style="cursor:pointer;font-size:12px" title="Your grouping taste, in plain words. The AI follows it (and what you applied, dismissed or undid before) over relation data">Grouping preferences for the AI</summary>
       <textarea id="grp-pref-txt" rows="3" oninput="this.dataset.dirty=1" style="width:100%;margin-top:6px;background:#17181F;color:inherit;border:1px solid #2c2f3d;border-radius:6px;padding:6px;font:inherit;font-size:12px"></textarea>
@@ -481,7 +487,7 @@ function renderTable(){
       return;
     }
     th.innerHTML='<tr><th>Series</th><th>Suggestion</th><th>Why</th><th>Actions</th></tr>';
-    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',misplaced:'In the wrong show',main:'Show poster/description',ai:'AI: move into collection',ai_split:'AI: separate show'};
+    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',misplaced:'In the wrong show',main:'Show poster/description',ai:'AI: move into collection',ai_split:'AI: separate show',split:'Separate show (your rule)',tvdb_move:'Same Sonarr show'};
     const rows=(lastData.rows||[]).filter(r=>!q||(r.title+' '+r.reason+' '+JSON.stringify(r.detail)).toLowerCase().includes(q));
     if(!rows.length){tb.innerHTML='<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">No suggestions. Click Check Groups to analyse your Shoko groups.</td></tr>';return;}
     tb.innerHTML=rows.map(r=>{const d=r.detail||{}, k=r.fix_key;
@@ -689,6 +695,7 @@ async function poll(){
     const b1=document.getElementById('btn-auto1'), b2=document.getElementById('btn-autobl');
     b1.textContent='Auto Tier-1: '+(a1?'ON':'OFF'); b1.className=a1?'tog-on':'tog-off';
     b2.textContent='Auto-Blocklist: '+(bl?'ON':'OFF'); b2.className=bl?'tog-danger':'tog-off';
+    [['btn-r-spin','group_rule_spinoffs','Spin-offs separate'],['btn-r-remake','group_rule_remakes','Remakes separate'],['btn-r-cross','group_rule_crossovers','Crossovers separate'],['btn-r-learn','group_learn_pin','Pin my Shoko fixes']].forEach(([id,k,l])=>{const b=document.getElementById(id);if(b){const on=!!(lastData.settings&&lastData.settings[k]);b.textContent=l+': '+(on?'ON':'OFF');b.className=on?'ok':'';}});
     const ag=!!(lastData.settings&&lastData.settings.auto_sort_groups), b3=document.getElementById('btn-autogrp');
     b3.textContent='Auto-Sort: '+(ag?'ON':'OFF'); b3.className=ag?'tog-on':'tog-off';
     const c=lastData.counts||{};
