@@ -156,7 +156,8 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
   </div>
 
   <div id="grp-bar" class="panel">
-    <span style="font-size:13px"><b>Shoko Groups:</b> uses Shoko's AniDB relations and your Shoko grouping settings. Groups you named yourself are never split; only lone auto-groups are moved automatically.</span>
+    <span style="font-size:13px"><b>Shoko Groups:</b> Western show/season layout from AniDB + AniList relations, TVDB shows and your Shoko settings. Only hard evidence is applied automatically; taste goes to review.</span>
+    <span class="seg" style="display:inline-flex;gap:4px"><button id="grp-v-sug" onclick="setGrpView('sug')" title="Suggested changes, with the evidence for and against each">Suggestions</button><button id="grp-v-col" onclick="setGrpView('col')" title="Every collection with its entries: add notes for the AI, lock a collection, pin a series, or let the AI lay out a whole show">Collections</button></span>
     <button class="pri" onclick="doAction('/groups_check',null,null,this)" title="Read all Shoko series, groups and AniDB relations and list suggestions (read-only)">Check Groups</button>
     <button onclick="doAction('/groups_ai',null,null,this)" title="Ask the AI about the cases the rules can't settle (crossovers, strays, series linked only by relations your Shoko settings exclude, entries Sonarr/TVDB treats as one show). Its picks appear as Review suggestions; they are never applied automatically">AI Review</button>
     <button class="ok" onclick="doAction('/groups_apply_safe',null,null,this)" title="Apply only the SAFE suggestions: a series alone in an automatic group whose continuity relatives all live in one collection. Each can be undone">Apply All Safe</button>
@@ -277,6 +278,17 @@ async function doAction(path,fid,extra,btn){
   }catch(e){toast('Error: '+e);}
   finally{if(btn) btn.disabled=false;}
 }
+let grpView='sug', lastGrpSum=null, colData=null, colLoading=false, noteDraft={}, dzOpen={}, dzText={};
+function setGrpView(v){grpView=v;if(v==='col'&&!colData)loadCollections();renderTable();}
+async function loadCollections(){
+  if(colLoading)return; colLoading=true;
+  try{const r=await fetch('/api/groups/collections',{headers:UI_HDR});colData=await r.json();}catch(e){toast('Could not load collections: '+e);}
+  finally{colLoading=false;} if(curTab==='groups')renderTable();
+}
+async function grpAct(path,body,btn){await doAction(path,null,body,btn);if(grpView==='col')await loadCollections();}
+function saveNote(gid,name,btn){const v=(noteDraft[gid]??'');grpAct('/groups_note','id='+gid+'&name='+encodeURIComponent(name)+'&note='+encodeURIComponent(v),btn).then(()=>{delete noteDraft[gid];});}
+function dzToggle(k){dzOpen[k]=!dzOpen[k];renderTable();}
+function dzSend(k,reason,btn){delete dzOpen[k];delete dzText[k];grpAct('/groups_dismiss','fix_key='+encodeURIComponent(k)+'&reason='+encodeURIComponent(reason||''),btn);}
 function saveGroupPrefs(btn){delete document.getElementById('grp-pref-txt').dataset.dirty;doAction('/set_setting',null,'k=group_preferences&v='+encodeURIComponent(document.getElementById('grp-pref-txt').value.trim()),btn);}
 function toggleSetting(k,btn){const cur=lastData&&lastData.settings?lastData.settings[k]:false; doAction('/set_setting',null,'k='+encodeURIComponent(k)+'&v='+(cur?'false':'true'),btn);}
 function auditAct(p,btn){doAction(p,null,'audit_key='+encodeURIComponent(btn.dataset.key),btn);}
@@ -445,19 +457,49 @@ function renderTable(){
 
   if(curTab==='groups'){
     document.getElementById('grp-sum').textContent=lastData.groups_summary||'';
+    if(grpView==='col'&&lastData.groups_summary!==lastGrpSum){lastGrpSum=lastData.groups_summary;loadCollections();}
     const pt=document.getElementById('grp-pref-txt'); if(pt&&document.activeElement!==pt&&lastData.settings&&lastData.settings.group_preferences!=null&&!pt.dataset.dirty) pt.value=lastData.settings.group_preferences;
+    document.getElementById('grp-v-sug').className=grpView==='sug'?'pri':''; document.getElementById('grp-v-col').className=grpView==='col'?'pri':'';
+    if(grpView==='col'){
+      th.innerHTML='<tr><th>Collection</th><th>Entries (watch order)</th><th>Your rules</th><th>Actions</th></tr>';
+      if(!colData){tb.innerHTML='<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">Loading collections...</td></tr>';return;}
+      const roleCls={season:'hi',special:'newb',separate_show:'md',wrong_show:'lo'}, roleLbl={season:'season',special:'special',separate_show:'separate show',wrong_show:'wrong show'};
+      const cols=(colData.collections||[]).filter(g=>!q||(g.name+' '+g.members.map(m=>m.name).join(' ')+' '+(g.note||'')).toLowerCase().includes(q));
+      if(!cols.length){tb.innerHTML=`<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">${(colData.collections||[]).length?'No collection matches the filter.':'No snapshot yet: click Check Groups.'}</td></tr>`;return;}
+      tb.innerHTML=cols.slice(0,250).map(g=>{
+        const ents=g.members.map(m=>`<div style="padding:2px 0">${m.main?'<span title="Represents the show (poster/description)">&#9733;</span> ':''}${esc(m.name)} <small class="dim">${esc(m.type)} ${m.year||'?'}${m.tvdb?' · TVDB '+m.tvdb+(m.tvdb_season!=null?' S'+m.tvdb_season:''):''}</small>`
+          +(m.ai_role?` <span class="b ${roleCls[m.ai_role]||''}" title="${esc((m.ai_reason||'')+(m.ai_blocked?' | not suggested: '+m.ai_blocked:''))}">AI: ${roleLbl[m.ai_role]||m.ai_role}${m.ai_blocked?' (blocked)':''}</span>`:'')
+          +(m.pinned?' <span class="b hi" title="Pinned: never moved by any suggestion">pinned</span>':'')
+          +` <button style="padding:1px 6px;font-size:11px" data-n="${esc(m.name)}" onclick="grpAct('/groups_pin','id=${m.id}&on=${m.pinned?0:1}&name='+encodeURIComponent(this.dataset.n),this)" title="${m.pinned?'Let suggestions move this series again':'Keep this series exactly where it is: no suggestion will move it'}">${m.pinned?'Unpin':'Pin'}</button></div>`).join('');
+        const draft=noteDraft[g.id]??(g.note||'');
+        const rules=`<textarea rows="2" style="width:100%;min-width:200px;background:#17181F;color:inherit;border:1px solid #2c2f3d;border-radius:6px;padding:4px;font:inherit;font-size:12px" placeholder="Note for the AI, e.g. 'themed: every alternate universe'" oninput="noteDraft[${g.id}]=this.value">${esc(draft)}</textarea>
+          <button data-n="${esc(g.name)}" onclick="saveNote(${g.id},this.dataset.n,this)" title="Save this note. The AI reads it whenever this collection is involved">Save Note</button>
+          <button data-n="${esc(g.name)}" onclick="grpAct('/groups_lock','id=${g.id}&on=${g.locked?0:1}&name='+encodeURIComponent(this.dataset.n),this)" title="${g.locked?'Allow suggestions for this collection again':'Freeze this collection: nothing is suggested for it or into it, by rules or AI'}">${g.locked?'Unlock':'Lock'}</button>`;
+        return `<tr><td><b>${esc(g.name)}</b><br>${g.named?'<span class="b hi" title="You named this collection">named</span> ':''}${g.locked?'<span class="b md" title="Locked: no suggestions">locked</span> ':''}${g.open_suggestions?'<span class="b newb">'+g.open_suggestions+' suggestion(s)</span>':''}${g.ai_summary?'<br><small class="dim" title="Last whole-show AI review '+esc(g.ai_at||'')+'">AI: '+esc(g.ai_summary)+'</small>':''}</td>
+          <td>${ents}</td><td>${rules}</td><td class="acts"><button data-n="${esc(g.name)}" ${g.locked?'disabled':''} onclick="grpAct('/groups_ai_show','id=${g.id}&name='+encodeURIComponent(this.dataset.n),this)" title="Ask the AI to lay out this whole show: each entry as season, special, separate show or wrong show, plus which entry should represent it. Results show here and as Review suggestions">AI: Lay Out Show</button></td></tr>`;}).join('')
+        +((cols.length>250)?`<tr><td colspan="4" class="dim" style="text-align:center">${cols.length-250} more: use the filter</td></tr>`:'');
+      return;
+    }
     th.innerHTML='<tr><th>Series</th><th>Suggestion</th><th>Why</th><th>Actions</th></tr>';
-    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',misplaced:'In the wrong show',main:'Collection poster/description',ai:'AI: move into collection',ai_split:'AI: separate show'};
+    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',misplaced:'In the wrong show',main:'Show poster/description',ai:'AI: move into collection',ai_split:'AI: separate show'};
     const rows=(lastData.rows||[]).filter(r=>!q||(r.title+' '+r.reason+' '+JSON.stringify(r.detail)).toLowerCase().includes(q));
     if(!rows.length){tb.innerHTML='<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">No suggestions. Click Check Groups to analyse your Shoko groups.</td></tr>';return;}
-    tb.innerHTML=rows.map(r=>{const d=r.detail||{};
+    tb.innerHTML=rows.map(r=>{const d=r.detail||{}, k=r.fix_key;
       const sugg=r.kind==='main'?`Represent <b>${esc(d.to_name||'')}</b> with <b>${esc(d.series)}</b>`:((d.to_group||d.own)?`<small class="dim">${esc(d.from_name||'')}</small> &rarr; <b>${esc(d.to_name||'')}</b>${(d.cluster||[]).length>1?'<br><small class="dim">moves together: '+esc(d.cluster.join(', '))+'</small>':''}`:'<span class="dim">Move it by hand (no related collection)</span>');
       let acts='';
-      if(r.status==='applied') acts=`<span class="b hi">Applied</span> <button data-k="${esc(r.fix_key)}" onclick="doAction('/groups_undo',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Put this series/collection back the way it was">Undo</button>`;
-      else{ if(r.kind==='main'||d.to_group||d.own) acts+=`<button class="ok" data-k="${esc(r.fix_key)}" onclick="doAction('/groups_apply',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Apply this change in Shoko (can be undone)">Apply</button>`;
-        acts+=`<button data-k="${esc(r.fix_key)}" onclick="doAction('/groups_dismiss',null,'fix_key='+encodeURIComponent(this.dataset.k),this)" title="Keep it as it is and stop suggesting this">Dismiss</button>`;}
-      const ai=d.ai?`<br><span class="b ${d.ai.action!=='keep'?'newb':'md'}" title="AI verdict (confidence)">AI ${d.ai.confidence}%: ${d.ai.action==='move'?'move':(d.ai.action==='own'?'separate':'keep')}</span> <small>${esc(d.ai.reason||'')}</small>`:'';
-      return `<tr><td><b>${esc(r.title)}</b><br><span class="b ${r.safe?'hi':'md'}">${r.safe?'Safe':'Review'}</span> <span class="b newb">${esc(kLbl[r.kind]||r.kind)}</span></td><td>${sugg}</td><td><small>${esc(r.reason)}</small>${ai}</td><td class="acts">${acts}</td></tr>`;}).join('');
+      if(r.status==='applied') acts=`<span class="b hi">Applied</span> <button data-k="${esc(k)}" onclick="grpAct('/groups_undo','fix_key='+encodeURIComponent(this.dataset.k),this)" title="Put this series/collection back the way it was">Undo</button>`;
+      else{ if(r.kind==='main'||d.to_group||d.own) acts+=`<button class="ok" data-k="${esc(k)}" onclick="grpAct('/groups_apply','fix_key='+encodeURIComponent(this.dataset.k),this)" title="Apply this change in Shoko (can be undone)">Apply</button>`;
+        acts+=`<button data-k="${esc(k)}" onclick="dzToggle(this.dataset.k)" title="Keep it as it is. You can give a reason: the AI learns from it">Dismiss</button>`;
+        if(dzOpen[k]) acts+=`<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px;max-width:260px">
+          <button data-k="${esc(k)}" onclick="dzSend(this.dataset.k,'the facts are wrong',this)" title="The suggestion relies on a wrong fact (e.g. a made-up sequel link)">Wrong facts</button>
+          <button data-k="${esc(k)}" onclick="dzSend(this.dataset.k,'themed collection: belongs here on purpose',this)" title="It sits in a themed collection on purpose">Themed on purpose</button>
+          <button data-k="${esc(k)}" onclick="dzSend(this.dataset.k,'I prefer it as it is',this)" title="Correct facts, but you like it the way it is">Prefer as is</button>
+          <input type="text" placeholder="Other reason..." style="flex:1;min-width:120px" value="${esc(dzText[k]||'')}" oninput="dzText['${esc(k)}']=this.value">
+          <button class="ok" data-k="${esc(k)}" onclick="dzSend(this.dataset.k,dzText[this.dataset.k]||'',this)" title="Dismiss with the reason typed here (or none)">Dismiss</button></div>`;}
+      const ev=d.evidence||{}, evf=(ev.for_target||[]), evc=(ev.for_current||[]);
+      const evh=(evf.length||evc.length)?`<details><summary class="dim" style="cursor:pointer;font-size:11px" title="The data behind this suggestion">Evidence</summary><small>${evf.length?'<b>Ties to the target:</b> '+esc(evf.join('; '))+'<br>':''}${evc.length?'<b>Ties to where it is now:</b> '+esc(evc.join('; ')):'<b>Ties to where it is now:</b> none'}</small></details>`:'';
+      const ai=d.ai?`<br><span class="b ${d.ai.action!=='keep'?'newb':'md'}" title="AI verdict (confidence)">AI ${d.ai.confidence}%: ${d.ai.action==='move'?'move':(d.ai.action==='own'?'separate':(d.ai.action==='main'?'represent':'keep'))}</span> <small>${esc(d.ai.reason||'')}</small>${d.ai.blocked?'<br><small class="dim">AI suggestion not used: '+esc(d.ai.blocked)+'</small>':''}`:'';
+      return `<tr><td><b>${esc(r.title)}</b><br><span class="b ${r.safe?'hi':'md'}">${r.safe?'Safe':'Review'}</span> <span class="b newb">${esc(kLbl[r.kind]||r.kind)}</span></td><td>${sugg}</td><td><small>${esc(r.reason)}</small>${ai}${evh}</td><td class="acts">${acts}</td></tr>`;}).join('');
     return;
   }
 

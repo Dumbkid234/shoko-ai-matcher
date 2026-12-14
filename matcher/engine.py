@@ -763,7 +763,8 @@ def _groups_summary():
                 "suggestions": [{"kind": r["kind"], "safe": bool(r["safe"]), "status": r["status"], "series": r["title"],
                                  "from": (r["detail"] or {}).get("from_name"), "to": (r["detail"] or {}).get("to_name"), "reason": r["reason"][:160],
                                  **({"ai": (r["detail"] or {})["ai"]} if (r["detail"] or {}).get("ai") else {})} for r in rows[:60]],
-                "layout": _g.layout_snapshot() or "run Check Groups to capture your collection layout"}
+                "layout": _g.layout_snapshot() or "run Check Groups to capture your collection layout",
+                "house_rules": _g.house_rules_summary()}
     except Exception as e:
         return {"error": str(e)[:120]}
 

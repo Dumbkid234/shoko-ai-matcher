@@ -206,6 +206,9 @@ class WebHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/jobs":
             self._send_json(200, jobs.snapshot())
             return
+        if parsed.path == "/api/groups/collections":
+            self._send_json(200, groups.collections_view())
+            return
         if parsed.path == "/api/health":
             self._send_json(200, run_health_check())
             return
@@ -383,9 +386,24 @@ class WebHandler(BaseHTTPRequestHandler):
                 _, msg = jobs.submit("groups_ai", "AI review of Shoko groups", groups.ai_review)
             elif self.path == "/groups_apply_safe":
                 _, msg = jobs.submit("groups_apply", "Apply safe Shoko group fixes", groups.apply_all_safe)
-            elif self.path in ("/groups_apply", "/groups_undo", "/groups_dismiss"):
+            elif self.path in ("/groups_apply", "/groups_undo"):
                 fk = (form.get("fix_key") or [""])[0]
-                _, msg = {"/groups_apply": groups.apply_fix, "/groups_undo": groups.undo_fix, "/groups_dismiss": groups.dismiss_fix}[self.path](fk)
+                _, msg = {"/groups_apply": groups.apply_fix, "/groups_undo": groups.undo_fix}[self.path](fk)
+            elif self.path == "/groups_dismiss":
+                _, msg = groups.dismiss_fix((form.get("fix_key") or [""])[0], (form.get("reason") or [""])[0])
+            elif self.path in ("/groups_note", "/groups_lock", "/groups_pin", "/groups_ai_show"):
+                ident = (form.get("id") or ["0"])[0]
+                name = (form.get("name") or [""])[0][:200]
+                if not ident.isdigit():
+                    msg = "Missing collection/series id"
+                elif self.path == "/groups_note":
+                    _, msg = groups.set_note(int(ident), (form.get("note") or [""])[0], name)
+                elif self.path == "/groups_lock":
+                    _, msg = groups.set_lock(int(ident), (form.get("on") or [""])[0] == "1", name)
+                elif self.path == "/groups_pin":
+                    _, msg = groups.set_pin(int(ident), (form.get("on") or [""])[0] == "1", name)
+                else:
+                    _, msg = jobs.submit(f"groups_ai_show_{ident}", f"AI review of the whole show '{name or ident}'", lambda g=int(ident): groups.ai_review_group(g))
             elif self.path == "/verify_fixes":
                 _, msg = jobs.submit("verify_fixes", "Verify recent fixes & remaps", verify.verify_recent_fixes)
             elif self.path == "/ai_plan_tasks":
