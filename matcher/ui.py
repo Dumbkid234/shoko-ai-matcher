@@ -447,7 +447,7 @@ function renderTable(){
     document.getElementById('grp-sum').textContent=lastData.groups_summary||'';
     const pt=document.getElementById('grp-pref-txt'); if(pt&&document.activeElement!==pt&&lastData.settings&&lastData.settings.group_preferences!=null&&!pt.dataset.dirty) pt.value=lastData.settings.group_preferences;
     th.innerHTML='<tr><th>Series</th><th>Suggestion</th><th>Why</th><th>Actions</th></tr>';
-    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',main:'Collection poster/description',ai:'AI: move into collection',ai_split:'AI: separate show'};
+    const kLbl={move:'Move into collection',gather:'Gather franchise',ambiguous:'Choose collection',stray:'Doesn\'t fit here',misplaced:'In the wrong show',main:'Collection poster/description',ai:'AI: move into collection',ai_split:'AI: separate show'};
     const rows=(lastData.rows||[]).filter(r=>!q||(r.title+' '+r.reason+' '+JSON.stringify(r.detail)).toLowerCase().includes(q));
     if(!rows.length){tb.innerHTML='<tr><td colspan="4" class="dim" style="text-align:center;padding:28px">No suggestions. Click Check Groups to analyse your Shoko groups.</td></tr>';return;}
     tb.innerHTML=rows.map(r=>{const d=r.detail||{};

@@ -285,11 +285,30 @@ def analyse(series, groups, anime, edges):
                 opts = ", ".join(f"'{gname(g)}'" for g, _ in nb_groups.most_common(4))
                 fixes.append(("ambiguous", x, tgt, False, f"Related by continuity to several collections ({opts}); suggested '{gname(tgt)}' (most relatives)"))
 
+    # Misplaced: no continuity link inside its (multi-series) group, but its prequels/sequels live in another one
+    # (Shoko puts a new series in the FIRST related group it finds, so crossovers and shared side stories can land wrong)
+    misplaced = set()
+    for gid, mem in members.items():
+        if len(mem) < 2:
+            continue
+        for x in mem:
+            e = edges.get(x, {})
+            if any(k == "strong" and y in mem for y, k in e.items()):
+                continue
+            out_groups = collections.Counter(series[y]["group"] for y, k in e.items() if k == "strong" and y not in mem)
+            if out_groups:
+                tgt = out_groups.most_common(1)[0][0]
+                misplaced.add(x)
+                fixes.append(("misplaced", x, tgt, False, f"No continuity link to anything in '{gname(gid)}', but its prequel/sequel/side-story "
+                              f"relatives are in '{gname(tgt)}'" + (f" (and {len(out_groups) - 1} other group(s))" if len(out_groups) > 1 else "")))
+
     # Strays: no relation of any kind to the rest of their (multi-series) group
     for gid, mem in members.items():
         if len(mem) < 2:
             continue
         for x in mem:
+            if x in misplaced:
+                continue
             if not any(y in mem for y in edges.get(x, {})):
                 strong_elsewhere = collections.Counter(series[y]["group"] for y, k in edges.get(x, {}).items() if k == "strong")
                 tgt = strong_elsewhere.most_common(1)[0][0] if strong_elsewhere else 0
@@ -315,7 +334,7 @@ def analyse(series, groups, anime, edges):
 # ------------------------------------------------------------------------------------------- AI review
 AI_MIN_CONF = 75
 AI_MAX_PER_RUN = 40
-_AI_KINDS = ("ambiguous", "stray")
+_AI_KINDS = ("ambiguous", "stray", "misplaced")
 OWN = -1   # AI/target meaning "its own collection"
 DEFAULT_PREFS = ("Group like Western TV: one show = one story meant to be watched in order, its series as seasons and its films, "
                  "OVAs and recaps as specials of that show. Spin-offs are SEPARATE shows: a series centred on different main characters "
@@ -355,7 +374,7 @@ def _ai_candidates(series, groups, anime, edges, fixes):
     for kind, sid, tgt, safe, reason in fixes:
         if kind in _AI_KINDS:
             cands = {series[y]["group"] for y in edges.get(sid, {})} | ({tgt} if tgt else set())
-            out[sid] = (kind, cands, reason, [sid] if kind == "stray" else False)
+            out[sid] = (kind, cands, reason, [sid] if kind in ("stray", "misplaced") else False)
     handled = {sid for k, sid, *_ in fixes if k in ("gather", "move")}
     for sid, s in series.items():
         if sid in out or sid in handled:
@@ -425,6 +444,32 @@ def _ai_candidates(series, groups, anime, edges, fixes):
                     continue
                 others = {series[y]["group"] for y in sids if series[y]["group"] != series[x]["group"]}
                 out[x] = ("tvdb", others, f"Sonarr/TVDB treats it as part of the same show (TVDB #{tv}) as entries in another collection", False)
+        # One group, several TVDB shows: Western TV (TVDB/Sonarr) lists them as different shows, so the group may
+        # hold a spin-off, sequel series with a new lead, remake or plain mismatch. Films/OVAs ride with their TVDB show.
+        for gid, mem in members.items():
+            g = groups.get(gid) or {}
+            if len(mem) < 2 or g.get("custom"):
+                continue
+            mem = {x for x in mem if x not in out}   # already flagged (misplaced/stray): judged on their own
+            tv_of = {x: (kom.get(series[x]["aid"]) or {}).get("tvdb_id") for x in mem}
+            shows = collections.defaultdict(list)
+            for x in sorted(mem, key=lambda y: (air(y), y)):
+                if tv_of[x]:
+                    shows[tv_of[x]].append(x)
+            series_shows = {tv for tv, xs in shows.items()
+                            if any(str((anime.get(series[x]["aid"]) or {}).get("type") or "").lower() in _SERIES_TYPES for x in xs)}
+            if len(series_shows) < 2:
+                continue
+            main_sid = int(g.get("preferred") or g.get("main") or 0)
+            core = tv_of.get(main_sid) if tv_of.get(main_sid) in series_shows else min(series_shows, key=lambda tv: (air(shows[tv][0]), tv))
+            for tv in series_shows - {core}:
+                cl = shows[tv]
+                if cl[0] in out or cl[0] in handled:
+                    continue
+                elsewhere = {series[y]["group"] for x in cl for y in edges.get(x, {}) if y not in mem}
+                out[cl[0]] = ("tvdb_split", elsewhere, f"'{g.get('name')}' holds {len(series_shows)} different TVDB shows; this one (TVDB #{tv}"
+                              + (f", with {', '.join(series[x]['name'] for x in cl[1:3])}" if len(cl) > 1 else "")
+                              + f") is listed separately from {series[shows[core][0]]['name']} (TVDB #{core}): spin-off, new-lead sequel, remake or mismatch?", cl)
     except Exception as ex:
         print(f"[WARN] Groups AI: Kometa index unavailable ({str(ex)[:80]})")
     res = {}
