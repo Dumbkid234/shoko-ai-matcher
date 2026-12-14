@@ -51,16 +51,34 @@ _SECONDARY = {"alternativesetting", "alternativeversion", "samesetting", "charac
 _ALL_REL = STRONG | _SECONDARY
 _TITLE_NOISE = re.compile(r"[^\w\s]|\d|gekijouban|the animation|the movie", re.I)
 _RANK = {"strong": 3, "opinion": 2, "loose": 1}
-# How separate two linked entries are, Western-TV wise (low = same show). Hard rules act on these.
-_CAT_ORDER = {"continuity": 0, "newshow": 1, "spinoff": 2, "remake": 3, "crossover": 4}
+# What a link between two entries means for a Western show/season layout (low = same show). The owner's rules:
+#   continuity  prequel/sequel/side-story film...      -> same show
+#   samecast    'Horimiya: The Missing Pieces' style   -> same show (title continues the show's title, same TVDB show)
+#   film        film/OVA/special tied by any non-remake -> special of that show (spin-off films go to the main show)
+#   universe    AniDB 'same setting'                   -> same show: one show per universe (rule, default on)
+#   newshow     TV sequel TVDB lists as its own show   -> taste: asked (Fate/Zero, Boruto)
+#   spinoff     side-story series with another cast    -> own show (rule)
+#   remake      'alternative version'                  -> own show (rule), unless the collection keeps versions together
+#   altuniverse 'alternative setting'                  -> own show (rule)
+#   crossover   'character'/'other' between series     -> own show (rule)
+_CAT_ORDER = {"continuity": 0, "samecast": 1, "film": 2, "universe": 3, "newshow": 4, "spinoff": 5, "remake": 6, "altuniverse": 7, "crossover": 8}
 _AL_CAT = {"SPIN_OFF": "spinoff", "ALTERNATIVE": "remake", "CHARACTER": "crossover", "OTHER": "crossover"}
-_CAT_TXT = {"spinoff": "spin-offs are separate shows", "remake": "remakes are separate shows", "crossover": "crossovers and loosely related shows stay separate"}
-RULES = {"spinoff": "group_rule_spinoffs", "remake": "group_rule_remakes", "crossover": "group_rule_crossovers"}
+_CAT_TXT = {"spinoff": "spin-off series are separate shows (their films go in the main show)", "remake": "remakes and alternate versions are separate shows",
+            "altuniverse": "alternate universes are separate shows", "crossover": "crossovers and parodies stay separate",
+            "universe": "one show per universe", "samecast": "same-cast continuations are the same show", "film": "films and specials go in their show"}
+RULES = {"spinoff": "group_rule_spinoffs", "remake": "group_rule_remakes", "crossover": "group_rule_crossovers",
+         "altuniverse": "group_rule_crossovers", "universe": "group_rule_universe"}
+_SEPARATE = ("spinoff", "remake", "altuniverse", "crossover")
+_FILMISH = {"movie", "ova", "tvspecial", "musicvideo", "other", "2", "3", "4"}
 
 
 def _rel_cat(r, k):
     if r == "alternativeversion":
         return "remake"
+    if r == "alternativesetting":
+        return "altuniverse"
+    if r == "samesetting":
+        return "universe"
     if r in _SECONDARY:
         return "crossover"
     if r in ("sidestory", "parentstory") and k == "opinion":
@@ -77,19 +95,56 @@ def hard_rules():
     return {cat: db.get_setting(key, "true").lower() != "false" for cat, key in RULES.items()}
 
 
+def verdict(cat, rules, versions_together=False):
+    """What the owner's rules say about a link: 'together', 'separate' or 'ask' (taste: AI decides)."""
+    if cat in ("continuity", "samecast", "film", "tvdb"):
+        return "together"
+    if cat == "universe":
+        return "together" if rules.get("universe") else "ask"
+    if cat == "remake" and versions_together:
+        return "together"
+    if cat in _SEPARATE:
+        return "separate" if rules.get(cat) else "ask"
+    return "ask"
+
+
+def rules_text(rules=None):
+    """The owner's structural rules in words, for the AI."""
+    rules = rules or hard_rules()
+    parts = ["Same-cast continuations (even when AniDB calls them side stories) and every film/OVA/special of a show belong in that show"]
+    if rules.get("universe"):
+        parts.append("one show per universe: series set in the same world/continuity (AniDB 'same setting') go together, like all of Macross or all of Lupin")
+    if rules.get("spinoff"):
+        parts.append("spin-off SERIES with a different main cast are their own show (Railgun vs Index), but spin-off FILMS go in the main show")
+    if rules.get("remake"):
+        parts.append("remakes and alternate versions are their own show (Kanon 2002 vs 2006, FMA vs Brotherhood) unless the collection is marked 'keep versions together' (e.g. Fate/stay night routes)")
+    if rules.get("crossover"):
+        parts.append("alternate universes, parodies and crossovers are their own show")
+    return "; ".join(parts) + "."
+
+
+_NORM = re.compile(r"\(\d{4}\)|[^\w\s]")
+
+
+def _norm_title(t):
+    t = _NORM.sub(" ", (t or "").lower())
+    t = re.sub(r"\s+", " ", t).strip()
+    return t[4:] if t.startswith("the ") else t
+
+
 _AL_KIND = {"SEQUEL": "strong", "PREQUEL": "strong", "SUMMARY": "strong", "COMPILATION": "strong", "CONTAINS": "strong",
             "PARENT": "strong", "SIDE_STORY": "strong", "SPIN_OFF": "opinion", "ALTERNATIVE": "opinion", "CHARACTER": "loose", "OTHER": "loose"}
 
 AI_MIN_CONF = 75
 AI_MAX_PER_RUN = 40
 OWN = -1   # target meaning "a show of its own"
-DEFAULT_PREFS = ("Group like Western TV: one show = one story meant to be watched in order, its series as seasons and its films, "
-                 "OVAs and recaps as specials of that show. Spin-offs are SEPARATE shows: a series centred on different main characters "
-                 "or its own storyline (e.g. A Certain Scientific Railgun vs A Certain Magical Index, Attack on Titan: Junior High). "
-                 "Remakes, reboots and retellings are SEPARATE shows (e.g. Fullmetal Alchemist (2003) vs Brotherhood, Hunter x Hunter "
-                 "1999 vs 2011). Big franchises stay split the way I named my collections (e.g. Gundam timelines); a collection I named "
-                 "may be themed (e.g. 'Alternate Universes') and hold unrelated shows on purpose. Crossovers, parodies and chibi "
-                 "spin-offs stay separate.")
+DEFAULT_PREFS = ("Group like Western TV, one show per universe: series set in the same world and continuity go together "
+                 "(all of Macross, all of Lupin, the Gridman universe), with films, OVAs and recaps as specials. Same-cast continuations "
+                 "are the same show. Spin-off SERIES with a different main cast are their own show (Railgun vs Index, Pokemon Concierge), "
+                 "but spin-off FILMS go in the main show. Remakes and alternate versions are their own show (Kanon 2002 vs 2006, FMA vs "
+                 "Brotherhood) unless I mark a collection 'keep versions together' (Fate/stay night routes). Alternate universes, parodies "
+                 "and crossovers are their own show. Big franchises stay split the way I named my collections (Gundam timelines, Fate "
+                 "universes); a collection I named may be themed (e.g. 'Alternate Universes').")
 
 _last = {"ran_at": None, "summary": None}
 
@@ -191,6 +246,10 @@ def _ensure_tables():
                   "updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
         c.execute("CREATE TABLE IF NOT EXISTS group_settings (group_id INTEGER PRIMARY KEY, name TEXT, note TEXT DEFAULT '', locked INTEGER DEFAULT 0, "
                   "updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        try:
+            c.execute("ALTER TABLE group_settings ADD COLUMN versions INTEGER DEFAULT 0")   # 'keep versions together'
+        except Exception:
+            pass
         c.execute("CREATE TABLE IF NOT EXISTS series_pins (series_id INTEGER PRIMARY KEY, name TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
         c.execute("CREATE TABLE IF NOT EXISTS group_state (series_id INTEGER PRIMARY KEY, group_id INTEGER, group_name TEXT, series_name TEXT)")
         c.execute("CREATE TABLE IF NOT EXISTS group_app_moves (series_id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP)")
@@ -204,7 +263,7 @@ def _ensure_tables():
 def _house_rules():
     _ensure_tables()
     with db.db_conn() as c:
-        gs = {r["group_id"]: dict(r) for r in c.execute("SELECT group_id, name, note, locked FROM group_settings")}
+        gs = {r["group_id"]: dict(r) for r in c.execute("SELECT group_id, name, note, locked, COALESCE(versions,0) AS versions FROM group_settings")}
         pins = {r["series_id"] for r in c.execute("SELECT series_id FROM series_pins")}
     return gs, pins
 
@@ -297,7 +356,7 @@ class Library:
                     failed += 1
             self.stats["relations"] = f"{n} AniDB relations (per series; bulk failed: {str(ex)[:60]}; {failed} series failed)"
         self.edges = collections.defaultdict(dict)   # sid -> {sid: kind}
-        self.cat = collections.defaultdict(dict)     # sid -> {sid: continuity|newshow|spinoff|remake|crossover}
+        self.cat = collections.defaultdict(dict)     # sid -> {sid: link category, see _CAT_ORDER}
         self.rtypes = collections.defaultdict(dict)  # sid -> {sid: label}
         for a, nb in aadj.items():
             s1 = by_aid.get(a)
@@ -307,7 +366,7 @@ class Library:
                 s2 = by_aid.get(b)
                 if s2 and s2 != s1:
                     kw = self._western(s1, s2, k)
-                    cat = "newshow" if (kw != k and _rel_cat(r, k) == "continuity") else _rel_cat(r, k)
+                    cat = "newshow" if (kw != k and _rel_cat(r, k) == "continuity") else self._refine(s1, s2, _rel_cat(r, k))
                     rr = _REVERSE.get(r, r)
                     self._edge(s1, s2, kw, LABELS.get(r, r), cat, LABELS.get(rr, rr))
         # Bridges: season 2 -> film you don't own -> season 3 is still one story. Walk through up to two
@@ -326,7 +385,7 @@ class Library:
                         s2 = by_aid.get(b)
                         if s2 and s2 != s1:
                             kw = self._western(s1, s2, kk)
-                            cat = _worst(_rel_cat(r, k), _rel_cat(r2, k2), "newshow" if kw != kk else "continuity")
+                            cat = self._refine(s1, s2, _worst(_rel_cat(r, k), _rel_cat(r2, k2), "newshow" if kw != kk else "continuity"))
                             via = f" via AniDB #{', #'.join(map(str, path))} (not in your library)"
                             lbl = f"{LABELS.get(r, r)} → {LABELS.get(r2, r2)}{via}"
                             rlbl = f"{LABELS.get(_REVERSE.get(r2, r2), r2)} → {LABELS.get(_REVERSE.get(r, r), r)}{via}"
@@ -335,6 +394,28 @@ class Library:
                             nxt.append((b, kk, r, path + [b]))
                 frontier = nxt
         self.stats["bridged"] = bridged
+
+    def same_cast(self, a, b):
+        """'Horimiya: The Missing Pieces' continues 'Horimiya': one title extends the other. Two TV series that TVDB
+        lists as different shows don't count (Pokemon Concierge is not Pokemon)."""
+        ta, tb = _norm_title(self.series[a]["name"]), _norm_title(self.series[b]["name"])
+        short, long_ = sorted((ta, tb), key=len)
+        if len(short) < 4 or short == long_ or not (long_.startswith(short + " ") or long_.startswith(short + ":")):
+            return False
+        sa, sb = self.series[a], self.series[b]
+        if sa.get("tvdb") and sb.get("tvdb") and sa["tvdb"] != sb["tvdb"] and self.typ(a) in _SERIES_TYPES and self.typ(b) in _SERIES_TYPES:
+            return False
+        return True
+
+    def _refine(self, s1, s2, cat):
+        """Same-cast continuations and films/specials are part of a show, whatever AniDB calls the link
+        (remakes and alternate universes excepted)."""
+        if cat in ("spinoff", "crossover", "universe"):
+            if self.same_cast(s1, s2):
+                return "samecast"
+            if self.typ(s1) in _FILMISH or self.typ(s2) in _FILMISH:
+                return "film"
+        return cat
 
     def _western(self, s1, s2, k):
         """Two TV/web series that TVDB lists as DIFFERENT shows (Fate/Zero vs Fate/stay night, Boruto vs Naruto) are
@@ -372,6 +453,16 @@ class Library:
 
     def locked(self, gid):
         return bool((self.house.get(gid) or {}).get("locked"))
+
+    def versions(self, gid):
+        return bool((self.house.get(gid) or {}).get("versions"))
+
+    def link_verdict(self, x, y, gid=None, rules=None):
+        """Owner's verdict on the link x-y, judged for collection gid (its 'keep versions together' flag)."""
+        cat = self.cat.get(x, {}).get(y) or self.al_cat.get(x, {}).get(y)
+        if cat is None:
+            return None, None
+        return verdict(cat, rules or hard_rules(), self.versions(gid) if gid else False), cat
 
     def note(self, gid):
         return ((self.house.get(gid) or {}).get("note") or "").strip()
@@ -460,10 +551,10 @@ class Library:
         if rt in ("SIDE_STORY", "PARENT"):
             side = y if rt == "SIDE_STORY" else x
             if self.typ(side) in _SERIES_TYPES:
-                return "opinion", "spinoff"
+                return "opinion", self._refine(x, y, "spinoff")
         if k == "strong" and self._western(x, y, k) != k:
             return "opinion", "newshow"
-        return k, c
+        return k, self._refine(x, y, c)
 
     def ties(self, x, others):
         """Evidence that x belongs with any of `others` -> list of (strength, text, category).
@@ -589,7 +680,7 @@ def analyse(lib):
         while stack:
             y = stack.pop()
             for z, k in lib.edges.get(y, {}).items():
-                if k == "strong" and lib.cat.get(y, {}).get(z) == "continuity" and z in mem and z not in story:
+                if k == "strong" and lib.cat.get(y, {}).get(z) in ("continuity", "samecast") and z in mem and z not in story:
                     story.add(z)
                     stack.append(z)
         worthy = [x for x in story if lib.typ(x) in _SERIES_TYPES]
@@ -619,27 +710,45 @@ def _ai_candidates(lib, fixes):
         if kind in ("ambiguous", "stray", "misplaced") and not skip(sid):
             cands = {S[y]["group"] for y in lib.edges.get(sid, {})} | {S[y]["group"] for y in lib.al_links.get(sid, {})} | ({tgt} if tgt else set())
             out[sid] = (kind, cands, reason, [sid] if kind in ("stray", "misplaced") else False)
+    def why_txt(cats):
+        return "; ".join(_CAT_TXT[c] for c in sorted(cats) if c in _CAT_TXT)
+
+    # Lone series tied to other shows only by non-continuity links: your rules decide where they can
     for sid, s in S.items():
         if sid in out or sid in handled or skip(sid) or not lib.lone(s["group"]):
             continue
         e = lib.edges.get(sid, {})
         if any(k == "strong" for k in e.values()):
-            continue
+            continue   # continuity: the safe move/gather rules handle it
         soft = [y for y in e if S[y]["group"] != s["group"] and not lib.locked(S[y]["group"])]
         if not soft:
             continue
         if all(lib.lone(S[y]["group"]) for y in soft) and all(lib.air(sid) < lib.air(y) for y in soft):
-            continue   # two lone halves of a remake pair: ask once, about the later one
-        cats = {lib.cat.get(sid, {}).get(y, "continuity") for y in soft}
-        if cats and all(rules.get(c) for c in cats):
-            lib.settled += 1   # only spin-off/remake/crossover links and your rule keeps those separate: nothing to ask
+            continue   # two lone halves of a pair: decide once, from the later one
+        verdicts = {y: lib.link_verdict(sid, y, S[y]["group"], rules) for y in soft}
+        together = collections.Counter(S[y]["group"] for y, (v, c) in verdicts.items() if v == "together")
+        if together:
+            tgt = together.most_common(1)[0][0]
+            cats = {verdicts[y][1] for y in soft if S[y]["group"] == tgt and verdicts[y][0] == "together"}
+            lib.rule_rows.append(("join", sid, tgt, None, f"Alone, but linked to '{lib.gname(tgt)}' as {', '.join(sorted(cats))}. "
+                                  f"Your rule: {why_txt(cats)}"))
+            continue
+        if all(v == "separate" for v, c in verdicts.values()):
+            lib.settled += 1   # only links your rules keep separate: nothing to ask
             continue
         out[sid] = ("loose", {S[y]["group"] for y in soft}, f"A show of its own; related to other shows only by {rels(sid, soft)} "
                     f"(a matter of taste, not continuity)", False)
-    # Auto groups holding more than one story strand (joined through a taste link)
+
+    # Auto groups holding more than one show (strands joined only by links your rules keep apart, or taste links)
     for gid, mem in lib.members.items():
         if len(mem) < 2 or lib.named(gid) or lib.locked(gid):
             continue
+
+        def joined(y, z):
+            if S[y].get("tvdb") and S[y]["tvdb"] == S[z].get("tvdb"):
+                return True   # one TVDB show: seasons of one Western show
+            v = lib.link_verdict(y, z, gid, rules)[0]
+            return v == "together"
         comps, seen = [], set()
         for x in sorted(mem, key=lambda y: (lib.air(y), y)):
             if x in seen:
@@ -649,8 +758,8 @@ def _ai_candidates(lib, fixes):
             while stack:
                 y = stack.pop()
                 comp.append(y)
-                for z, k in lib.edges.get(y, {}).items():
-                    if k == "strong" and z in mem and z not in seen:
+                for z in list(lib.edges.get(y, {})) + [w for w in mem if w != y and S[w].get("tvdb") and S[w]["tvdb"] == S[y].get("tvdb")]:
+                    if z in mem and z not in seen and joined(y, z):
                         seen.add(z)
                         stack.append(z)
             comps.append(sorted(comp, key=lambda y: (lib.air(y), y)))
@@ -663,23 +772,53 @@ def _ai_candidates(lib, fixes):
             first = comp[0]
             if comp is core or first in out or first in handled or any(x in lib.pins for x in comp):
                 continue
-            if _split_blocker(lib, comp, core):
-                continue   # same TVDB show or AniList continuity with the core: not a separate strand
-            links = [y for x in comp for y in lib.edges.get(x, {}) if y in mem and y not in comp]
+            links = [(x, y) for x in comp for y in lib.edges.get(x, {}) if y in mem and y not in comp]
             if not links:
                 continue
             elsewhere = {S[y]["group"] for x in comp for y in lib.edges.get(x, {}) if y not in mem}
             strand = f" together with its own {len(comp) - 1} follow-up(s)" if len(comp) > 1 else ""
-            cats = {lib.cat.get(x, {}).get(y, "continuity") for x in comp for y in lib.edges.get(x, {}) if y in mem and y not in comp}
-            if cats and all(rules.get(c) for c in cats):
-                # your rule decides: a spin-off / remake strand inside another show becomes its own show (review, no AI needed)
-                why = "; ".join(_CAT_TXT[c] for c in sorted(cats))
+            vs = [lib.link_verdict(x, y, gid, rules) for x, y in links]
+            cats = {c for v, c in vs}
+            if all(v == "separate" for v, c in vs):
+                # your rules decide: this strand is its own show (review, no AI needed)
                 lib.rule_rows.append(("split", first, OWN, comp, f"Inside '{lib.gname(gid)}' but linked to {S[core[0]]['name']} only as "
-                                      f"{', '.join(sorted(cats))}{strand}. Your rule: {why}"))
+                                      f"{', '.join(sorted(cats))}{strand}. Your rule: {why_txt(cats)}"
+                                      + (" (mark the collection 'keep versions together' if these versions belong in one show)" if "remake" in cats else "")))
                 continue
             out[first] = ("split", elsewhere, f"Shares '{lib.gname(gid)}' with {S[core[0]]['name']} only through "
-                          f"{rels(first, [y for y in lib.edges.get(first, {}) if y in mem and y not in comp]) or 'a related entry'}{strand}"
-                          + (" (a sequel TVDB lists as its own show: one show or two?)" if "newshow" in cats else " (a spin-off or remake inside another show?)"), comp)
+                          f"{rels(first, [y for x, y in links if x == first]) or 'a related entry'}{strand}"
+                          + (" (a sequel TVDB lists as its own show: one show or two?)" if "newshow" in cats else " (one show or two?)"), comp)
+
+    # One show per universe (and same-cast continuations): automatic groups that belong together are merged
+    merged = set()
+    for gid, mem in sorted(lib.members.items(), key=lambda t: len(t[1])):
+        if len(mem) < 2 or gid in merged or lib.named(gid) or lib.locked(gid) or any(x in lib.pins for x in mem):
+            continue
+        targets = collections.Counter()
+        cats_by = collections.defaultdict(set)
+        for x in mem:
+            for y, k in lib.edges.get(x, {}).items():
+                g2 = S[y]["group"]
+                if g2 == gid or g2 in merged or lib.locked(g2) or k == "strong":
+                    continue
+                v, c = lib.link_verdict(x, y, g2, rules)
+                if v == "together":
+                    targets[g2] += 1
+                    cats_by[g2].add(c)
+        if not targets:
+            continue
+        tgt = targets.most_common(1)[0][0]
+        tmem = lib.members.get(tgt, ())
+        first_air = lambda ms: min(lib.air(y) for y in ms)
+        if not lib.named(tgt) and (len(tmem) < len(mem) or (len(tmem) == len(mem) and first_air(tmem) > first_air(mem))):
+            continue   # the bigger (or, at equal size, the older) show takes in the other; suggested from the other side
+        first = min(mem, key=lambda y: (lib.air(y), y))
+        if first in out or first in handled:
+            continue
+        cl = sorted(mem, key=lambda y: (lib.air(y), y))
+        merged.add(gid)
+        lib.rule_rows.append(("merge", first, tgt, cl, f"'{lib.gname(gid)}' ({len(mem)} entries) is linked to '{lib.gname(tgt)}' as "
+                              f"{', '.join(sorted(cats_by[tgt]))}. Your rule: {why_txt(cats_by[tgt])}"))
     # TVDB: same show split over groups / several shows in one auto group
     by_tvdb = collections.defaultdict(set)
     for sid, s in S.items():
@@ -894,7 +1033,8 @@ def _chat(prompt, predict=220):
 
 def _owner_block(about=None):
     past = _feedback_examples(about=about)
-    return (f"OWNER'S PREFERENCES: {preferences()[:1400]}\n"
+    return (f"OWNER'S RULES (always apply): {rules_text()}\n"
+            f"OWNER'S PREFERENCES: {preferences()[:1400]}\n"
             + (f"OWNER'S PAST DECISIONS: {json.dumps(past, ensure_ascii=False)[:1600]}\n" if past else ""))
 
 
@@ -928,15 +1068,17 @@ def _split_blocker(lib, strand, rest):
 
 
 def _rule_block(lib, sid, gid):
-    """Your hard rules: a move justified only by spin-off / remake / crossover links is refused."""
+    """Your hard rules: a move justified only by links your rules keep apart (spin-off series, remakes, alternate
+    universes, crossovers) is refused. Judged for the target collection (its 'keep versions together' flag)."""
     ties = lib.real_ties_to_group(sid, gid)
     cats = {t[2] for t in ties}
-    if not cats or cats & {"continuity", "newshow", "tvdb"}:
+    if not cats:
         return None
     rules = hard_rules()
-    if all(rules.get(c) for c in cats):
-        return "your rule: " + "; ".join(_CAT_TXT[c] for c in sorted(cats))
-    return None
+    vs = {c: verdict(c, rules, lib.versions(gid)) for c in cats}
+    if any(v != "separate" for v in vs.values()):
+        return None
+    return "your rule: " + "; ".join(_CAT_TXT[c] for c in sorted(cats) if c in _CAT_TXT)
 
 
 def _gate(lib, sid, v, cands, split):
@@ -1233,6 +1375,8 @@ def check():
             d.update(to_group=0, own=True, to_name="its own show")
             if cluster and len(cluster) > 1:
                 d.update(cluster_ids=list(cluster), cluster=[S[x]["name"] for x in cluster], to_name=f"its own show ({len(cluster)} entries)")
+        elif cluster and len(cluster) > 1:   # a whole show moves into another one
+            d.update(cluster_ids=list(cluster), cluster=[S[x]["name"] for x in cluster], series=f"{lib.gname(s['group'])} ({len(cluster)} entries)")
         ev_in = lib.ties_to_group(sid, s["group"]) if s["group"] else []
         ev_to = lib.ties_to_group(sid, tgt) if tgt and tgt != OWN else []
         d["evidence"] = {"for_target": [t[1] for t in (evidence or ev_to)][:5], "for_current": [t[1] for t in ev_in][:5]}
@@ -1367,7 +1511,7 @@ def collections_view():
     gs, pins = _house_rules()
     for g in snap["collections"]:   # house rules may have changed since the last check
         h = gs.get(g["id"]) or {}
-        g["locked"], g["note"] = bool(h.get("locked")), (h.get("note") or "")
+        g["locked"], g["note"], g["versions"] = bool(h.get("locked")), (h.get("note") or ""), bool(h.get("versions"))
         for m in g["members"]:
             m["pinned"] = m["id"] in pins
     with db.db_conn() as c:
@@ -1400,6 +1544,17 @@ def set_lock(gid, on, name=""):
     return True, ("Locked: nothing will be suggested for or into this collection" if on else "Unlocked")
 
 
+def set_versions(gid, on, name=""):
+    """'Keep versions together': remakes/alternate versions linked inside this collection stay one show (Fate/stay night routes)."""
+    _ensure_tables()
+    with db.db_conn() as c:
+        c.execute("INSERT INTO group_settings (group_id, name, versions) VALUES (?, ?, ?) ON CONFLICT(group_id) DO UPDATE SET versions=excluded.versions, "
+                  "name=COALESCE(NULLIF(excluded.name,''), group_settings.name), updated_at=CURRENT_TIMESTAMP", (int(gid), name, 1 if on else 0))
+        if on:
+            c.execute("DELETE FROM group_fixes WHERE status='proposed' AND kind='split' AND json_extract(detail_json,'$.from_group')=?", (int(gid),))
+    return True, ("Versions stay together in this collection (remakes/alternate versions won't be split off)" if on else "Versions follow your remake rule again")
+
+
 def set_pin(sid, on, name=""):
     _ensure_tables()
     with db.db_conn() as c:
@@ -1417,6 +1572,7 @@ def house_rules_summary():
         fb = c.execute("SELECT COUNT(*) FROM group_feedback").fetchone()[0]
         names = {r["series_id"]: r["name"] for r in c.execute("SELECT series_id, name FROM series_pins")}
     return {"locked": [g.get("name") or g["group_id"] for g in gs.values() if g.get("locked")],
+            "versions_together": [g.get("name") or g["group_id"] for g in gs.values() if g.get("versions")],
             "notes": {(g.get("name") or str(g["group_id"])): g["note"][:200] for g in gs.values() if g.get("note")},
             "pinned_series": [names.get(p) or p for p in sorted(pins)], "preferences_customised": bool((db.get_setting("group_preferences", "") or "").strip()),
             "feedback_examples": fb, "recent_feedback": _feedback_examples(10), "hard_rules": hard_rules(),
@@ -1462,8 +1618,10 @@ def apply_fix(fix_key):
     else:
         if not d.get("to_group"):
             return False, "No target group: move it by hand in Shoko"
-        _move(d["series_id"], d["to_group"])
-        undo = {"op": "move", "series": d["series_id"], "group": d["from_group"]}
+        ids = [int(x) for x in (d.get("cluster_ids") or [d["series_id"]])]
+        for x in ids:
+            _move(x, d["to_group"])
+        undo = {"op": "move", "series": ids[0], "group": d["from_group"], "also": ids[1:]}
         msg = f"Moved '{d['series']}' into '{d['to_name']}'"
     if r["kind"] != "main":
         _note_app_moves(d.get("cluster_ids") or [d["series_id"]])

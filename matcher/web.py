@@ -85,7 +85,7 @@ def get_api_state(tab="pending", since_sig=""):
             "auto_blocklist_arr": db.get_setting("auto_blocklist_arr", "false").lower() == "true",
             "auto_sort_groups": db.get_setting("auto_sort_groups", "false").lower() == "true",
             "group_preferences": groups.preferences(),
-            **{k: db.get_setting(k, "true").lower() != "false" for k in ("group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_learn_pin",
+            **{k: db.get_setting(k, "true").lower() != "false" for k in ("group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",
                                                                         "poster_auto", "poster_jf_refresh")},
         },
         "counts": {
@@ -429,7 +429,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 _, msg = {"/groups_apply": groups.apply_fix, "/groups_undo": groups.undo_fix}[self.path](fk)
             elif self.path == "/groups_dismiss":
                 _, msg = groups.dismiss_fix((form.get("fix_key") or [""])[0], (form.get("reason") or [""])[0])
-            elif self.path in ("/groups_note", "/groups_lock", "/groups_pin", "/groups_ai_show"):
+            elif self.path in ("/groups_note", "/groups_lock", "/groups_pin", "/groups_ai_show", "/groups_versions"):
                 ident = (form.get("id") or ["0"])[0]
                 name = (form.get("name") or [""])[0][:200]
                 if not ident.isdigit():
@@ -438,6 +438,8 @@ class WebHandler(BaseHTTPRequestHandler):
                     _, msg = groups.set_note(int(ident), (form.get("note") or [""])[0], name)
                 elif self.path == "/groups_lock":
                     _, msg = groups.set_lock(int(ident), (form.get("on") or [""])[0] == "1", name)
+                elif self.path == "/groups_versions":
+                    _, msg = groups.set_versions(int(ident), (form.get("on") or [""])[0] == "1", name)
                 elif self.path == "/groups_pin":
                     _, msg = groups.set_pin(int(ident), (form.get("on") or [""])[0] == "1", name)
                 else:
