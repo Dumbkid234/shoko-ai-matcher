@@ -755,6 +755,18 @@ _RE_FILE_SE = re.compile(r"S(\d{1,2})E(\d{1,4})(?:\s*-\s*(\d{1,4}))?", re.I)
 _RE_GENERIC_LABEL = re.compile(r"^Episode (\d+) - (?:Episode \d+|TBA|TBD)?$", re.I)
 
 
+def _posters_summary():
+    from . import posters as _p
+    try:
+        s = _p.summary()
+        s["recent"] = [{"series": r["name"], "status": r["status"], "to": (r["detail"].get("applied") or r["detail"].get("best") or {}).get("source"),
+                        "size": f"{(r['detail'].get('ref') or {}).get('w')} -> {(r['detail'].get('applied') or r['detail'].get('best') or {}).get('w')}",
+                        "similarity": (r["detail"].get("applied") or r["detail"].get("best") or {}).get("sim")} for r in _p.rows(limit=25)]
+        return s
+    except Exception as ex:
+        return {"error": str(ex)[:200]}
+
+
 def _groups_summary():
     from . import groups as _g
     try:
@@ -1151,6 +1163,9 @@ def scheduler_loop():
         if db.get_setting("auto_sort_groups", "false").lower() == "true":
             from . import groups as _groups
             jobs.submit("groups_auto", "Auto-sort Shoko groups (safe moves only)", _groups.auto_sort)
+        if db.get_setting("poster_auto", "true").lower() != "false":
+            from . import posters as _posters
+            jobs.submit("posters", "Find high-resolution posters (same artwork)", _posters.scan)
         time.sleep(max(300, int(config.SCAN_HOURS * 3600)))
 
 
@@ -1288,6 +1303,7 @@ def build_debug_report(max_traces=15):
         "suspect_links": _suspect_generic_links(),
         "anidb_corrections": _anidb_corrections(),
         "shoko_groups": _groups_summary(),
+        "posters": _posters_summary(),
         "sonarr_api": {"v5_series_orders": len(clients.sonarr_series_orders()), "non_default_order_series": list(clients.sonarr_series_orders().items())[:20]},
         "fix_verification": _verify_result(),
         "problem_traces": problem_traces,

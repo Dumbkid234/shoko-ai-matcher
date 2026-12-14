@@ -7,7 +7,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import llm_agent, audit, clients, config, db, engine, http_pool, jobs, mappings, signalr, telemetry, ui, verify, groups
+from . import llm_agent, audit, clients, config, db, engine, http_pool, jobs, mappings, signalr, telemetry, ui, verify, groups, posters
 
 # Header the Web UI sends on every POST. Browsers won't let another website add it to a
 # cross-site request, so actions (deletes, remaps) can't be triggered from other pages.
@@ -63,6 +63,8 @@ def get_api_state(tab="pending", since_sig=""):
             rows = [dict(r) for r in c.execute("SELECT * FROM overrides ORDER BY id DESC").fetchall()]
     if tab == "groups":
         rows = [{k: v for k, v in r.items() if k != "detail_json"} for r in groups.fix_rows()]
+    if tab == "posters":
+        rows = posters.rows()
 
     if tab == "manual":
         try:
@@ -75,7 +77,7 @@ def get_api_state(tab="pending", since_sig=""):
     unchanged = bool(since_sig) and since_sig == sig
 
     return {
-        "version": config.VERSION, "model": config.OLLAMA_MODEL, "vram_limit_mb": config.VRAM_PAUSE_MB, "gpu": clients.gpu_snapshot(), "verify_summary": verify.last_result().get("summary"), "verify_at": verify.last_result().get("ran_at"), "groups_summary": groups.last_result().get("summary"),
+        "version": config.VERSION, "model": config.OLLAMA_MODEL, "vram_limit_mb": config.VRAM_PAUSE_MB, "gpu": clients.gpu_snapshot(), "verify_summary": verify.last_result().get("summary"), "verify_at": verify.last_result().get("ran_at"), "groups_summary": groups.last_result().get("summary"), "posters_summary": posters.last_result().get("summary"),
         "anibridge_edges": mappings.MAPPINGS.anibridge_edges,
         "state": config.get_state_snapshot(), "avdump": _get_avdump_info(),
         "settings": {
@@ -83,7 +85,8 @@ def get_api_state(tab="pending", since_sig=""):
             "auto_blocklist_arr": db.get_setting("auto_blocklist_arr", "false").lower() == "true",
             "auto_sort_groups": db.get_setting("auto_sort_groups", "false").lower() == "true",
             "group_preferences": groups.preferences(),
-            **{k: db.get_setting(k, "true").lower() != "false" for k in ("group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_learn_pin")},
+            **{k: db.get_setting(k, "true").lower() != "false" for k in ("group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_learn_pin",
+                                                                        "poster_auto", "poster_jf_refresh")},
         },
         "counts": {
             "pending": counts.get("pending", 0), "approved": counts.get("approved", 0),
@@ -177,7 +180,7 @@ class WebHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         if parsed.path == "/api/state":
             tab = (qs.get("tab") or ["pending"])[0]
-            if tab not in ("pending", "audit", "overrides", "approved", "anidb_upgraded", "ignored", "manual", "groups"):
+            if tab not in ("pending", "audit", "overrides", "approved", "anidb_upgraded", "ignored", "manual", "groups", "posters"):
                 tab = "pending"
             self._send_json(200, get_api_state(tab, (qs.get("sig") or [""])[0]))
             return
@@ -206,6 +209,24 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/jobs":
             self._send_json(200, jobs.snapshot())
+            return
+        if parsed.path == "/api/posters/img":
+            sid, which = (qs.get("sid") or ["0"])[0], (qs.get("which") or ["ref"])[0]
+            try:
+                data = posters.image_for(int(sid), "ref" if which == "ref" else "cand", (qs.get("key") or [None])[0]) if sid.isdigit() else None
+            except Exception:
+                data = None
+            if not data:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
+            self.send_header("Cache-Control", "private, max-age=86400")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
             return
         if parsed.path == "/api/groups/collections":
             self._send_json(200, groups.collections_view())
@@ -381,6 +402,20 @@ class WebHandler(BaseHTTPRequestHandler):
                 with db.db_conn() as c:
                     c.execute("DELETE FROM arr_audits WHERE status IN ('blocklisted', 'deleted', 'alt_order', 'remapped', 'rescued')")
                 msg = "Cleared resolved audit entries."
+            elif self.path == "/posters_scan":
+                _, msg = jobs.submit("posters", "Find high-resolution posters (same artwork)", posters.scan)
+            elif self.path == "/posters_apply_strong":
+                _, msg = jobs.submit("posters_apply", "Apply strong poster matches", posters.apply_all_strong)
+            elif self.path in ("/posters_apply", "/posters_undo", "/posters_dismiss"):
+                sid = (form.get("sid") or ["0"])[0]
+                if not sid.isdigit():
+                    msg = "Missing series id"
+                elif self.path == "/posters_apply":
+                    _, msg = posters.apply(int(sid), key=(form.get("key") or [None])[0])
+                elif self.path == "/posters_undo":
+                    _, msg = posters.undo(int(sid))
+                else:
+                    _, msg = posters.dismiss(int(sid))
             elif self.path == "/groups_check":
                 _, msg = jobs.submit("groups", "Check Shoko groups", groups.check)
             elif self.path == "/groups_ai":

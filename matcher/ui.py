@@ -49,7 +49,7 @@ button.tog-danger{background:var(--err-bg);border-color:var(--err);color:#FCA5A5
 input[type=search],input[type=text],input[type=number],select{background:var(--input);color:var(--text);border:1px solid var(--border);padding:7px 11px;border-radius:8px;font-size:13px;outline:none}
 input:focus,select:focus{border-color:var(--accent)}
 .panel{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px}
-#tools-bar,#audit-bar,#ov-bar,#grp-bar{display:none;gap:8px;flex-wrap:wrap;align-items:center}
+#tools-bar,#audit-bar,#ov-bar,#grp-bar,#pst-bar{display:none;gap:8px;flex-wrap:wrap;align-items:center}
 #prog-card{display:none}
 #prog-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;font-size:13px}
 #prog-stage{padding:2px 9px;border-radius:999px;font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
@@ -124,6 +124,7 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
       <button id="t-manual" onclick="switchTab('manual')" title="All manually linked files currently in Shoko Server">Manual Links</button>
       <button id="t-ignored" onclick="switchTab('ignored')" title="Files you chose to ignore from matching">Ignored (0)</button>
       <button id="t-groups" onclick="switchTab('groups')" title="Sanity-check Shoko groups (your Jellyfin collections via Shokofin): new entries left on their own, strays, and which series represents each collection">Shoko Groups</button>
+      <button id="t-posters" onclick="switchTab('posters')" title="Upgrade AniDB posters to the same artwork in high resolution (TMDB / AniList), side by side">Posters</button>
     </div>
     <div class="ctrl">
       <button class="pri" onclick="doAction('/scan',null,null,this)" title="Scan newly unrecognized Shoko files (Pass 1 + Pass 2 AI) & run quick Arr Audit">Scan Now</button>
@@ -153,6 +154,15 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
     <button onclick="openRemapAllModal()" title="Preview lossless in-place file remaps & vacated-slot retries across all open Sonarr shows">Preview Remap All</button>
     <button onclick="doAction('/verify_fixes',null,null,this)" title="Re-check every show fixed in the last 7 days (remaps, deletes, moves) against Shoko's ED2K data and Sonarr/Radarr as they are now. Read-only; details go into the Debug Report">Verify Fixes</button>
     <button onclick="doAction('/audit_clear_resolved',null,null,this)" title="Remove resolved/dismissed history rows from Recently Resolved">Clear Resolved</button>
+  </div>
+
+  <div id="pst-bar" class="panel">
+    <span style="font-size:13px"><b>Posters:</b> keeps the AniDB artwork but finds it in high resolution. Only the <i>same</i> artwork qualifies (matched by image fingerprint); strong matches can be applied automatically.</span>
+    <button class="pri" onclick="doAction('/posters_scan',null,null,this)" title="Check the next batch of series (oldest checks first) for a larger copy of their AniDB poster in Shoko (TMDB) or AniList">Find Posters</button>
+    <button class="ok" onclick="doAction('/posters_apply_strong',null,null,this)" title="Apply every suggestion whose artwork matches strongly (similarity 0.90+, at least 1.5x larger)">Apply Strong Matches</button>
+    <button id="btn-pst-auto" onclick="toggleSetting('poster_auto',this)" title="When on, scheduled runs check posters and apply strong same-artwork matches by themselves; weaker matches wait here for you">Auto-Upgrade: --</button>
+    <button id="btn-pst-jf" onclick="toggleSetting('poster_jf_refresh',this)" title="After an upgrade, ask Jellyfin to re-pull that show's images so the new poster appears right away">Refresh Jellyfin: --</button>
+    <span id="pst-sum" class="dim" style="font-size:12px"></span>
   </div>
 
   <div id="grp-bar" class="panel">
@@ -459,8 +469,26 @@ function renderTable(){
   document.getElementById('audit-bar').style.display=(curTab==='audit'?'flex':'none');
   document.getElementById('ov-bar').style.display=(curTab==='overrides'?'flex':'none');
   document.getElementById('grp-bar').style.display=(curTab==='groups'?'flex':'none');
+  document.getElementById('pst-bar').style.display=(curTab==='posters'?'flex':'none');
   const th=document.getElementById('th-row'), tb=document.getElementById('tb');
 
+  if(curTab==='posters'){
+    document.getElementById('pst-sum').textContent=lastData.posters_summary||'';
+    [['btn-pst-auto','poster_auto','Auto-Upgrade'],['btn-pst-jf','poster_jf_refresh','Refresh Jellyfin']].forEach(([id,k,l])=>{const b=document.getElementById(id);const on=!!(lastData.settings&&lastData.settings[k]);b.textContent=l+': '+(on?'ON':'OFF');b.className=on?'ok':'';});
+    th.innerHTML='<tr><th>Series</th><th>AniDB poster</th><th>Larger copy</th><th>Match</th><th>Actions</th></tr>';
+    const rows=(lastData.rows||[]).filter(r=>!q||r.name.toLowerCase().includes(q));
+    if(!rows.length){tb.innerHTML='<tr><td colspan="5" class="dim" style="text-align:center;padding:28px">No poster upgrades waiting. Click Find Posters to check your library.</td></tr>';return;}
+    tb.innerHTML=rows.map(r=>{const d=r.detail||{}, b=d.applied||d.best||{}, ref=d.ref||{}, sid=r.series_id;
+      const img=(w,k)=>`<img loading="lazy" src="/api/posters/img?sid=${sid}&which=${w}${k?'&key='+encodeURIComponent(k):''}" style="height:150px;border-radius:6px;background:#17181F" alt="">`;
+      const tier=b.sim>=0.9?'<span class="b hi" title="Same artwork">strong</span>':'<span class="b md" title="Probably the same artwork: check the two images">check</span>';
+      const alts=(d.alternatives||[]).filter(a=>!d.applied).map(a=>`<button style="font-size:11px;padding:1px 6px" onclick="doAction('/posters_apply',null,'sid=${sid}&key='+encodeURIComponent('${esc(a.key)}'),this)" title="Use this one instead: ${esc(a.source)} ${a.w||'?'}x${a.h||'?'}${a.lang?' ('+esc(a.lang)+')':''}, similarity ${a.sim}">${esc(a.source)} ${a.w||'?'}px</button>`).join(' ');
+      let acts=r.status==='applied'?`<span class="b hi">${d.auto?'Auto-upgraded':'Applied'}</span> <button onclick="doAction('/posters_undo',null,'sid=${sid}',this)" title="Go back to the previous poster (it won't be suggested again)">Undo</button>`
+        :`<button class="ok" onclick="doAction('/posters_apply',null,'sid=${sid}',this)" title="Make this Shoko's preferred poster and refresh it in Jellyfin (can be undone)">Apply</button><button onclick="doAction('/posters_dismiss',null,'sid=${sid}',this)" title="Keep the current poster; this series won't be suggested again">Dismiss</button>${alts?'<div style="margin-top:6px" class="dim" title="Other matching versions">'+alts+'</div>':''}`;
+      return `<tr><td><b>${esc(r.name)}</b></td><td>${img('ref')}<br><small class="dim">${esc(ref.source||'AniDB')} ${ref.w||'?'}x${ref.h||'?'}</small></td>
+        <td>${img('cand',d.applied?d.applied.key:'')}<br><small class="dim">${esc(b.source||'')} ${b.w||'?'}x${b.h||'?'}${b.lang?' · '+esc(b.lang):''}${b.gain?' · '+b.gain+'x':''}</small></td>
+        <td>${tier}<br><small title="Fingerprint similarity: 1.0 = identical brightness layout">similarity ${b.sim}</small></td><td class="acts">${acts}</td></tr>`;}).join('');
+    return;
+  }
   if(curTab==='groups'){
     document.getElementById('grp-sum').textContent=lastData.groups_summary||'';
     if(grpView==='col'&&lastData.groups_summary!==lastGrpSum){lastGrpSum=lastData.groups_summary;loadCollections();}
@@ -706,7 +734,7 @@ async function poll(){
     document.getElementById('t-anidb_upgraded').textContent=`AniDB Upgraded (${c.anidb_upgraded||0})`;
     document.getElementById('t-ignored').textContent=`Ignored (${c.ignored||0})`;
     document.getElementById('lbl-flag').textContent=`Flagged (${c.flagged||0})`;
-    ['pending','audit','overrides','approved','anidb_upgraded','manual','ignored','groups'].forEach(t=>{
+    ['pending','audit','overrides','approved','anidb_upgraded','manual','ignored','groups','posters'].forEach(t=>{
       document.getElementById('t-'+t).className=(t===curTab?'on':(t==='audit'&&(c.audit||0)>0?'alert-tab':''));
     });
 

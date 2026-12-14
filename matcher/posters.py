@@ -1,0 +1,366 @@
+"""Poster upgrades: keep the AniDB artwork, get it in high resolution.
+
+AniDB posters are usually the right key visual but small (~240x340). The same artwork often exists in Shoko at
+TMDB resolution (1000x1500+), and AniList has a ~460px cover. For each Shoko series whose poster is still the
+AniDB one, every candidate is fingerprinted (imgsig: 8x8-block brightness maps, thumbnails only) and compared
+with the AniDB poster. Only the SAME artwork qualifies:
+
+  similarity >= 0.90 and >= 1.5x the resolution   -> applied automatically (when Auto-Upgrade is on)
+  0.72 .. 0.90                                     -> suggestion with both images side by side
+  below 0.72                                       -> different artwork, ignored
+
+Applying sets Shoko's preferred poster (Shokofin passes the preferred image to Jellyfin) and refreshes that
+item's images in Jellyfin. Undo restores the previous poster. A poster you picked yourself is never touched.
+Works with Shoko v5 (preferred image = ID + Source) and v6 (image UIDs; AniList covers can be uploaded).
+"""
+import json
+import os
+import re
+import time
+import uuid
+
+from . import config, db, http_pool, imgsig
+
+AUTO_SIM, REVIEW_SIM, MIN_GAIN = 0.90, 0.72, 1.5
+BATCH = int(os.environ.get("POSTER_BATCH", "400"))      # series checked per run (oldest checks first)
+RECHECK_DAYS = 30
+_last = {"ran_at": None, "summary": None}
+
+
+def last_result():
+    return dict(_last)
+
+
+def _ensure_tables():
+    with db.db_conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS poster_sig (url TEXT PRIMARY KEY, sig_json TEXT NOT NULL, at INTEGER NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS poster_upgrades (series_id INTEGER PRIMARY KEY, name TEXT, status TEXT, "
+                  "detail_json TEXT NOT NULL DEFAULT '{}', undo_json TEXT, checked_at INTEGER, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+
+
+# ------------------------------------------------------------------------------------------- Shoko I/O
+def _norm_image(p):
+    """Shoko v5 and v6 image DTOs -> one shape."""
+    src = str(p.get("Source") or "")
+    d = {"source": src, "w": p.get("Width"), "h": p.get("Height"), "preferred": bool(p.get("Preferred")),
+         "lang": p.get("LanguageCode"), "disabled": bool(p.get("Disabled"))}
+    if p.get("UID"):                                   # Shoko v6
+        d.update(v6=True, key=str(p["UID"]), remote=p.get("RemoteURL"), shoko_path=f"/api/v3/Image/{p['UID']}",
+                 available=p.get("Available", True))
+    else:                                              # Shoko v5
+        d.update(v6=False, key=f"{src}:{p.get('ID')}", id=p.get("ID"), rel=p.get("RelativeFilepath"),
+                 shoko_path=f"/api/v3/Image/{src}/Poster/{p.get('ID')}", available=True)
+    return d
+
+
+def series_posters(sid):
+    js = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}/Images?includeRemoteUrl=Always", timeout=20) or {}
+    return [_norm_image(p) for p in (js.get("Posters") or [])]
+
+
+def _tmdb_thumb(img, size="w185"):
+    """TMDB serves any rendition of a poster: fingerprint the small one instead of downloading the original."""
+    url = img.get("remote") or ""
+    m = re.search(r"image\.tmdb\.org/t/p/[^/]+/([^/?#]+)$", url)
+    name = m.group(1) if m else None
+    if not name and img.get("source", "").upper() == "TMDB":
+        base = os.path.basename((img.get("rel") or "").replace("\\", "/"))
+        name = base if re.fullmatch(r"[A-Za-z0-9]+\.(jpg|jpeg|png)", base or "") else None
+    return f"https://image.tmdb.org/t/p/{size}/{name}" if name else None
+
+
+def _fetch(url_or_path):
+    if url_or_path.startswith("/api/"):
+        return http_pool.http_bytes("GET", f"{config.SHOKO_URL}{url_or_path}", headers={"apikey": config.SHOKO_KEY}, timeout=30)
+    return http_pool.http_bytes("GET", url_or_path, timeout=30)
+
+
+def _sig(url):
+    """Fingerprint for an image URL (or Shoko path), cached forever (the bytes behind a URL don't change)."""
+    with db.db_conn() as c:
+        r = c.execute("SELECT sig_json FROM poster_sig WHERE url=?", (url,)).fetchone()
+    if r:
+        return json.loads(r["sig_json"])
+    s = imgsig.signature(_fetch(url))
+    with db.db_conn() as c:
+        c.execute("INSERT OR REPLACE INTO poster_sig (url, sig_json, at) VALUES (?, ?, ?)", (url, json.dumps(s), int(time.time())))
+    return s
+
+
+def _probe_url(img):
+    """Small rendition to fingerprint: TMDB thumbnail if possible, else Shoko's copy, else the remote URL."""
+    return _tmdb_thumb(img) or (img["shoko_path"] if img.get("available", True) else img.get("remote"))
+
+
+# ------------------------------------------------------------------------------------------- analysis
+def _anilist_cover(aid):
+    try:
+        from .anidata import kometa_index, anilist_fetch
+        al = (kometa_index()["by_aid"].get(int(aid)) or {}).get("anilist_id")
+        if al:
+            cov = (anilist_fetch([al]).get(al) or {}).get("coverImage") or {}
+            if cov.get("extraLarge"):
+                return {"source": "AniList", "key": f"anilist:{al}", "url": cov["extraLarge"], "probe": cov.get("large") or cov["extraLarge"],
+                        "w": None, "h": None, "lang": None, "v6": True, "upload": True}
+    except Exception:
+        pass
+    return None
+
+
+def assess(sid, aid=None, v6_hint=None):
+    """-> (status, detail). status: candidate | none | custom | no_anidb | error."""
+    imgs = [i for i in series_posters(sid) if not i["disabled"]]
+    ref = next((i for i in imgs if i["source"].lower() == "anidb"), None)
+    if not ref:
+        return "no_anidb", {"note": "no AniDB poster in Shoko"}
+    pref = next((i for i in imgs if i["preferred"]), None)
+    if pref and pref["key"] != ref["key"]:
+        return "custom", {"note": f"you already use a {pref['source']} poster", "current": pref["key"]}
+    ref_url = _probe_url(ref)
+    rs = _sig(ref_url)
+    ref_w, ref_h = ref.get("w") or rs["w"], ref.get("h") or rs["h"]
+    v6 = ref.get("v6") if v6_hint is None else v6_hint
+    cands = [i for i in imgs if i["key"] != ref["key"] and i["source"].lower() != "anidb"]
+    if v6 and aid:
+        al = _anilist_cover(aid)
+        if al:
+            cands.append(al)
+    scored = []
+    for c in cands:
+        try:
+            url = c.get("probe") or _probe_url(c)
+            if not url:
+                continue
+            cs = _sig(url)
+            sim = imgsig.similarity(rs, cs)
+            w, h = c.get("w"), c.get("h")
+            if c.get("upload") and not w:            # AniList: real size of the cover that would be uploaded
+                big = _sig(c["url"])
+                w, h = big["w"], big["h"]
+            gain = round((w or 0) / ref_w, 2) if w and ref_w else None
+            scored.append({"key": c["key"], "source": c["source"], "w": w, "h": h, "lang": c.get("lang"), "sim": sim, "gain": gain,
+                           "url": c.get("url") or c.get("remote") or c.get("shoko_path"), "probe": url, "upload": bool(c.get("upload")),
+                           "preview": (_tmdb_thumb(c, "w342") if not c.get("upload") else c.get("probe")) or url,
+                           "id": c.get("id"), "v6": c.get("v6")})
+        except Exception as ex:
+            scored.append({"key": c["key"], "source": c["source"], "error": str(ex)[:120]})
+    good = [s for s in scored if "sim" in s and s["sim"] >= REVIEW_SIM and (s["gain"] or 0) >= MIN_GAIN]
+    detail = {"ref": {"key": ref["key"], "w": ref_w, "h": ref_h, "probe": ref_url, "id": ref.get("id"), "source": ref["source"]},
+              "current": pref["key"] if pref else None, "v6": bool(v6),
+              "checked": sorted(({k: s.get(k) for k in ("source", "w", "sim", "lang", "error")} for s in scored), key=lambda s: -(s.get("sim") or -1))[:8]}
+    if not good:
+        return "none", detail
+    # same artwork first, then a language-neutral/Japanese version (same text as the AniDB scan), then resolution
+    lang_rank = lambda s: 0 if (s.get("lang") or "").lower() in ("", "ja", "xx", "none") else 1
+    good.sort(key=lambda s: (s["sim"] < AUTO_SIM, lang_rank(s), -(s["w"] or 0), -s["sim"]))
+    detail["best"], detail["alternatives"] = good[0], good[1:4]
+    return "candidate", detail
+
+
+# --------------------------------------------------------------------------------------------- scan
+def scan(batch=None, auto=None):
+    """Check the least recently checked series (batch at a time); auto-apply strong matches if enabled."""
+    _ensure_tables()
+    batch = batch or BATCH
+    auto = (db.get_setting("poster_auto", "true").lower() != "false") if auto is None else auto
+    from .anidata import shoko_list_all
+    series = {}
+    for s in shoko_list_all("/api/v3/Series"):
+        ids = s.get("IDs") or {}
+        if ids.get("ID"):
+            series[int(ids["ID"])] = (s.get("Name") or f"Series #{ids['ID']}", int(ids.get("AniDB") or 0))
+    now = int(time.time())
+    with db.db_conn() as c:
+        seen = {r["series_id"]: dict(r) for r in c.execute("SELECT series_id, status, checked_at FROM poster_upgrades")}
+    due = [sid for sid in series if sid not in seen
+           or (seen[sid]["status"] not in ("applied", "dismissed") and now - (seen[sid]["checked_at"] or 0) > RECHECK_DAYS * 86400)]
+    due.sort(key=lambda x: (seen.get(x, {}).get("checked_at") or 0, x))
+    todo = due[:batch]
+    counts = {"candidate": 0, "none": 0, "custom": 0, "no_anidb": 0, "error": 0, "applied": 0}
+    for n, sid in enumerate(todo, 1):
+        name, aid = series[sid]
+        if n % 10 == 1:
+            config.set_state(progress=f"Posters: {n}/{len(todo)} {name[:60]}")
+        try:
+            status, detail = assess(sid, aid)
+        except Exception as ex:
+            status, detail = "error", {"note": str(ex)[:200]}
+        counts[status] = counts.get(status, 0) + 1
+        with db.db_conn() as c:
+            c.execute("INSERT INTO poster_upgrades (series_id, name, status, detail_json, checked_at) VALUES (?, ?, ?, ?, ?) "
+                      "ON CONFLICT(series_id) DO UPDATE SET name=excluded.name, status=excluded.status, detail_json=excluded.detail_json, "
+                      "checked_at=excluded.checked_at, updated_at=CURRENT_TIMESTAMP", (sid, name, status, json.dumps(detail), now))
+        b = detail.get("best") if status == "candidate" else None
+        if auto and b and b["sim"] >= AUTO_SIM and (b["gain"] or 0) >= MIN_GAIN:
+            try:
+                apply(sid, auto=True)
+                counts["applied"] += 1
+            except Exception as ex:
+                print(f"[WARN] Poster auto-upgrade failed for {name}: {str(ex)[:160]}")
+    left = max(0, len(due) - len(todo))
+    if not todo:
+        summary = "Posters: every series was checked recently; nothing due (new series are checked on the next run)"
+        _last.update(ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), summary=summary)
+        return True, summary
+    summary = (f"Posters: checked {len(todo)} series: {counts['applied']} upgraded automatically, "
+               f"{counts['candidate'] - counts['applied']} to review, {counts['none']} without a larger copy of the same artwork, "
+               f"{counts['custom']} already custom" + (f", {counts['error']} error(s)" if counts["error"] else "") + (f"; {left} more next run" if left else ""))
+    _last.update(ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), summary=summary)
+    config.diag_log("POSTERS", summary)
+    config.set_state(progress=summary)
+    return True, summary
+
+
+# ------------------------------------------------------------------------------------------- actions
+def _multipart(field, filename, data, ctype):
+    boundary = uuid.uuid4().hex
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\n"
+            f"Content-Type: {ctype}\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
+    return body, f"multipart/form-data; boundary={boundary}"
+
+
+def _set_preferred(sid, img, v6):
+    if v6:
+        http_pool.shoko_req("PUT", f"/api/v3/Series/{sid}/Images/Primary/Default", payload={"ID": img["key"]}, timeout=30)
+    else:
+        src, iid = img["key"].split(":", 1)
+        http_pool.shoko_req("PUT", f"/api/v3/Series/{sid}/Images/Poster", payload={"ID": int(iid), "Source": src}, timeout=30)
+
+
+def _clear_preferred(sid, v6):
+    path = f"/api/v3/Series/{sid}/Images/Primary/Default" if v6 else f"/api/v3/Series/{sid}/Images/Poster"
+    http_pool.shoko_req("DELETE", path, timeout=30)
+
+
+def apply(sid, auto=False, key=None):
+    """Make the best (or the chosen) candidate Shoko's preferred poster, then refresh Jellyfin."""
+    _ensure_tables()
+    with db.db_conn() as c:
+        r = c.execute("SELECT * FROM poster_upgrades WHERE series_id=?", (int(sid),)).fetchone()
+    if not r or r["status"] != "candidate":
+        return False, "No poster upgrade waiting for this series"
+    d = json.loads(r["detail_json"])
+    best = d["best"] if not key else next((x for x in [d["best"]] + d.get("alternatives", []) if x["key"] == key), None)
+    if not best:
+        return False, "That poster isn't one of the suggestions"
+    v6 = d.get("v6")
+    if best.get("upload"):
+        if not v6:
+            return False, "Uploading an AniList cover needs Shoko v6"
+        data = _fetch(best["url"])
+        body, ctype = _multipart("file", "anilist-cover.jpg", data, "image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
+        http_pool.http_bytes("POST", f"{config.SHOKO_URL}/api/v3/Series/{sid}/Images/Primary/Upload?preferred=true",
+                             headers={"apikey": config.SHOKO_KEY, "Content-Type": ctype}, body=body, timeout=60)
+    else:
+        _set_preferred(sid, best, v6)
+    undo = {"previous": d.get("current"), "v6": v6}
+    with db.db_conn() as c:
+        c.execute("UPDATE poster_upgrades SET status='applied', undo_json=?, detail_json=?, updated_at=CURRENT_TIMESTAMP WHERE series_id=?",
+                  (json.dumps(undo), json.dumps(dict(d, applied=best, auto=auto)), int(sid)))
+    jf = refresh_jellyfin(sid)
+    msg = f"'{r['name']}': poster upgraded to {best['source']} {best.get('w') or '?'}x{best.get('h') or '?'} (same artwork, {best['sim']:.2f})" + (f"; {jf}" if jf else "")
+    config.diag_log("POSTERS", ("Auto: " if auto else "") + msg)
+    return True, msg
+
+
+def undo(sid):
+    with db.db_conn() as c:
+        r = c.execute("SELECT * FROM poster_upgrades WHERE series_id=? AND status='applied'", (int(sid),)).fetchone()
+    if not r:
+        return False, "Nothing to undo"
+    u, d = json.loads(r["undo_json"] or "{}"), json.loads(r["detail_json"])
+    if u.get("previous"):
+        _set_preferred(int(sid), {"key": u["previous"]}, u.get("v6"))
+    else:
+        _clear_preferred(int(sid), u.get("v6"))
+    with db.db_conn() as c:
+        c.execute("UPDATE poster_upgrades SET status='dismissed', updated_at=CURRENT_TIMESTAMP WHERE series_id=?", (int(sid),))
+    refresh_jellyfin(sid)
+    return True, f"'{r['name']}': back to the {(d.get('ref') or {}).get('source') or 'previous'} poster (won't be suggested again)"
+
+
+def dismiss(sid):
+    with db.db_conn() as c:
+        c.execute("UPDATE poster_upgrades SET status='dismissed', updated_at=CURRENT_TIMESTAMP WHERE series_id=? AND status='candidate'", (int(sid),))
+    return True, "Dismissed: this series keeps its poster"
+
+
+def apply_all_strong():
+    with db.db_conn() as c:
+        rows = [r["series_id"] for r in c.execute("SELECT series_id, detail_json FROM poster_upgrades WHERE status='candidate'")
+                if (json.loads(r["detail_json"]).get("best") or {}).get("sim", 0) >= AUTO_SIM]
+    done = 0
+    for sid in rows:
+        try:
+            done += int(apply(sid)[0])
+        except Exception as ex:
+            print(f"[WARN] Poster upgrade {sid} failed: {str(ex)[:120]}")
+    return True, f"Upgraded {done} poster(s) with a strong same-artwork match"
+
+
+# ------------------------------------------------------------------------------------------- Jellyfin
+_jf_map = {"at": 0, "by_series": {}}
+
+
+def _jf_headers():
+    return {"Authorization": f'MediaBrowser Client="shoko-ai-matcher", Version="{config.VERSION}", Token="{config.JELLYFIN_KEY}"'}
+
+
+def refresh_jellyfin(sid):
+    """Re-pull images for the Jellyfin items Shokofin made from this Shoko series (show/season/movie)."""
+    if not config.JELLYFIN_URL or not config.JELLYFIN_KEY or db.get_setting("poster_jf_refresh", "true").lower() == "false":
+        return ""
+    try:
+        if time.time() - _jf_map["at"] > 600:
+            js = http_pool.http_json("GET", f"{config.JELLYFIN_URL}/Items?Recursive=true&IncludeItemTypes=Series,Season,Movie,BoxSet"
+                                     "&Fields=ProviderIds&EnableImages=false&EnableUserData=false", headers=_jf_headers(), timeout=60) or {}
+            by = {}
+            for it in js.get("Items") or []:
+                v = (it.get("ProviderIds") or {}).get("Shoko Series")
+                for x in str(v or "").split(","):
+                    if x.strip().isdigit():
+                        by.setdefault(int(x), []).append(it["Id"])
+            _jf_map.update(at=time.time(), by_series=by)
+        ids = _jf_map["by_series"].get(int(sid), [])
+        for iid in ids:
+            http_pool.http_bytes("POST", f"{config.JELLYFIN_URL}/Items/{iid}/Refresh?Recursive=false&MetadataRefreshMode=Default"
+                                 "&ImageRefreshMode=FullRefresh&ReplaceAllImages=true&ReplaceAllMetadata=false", headers=_jf_headers(), timeout=30)
+        return f"Jellyfin refreshing {len(ids)} item(s)" if ids else "not found in Jellyfin yet (it will show after the next metadata refresh)"
+    except Exception as ex:
+        return f"Jellyfin refresh failed ({str(ex)[:80]})"
+
+
+# -------------------------------------------------------------------------------------------- views
+def rows(limit=2000):
+    _ensure_tables()
+    with db.db_conn() as c:
+        out = [dict(r, detail=json.loads(r["detail_json"])) for r in c.execute(
+            "SELECT series_id, name, status, detail_json, updated_at FROM poster_upgrades WHERE status IN ('candidate','applied') "
+            "ORDER BY status='applied', name LIMIT ?", (int(limit),))]
+    for r in out:
+        r.pop("detail_json", None)
+    return out
+
+
+def summary():
+    _ensure_tables()
+    with db.db_conn() as c:
+        counts = {r["status"]: r["n"] for r in c.execute("SELECT status, COUNT(*) AS n FROM poster_upgrades GROUP BY status")}
+    return {"last": last_result(), "counts": counts}
+
+
+def image_for(sid, which, key=None):
+    """Bytes for the side-by-side preview: 'ref' (AniDB) or 'cand' (best or chosen key). Fetched server-side so
+    the Shoko API key never reaches the browser."""
+    with db.db_conn() as c:
+        r = c.execute("SELECT detail_json FROM poster_upgrades WHERE series_id=?", (int(sid),)).fetchone()
+    if not r:
+        return None
+    d = json.loads(r["detail_json"])
+    if which == "ref":
+        url = (d.get("ref") or {}).get("probe")
+    else:
+        pool = [d.get("applied"), d.get("best")] + (d.get("alternatives") or [])
+        c = next((x for x in pool if x and (not key or x["key"] == key)), None)
+        url = (c.get("preview") or c.get("probe")) if c else None
+    return _fetch(url) if url else None

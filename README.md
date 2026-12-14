@@ -119,6 +119,7 @@ Click **Test**, then **Save**.
 | `OLLAMA_URL` | No | `http://127.0.0.1:11434` | Uses the bundled Ollama when `127.0.0.1`/`localhost`; point elsewhere to use an external Ollama |
 | `OLLAMA_MODEL` | No | `qwen3:8b` | Ollama model used by the AI agent and task planner |
 | `OLLAMA_NUM_CTX` | No | `8192` | Context window for every LLM call. One shared value means the model stays loaded instead of reloading for each feature (each reload costs ~15 s) |
+| `POSTER_BATCH` | No | `400` | Series checked per Posters run (oldest checks first). Each run fingerprints small thumbnails only; a large library is covered over a few scheduled runs |
 | `AUTO_PULL_MODEL` | No | `true` | Pull `OLLAMA_MODEL` into `/root/.ollama` on startup if it's missing |
 | `SONARR_URL` | No | — | Sonarr v3/v4 URL for your anime series (legacy name `ANIME_SONARR_URL` also works) |
 | `SONARR_API_KEY` | No | — | Sonarr API key (legacy `ANIME_SONARR_API_KEY`) |
