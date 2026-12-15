@@ -180,17 +180,21 @@ _RE_REGULAR_EP = _re.compile(r"\bS0*[1-9]\d?E\d{1,4}\b", _re.I)
 SPECIAL_QUERIES = 3           # specials searched by their own title, per series per run
 
 
-def _special_words(ep):
-    return audit._title_tokens(ep.get("title") or "")
+def _special_words(ep, show_title=""):
+    """A special's own title words, without the show's name ('Cat's Eye - The Movie' has none of its own)."""
+    return audit._title_tokens(ep.get("title") or "") - audit._title_tokens(show_title or "")
 
 
-def _special_match(rel_title, ep, named):
-    """A special (S00) is released under its own title, not S00Exx: the release must contain that title (2+
-    distinctive words when it also names the show, 3+ and nearly all of them when it doesn't) and not be a regular
-    episode."""
-    words = _special_words(ep)
+def _special_match(rel_title, ep, named, show_title=""):
+    """A special (S00) is released under its own title, not S00Exx: the release must contain that title (2+ words
+    beyond the show's name when it also names the show, 3+ and nearly all of them when it doesn't) and not be a
+    regular episode."""
+    words = _special_words(ep, show_title)
     if len(words) < 2 or _RE_REGULAR_EP.search(rel_title):
         return False
+    p = parser.parse_anime_filename(rel_title)
+    if p.get("episode") is not None and p.get("season") not in (None, 0):
+        return False   # 'Cat's Eye S1 - 11' is a regular episode
     rel = audit._title_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
     hit = len(words & rel) / len(words)
     return hit >= 0.75 if named else (len(words) >= 3 and hit >= 0.9)
@@ -283,7 +287,7 @@ def hunt_sonarr(budget, now, report):
         # specials are released under their own title: search a few of them by it
         n_sp = 0
         for kind, ep in eps:
-            if ep.get("seasonNumber") == 0 and kind == "missing" and len(_special_words(ep)) >= 2 and n_sp < SPECIAL_QUERIES and budget > 0:
+            if ep.get("seasonNumber") == 0 and kind == "missing" and len(_special_words(ep, title)) >= 2 and n_sp < SPECIAL_QUERIES and budget > 0:
                 n_sp += 1
                 budget -= 1
                 qn = _re.sub(r"[^\w\s]", " ", ep.get("title") or "").strip()
@@ -322,8 +326,8 @@ def hunt_sonarr(budget, now, report):
             if special:
                 # specials: by their own numbering (S00E03, an S00 pack) or by their title. A release whose title
                 # matches more than one special of the series is a pack or ambiguous: Sonarr must map it itself.
-                by_title = {id(r) for r in usable if _special_match(r["title"], ep, id(r) in mine_ids)
-                            and sum(1 for sp in specials if _special_match(r["title"], sp, id(r) in mine_ids)) == 1}
+                by_title = {id(r) for r in usable if _special_match(r["title"], ep, id(r) in mine_ids, title)
+                            and sum(1 for sp in specials if _special_match(r["title"], sp, id(r) in mine_ids, title)) == 1}
                 pool = [r for r in mine if _covers(r["title"], ep)] + [r for r in usable if id(r) in by_title]
             else:
                 pool = [r for r in mine if _covers(r["title"], ep)]
