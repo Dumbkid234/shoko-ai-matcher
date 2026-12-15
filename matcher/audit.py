@@ -114,20 +114,59 @@ def _sonarr_title_library():
     return config.ttl_cached("sonarr_title_library", 600, _build)
 
 
-def release_names_other_show(release_title, target, library=None):
-    """Does a release name a different show than the series it was grabbed or imported for?
-    target / library entries: {"title", "alt_titles"}. -> (severity, reason): ('blatant'|'warn'|'', text)"""
+_RE_NO_SHOW_TITLE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*(?:\d{1,4}\s*[.\-:]\s*(?=[^\W\d_]|[(\[\'])|ep(?:isode)?\b|e\d|s\d+(?:e|ova|oad|sp)|sp\d|ova\b|oad\b|special\b|movie\b)", re.I)
+
+
+def _abbrev_of(token, title):
+    """'wolrai' / 'sam7' / 'dta' built from the starts of consecutive words of a title ('Wolf's Rain', 'Samurai 7',
+    'Danganronpa The Animation')."""
+    words = [w for w in parser.norm_title(title).split() if len(w) >= 2 or w.isdigit()]
+    if len(token) < 3 or len(words) < 2:
+        return False
+    def walk(t, i):
+        if not t:
+            return i >= 2
+        if i >= len(words):
+            return False
+        w = words[i]
+        return any(walk(t[k:], i + 1) for k in range(min(len(w), len(t)), 0, -1) if t[:k] == w[:k])
+    return any(walk(token, i) for i in range(len(words)))
+
+
+def _release_show_title(release_title):
+    """The show title a release/file name carries, or '' when it carries none ('23. Paradise', '[WBDP] 10 - Title')."""
+    base = os.path.basename(str(release_title or "").replace("\\", "/"))
+    if _RE_NO_SHOW_TITLE.match(base):
+        return ""
     rel_t = (parser.parse_anime_filename(release_title or "").get("title") or "").strip()
-    if len(_title_tokens(rel_t)) == 0:
-        return "", ""
-    df = _title_df()
+    return rel_t if _title_tokens(rel_t) else ""
+
+
+def release_title_score(release_title, target):
+    """How surely a release names this show (its titles, AniDB titles, group abbreviations): 0..1; None if the
+    name carries no show title."""
+    rel_t = _release_show_title(release_title)
+    if not rel_t:
+        return None
     names = [target.get("title") or ""] + list(target.get("alt_titles") or [])
+    if any(_abbrev_of(t, n) for t in _title_tokens(rel_t) for n in names if n):
+        return 1.0   # a group's abbreviation of this show ('anihls-wolrai' = Wolf's Rain)
+    df = _title_df()
     mine = _title_score(rel_t, names, df)
     if mine < 0.5 and target.get("tvdb_id"):
         # Sonarr's alternate titles miss many romaji names: AniDB's title list decides before anything is flagged
         mine = max(mine, _title_score(rel_t, _anidb_titles(target.get("tvdb_id")), df))
-    if mine >= 0.5:
+    return mine
+
+
+def release_names_other_show(release_title, target, library=None):
+    """Does a release name a different show than the series it was grabbed or imported for?
+    target / library entries: {"title", "alt_titles"}. -> (severity, reason): ('blatant'|'warn'|'', text)"""
+    mine = release_title_score(release_title, target)
+    if mine is None or mine >= 0.5:
         return "", ""
+    rel_t = _release_show_title(release_title)
+    df = _title_df()
     other, other_name = 0.0, ""
     for s in library or []:
         if (s.get("title") or "") == (target.get("title") or ""):

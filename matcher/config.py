@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "10.14"
+VERSION = "10.15"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -55,6 +55,10 @@ ANIME_RADARR_KEY = os.environ.get("RADARR_API_KEY") or os.environ.get("ANIME_RAD
 JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "").rstrip("/")
 JELLYFIN_KEY = os.environ.get("JELLYFIN_API_KEY", "")
 SEARXNG_URL = os.environ.get("SEARXNG_URL", "").rstrip("/")
+# Release Hunter: searches Prowlarr for monitored episodes/movies Sonarr/Radarr couldn't find and pushes them back
+PROWLARR_URL = os.environ.get("PROWLARR_URL", "").rstrip("/")
+PROWLARR_KEY = os.environ.get("PROWLARR_API_KEY", "")
+HUNT_DRY_RUN = os.environ.get("HUNT_DRY_RUN", "").lower() in ("1", "true", "yes")
 # Container paths of your media library mounts, shown in System Health / Debug Report (comma-separated)
 MEDIA_PATHS = [p.strip() for p in os.environ.get("MEDIA_PATHS", "").split(",") if p.strip()]
 VRAM_PAUSE_MB = int(os.environ.get("VRAM_PAUSE_THRESHOLD_MB", "1100"))
@@ -74,7 +78,9 @@ ANIME_IDS_URL = "https://raw.githubusercontent.com/Kometa-Team/Anime-IDs/master/
 TIER1_SOURCES = {"AniBridge+Arr", "Override+Arr", "IDs+Arr", "IDs+Arr ±1d", "Arr Title", "Auto-Import+Arr"}
 ALLOWED_SETTINGS = {"auto_approve_tier1", "auto_blocklist_arr", "auto_sort_groups", "group_preferences",
                     "group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",
-                    "poster_auto", "poster_jf_refresh", "group_big_model"}
+                    "poster_auto", "poster_jf_refresh", "group_big_model", "hunt_auto", "hunt_budget"}
+# written by the app itself, never from the UI
+INTERNAL_SETTINGS = {"origin_backfill_v1", "hunt_last_run", "hunt_last_report"}
 
 scan_lock = threading.Lock()
 audit_lock = threading.Lock()

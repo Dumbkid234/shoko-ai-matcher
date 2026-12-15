@@ -84,6 +84,7 @@ def get_api_state(tab="pending", since_sig=""):
             "auto_approve_tier1": db.get_setting("auto_approve_tier1", "true").lower() == "true",
             "auto_blocklist_arr": db.get_setting("auto_blocklist_arr", "false").lower() == "true",
             "auto_sort_groups": db.get_setting("auto_sort_groups", "false").lower() == "true",
+            "hunt_auto": db.get_setting("hunt_auto", "false").lower() == "true",
             "group_preferences": groups.preferences(),
             "group_big_model": groups.big_model_wanted(),
             **{k: db.get_setting(k, "true").lower() != "false" for k in ("group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",
@@ -422,6 +423,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 with db.db_conn() as c:
                     c.execute("DELETE FROM arr_audits WHERE status IN ('blocklisted', 'deleted', 'alt_order', 'remapped', 'rescued')")
                 msg = "Cleared resolved audit entries."
+            elif self.path == "/hunt_now":
+                from . import hunter
+                _, msg = jobs.submit("hunt", "Release Hunter: missing episodes & movies", hunter.run, True)
             elif self.path == "/posters_scan":
                 _, msg = jobs.submit("posters", "Find high-resolution posters (same artwork)", posters.scan)
             elif self.path == "/posters_sync":
@@ -503,6 +507,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
             elif self.path == "/set_setting":
                 k, v = (form.get("k") or [""])[0], (form.get("v") or [""])[0]
+                if k not in config.ALLOWED_SETTINGS:
+                    raise ValueError(f"Unsupported setting: {k}")
                 db.set_setting(k, v)
                 msg = f"Saved {k} = {v}"
                 if k == "group_big_model" and v == "true":

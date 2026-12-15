@@ -140,7 +140,7 @@ def get_setting(k, default=""):
 
 
 def set_setting(k, v):
-    if k not in config.ALLOWED_SETTINGS:
+    if k not in config.ALLOWED_SETTINGS and k not in config.INTERNAL_SETTINGS:
         raise ValueError(f"Unsupported setting: {k}")
     with db_conn() as c:
         c.execute("INSERT OR REPLACE INTO settings (k, v) VALUES (?, ?)", (k, str(v)))

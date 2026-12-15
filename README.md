@@ -30,6 +30,11 @@ AniDB/Shoko, TVDB/Sonarr and TMDB/Radarr often disagree on anime seasons, split 
   - **Atomic remapper (Preview & Remap, Undo Remap):** fixes swapped or shifted season packs in place with a 2-phase `_remap_tmp/` move and strict collision checks, then runs Sonarr `RescanSeries` + `RenameSeries` and Shoko `RemoveMissingFiles`, and keeps a rollback journal. Sonarr can't move a file to another episode through its API, so after a remap it no longer knows where a moved file came from, and its history points at the slot's previous file. The matcher records each moved file's origin (release name, download, original path, release group) and uses it for every later check and blocklist, so it never blocklists the release of the file that used to sit in that slot. Remaps made before v10.14 are recovered once from Sonarr's import history.
   - **1-click Delete, Blocklist & Search:** deletes the bad or duplicate file, marks its grab as failed via `/api/v3/history/failed/{id}` (which blocklists the release), triggers a fresh search and cleans up Shoko.
   - **AI task planner (Ask AI to Plan Fixes):** uses the LLM plus [SeaDex](https://releases.moe) and SearXNG to propose bounded, human-approved fixes per show.
+- **Release Hunter (Arr Guard: Hunt Missing, Auto-Hunt)**
+  - Finds releases for monitored episodes and movies Sonarr/Radarr couldn't, and for files below your profile's cutoff, by searching Prowlarr with the AniDB (romaji) title as well as the Sonarr/Radarr title. Anime releases are mostly named in romaji with absolute numbers or come as batches, which Sonarr's own search misses.
+  - A result is only sent if it names this show (the grab guard's title check), carries the wanted episode (SxxEyy, absolute number, a range or a season pack), and Sonarr/Radarr's own parser maps it to exactly that episode or movie (a dry run of `/api/v3/parse`). It then goes to Sonarr/Radarr's release push, so **your quality profile and custom formats (Recyclarr / TRaSH) still decide**; a release that doesn't fit is rejected there. SeaDex's best releases are offered first, at most 3 per item.
+  - When Sonarr can't read a release's name, or reads it as another series, the release is offered under a clean name (Sonarr's own title + SxxEyy + the original group and quality tags) — but only when the release itself names exactly that one episode; packs and batches are only ever sent under their own name.
+  - Indexer API limits: 20 Prowlarr searches per run (one or two per series cover all its missing episodes), at most every 12 hours, 40 releases per run, and a growing cooldown per item (1, 2, 4, then 8 days when nothing is found; 3 days after a release was sent). Results go to Jobs, the log and the Debug Report.
 - **Real-time Shoko SignalR and self-healing loop**
   - Connects to Shoko's `/signalr/aggregate` hub: `FileNotMatched` triggers an immediate match, `FileMatched` an immediate ED2K audit.
   - Queues AVDump3 automatically, rescans manual links on an age-based schedule (12 h → 2 d → 7 d → 30 d) and tracks **AniDB Upgraded** graduations.
@@ -133,6 +138,9 @@ Click **Test**, then **Save**.
 | `JELLYFIN_API_KEY` | No | — | Jellyfin API key (yielding stays off until both are set) |
 | `VRAM_PAUSE_THRESHOLD_MB` | No | `1100` | Pause and unload Ollama when Jellyfin's estimated transcode VRAM exceeds this (MiB) |
 | `SEARXNG_URL` | No | — | SearXNG URL with the JSON format enabled. Web search is off when unset |
+| `PROWLARR_URL` | No | — | Prowlarr URL (e.g. `http://prowlarr:9696`). Enables the Release Hunter |
+| `PROWLARR_API_KEY` | No | — | Prowlarr API key (Settings → General) |
+| `HUNT_DRY_RUN` | No | `false` | `true` makes the Release Hunter search and check but send nothing (for testing) |
 | `MEDIA_PATHS` | No | — | Comma-separated container paths of your library mounts, checked in System Health (e.g. `/anime,/anime-movies`) |
 | `FORCE_IPV4` | No | `false` | Resolve hostnames over IPv4 only. Set `true` if your network has broken IPv6 |
 | `AUTO_AVDUMP` | No | `true` | Queue each new unrecognized file for Shoko AVDump3 once |
