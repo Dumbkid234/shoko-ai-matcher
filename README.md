@@ -147,7 +147,7 @@ Click **Test**, then **Save**.
 - **Overrides:** permanent per-show rules (ignore the Arr audit, or a custom TVDB season → AniDB ID + offset).
 - **Shoko Groups:** lays groups out like Western TV (Shokofin: group = show, series = seasons). How links are judged:
   - *Same show:* continuity (sequels, prequels), same-cast continuations (*Horimiya: The Missing Pieces*), and films, OVAs and specials, spin-off films included.
-  - *One show per universe* (toggle): series set in the same world (AniDB "same setting", e.g. Macross 7 / Frontier / Delta) join one show; smaller automatic shows are suggested for merging.
+  - *One show per universe* (toggle): the AI leans towards one show for a franchise sold as one brand (Macross, Garo). A shared world with a different story and cast stays separate (White Album 2, Burn the Witch). These are always AI questions, decided with your past calls.
   - *Own show* (toggles): spin-off series with another cast (Railgun vs Index), remakes and alternate versions (Kanon 2002 vs 2006), alternate universes, parodies and crossovers.
   - *Keep Versions Together* (per collection, Collections view): remakes/alternate versions inside that collection stay one show, e.g. Fate/stay night 2006 + Unlimited Blade Works + Heaven's Feel.
   - Anything else is a matter of taste and goes to the AI, which is given these rules plus your own preferences.

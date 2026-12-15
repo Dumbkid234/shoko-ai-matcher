@@ -102,7 +102,7 @@ def verdict(cat, rules, versions_together=False):
     if cat in ("continuity", "samecast", "film", "tvdb"):
         return "together"
     if cat == "universe":
-        return "together" if rules.get("universe") else "ask"
+        return "ask"   # titles match but casts may not (Garo/Macross yes, White Album 2/Wagnaria no): the AI decides with your past calls
     if cat == "remake" and versions_together:
         return "together"
     if cat in _SEPARATE:
@@ -113,11 +113,15 @@ def verdict(cat, rules, versions_together=False):
 def rules_text(rules=None):
     """The owner's structural rules in words, for the AI."""
     rules = rules or hard_rules()
-    parts = ["Same-cast continuations (even when AniDB calls them side stories) and every film/OVA/special of a show belong in that show"]
+    parts = ["Same-cast continuations (even when AniDB calls them side stories) and every film/OVA/special of a show belong in that show",
+             "a shared world with a different story and cast is NOT enough: Burn the Witch vs Bleach, A.D. Police vs Bubblegum Crisis, "
+             "White Album 2 vs White Album, Blood+ vs Blood: The Last Vampire, Durarara!! vs Baccano! are separate shows"]
     if rules.get("universe"):
-        parts.append("one show per universe: series set in the same world/continuity (AniDB 'same setting') go together, like all of Macross or all of Lupin")
+        parts.append("one show per franchise universe only for a series sold as one brand with numbered/sequential entries, like Macross, "
+                     "Garo or the owner's Gundam timelines; when unsure, keep them separate")
     if rules.get("spinoff"):
-        parts.append("spin-off SERIES with a different main cast are their own show (Railgun vs Index), but spin-off FILMS go in the main show")
+        parts.append("spin-off SERIES are their own show even when the lead returns (Konosuba: An Explosion, Mononoke, Railgun vs Index, "
+                     "My Hero Academia: Vigilantes), but spin-off FILMS go in the main show")
     if rules.get("remake"):
         parts.append("remakes and alternate versions are their own show (Kanon 2002 vs 2006, FMA vs Brotherhood) unless the collection is marked 'keep versions together' (e.g. Fate/stay night routes)")
     if rules.get("crossover"):
@@ -404,7 +408,7 @@ class Library:
         ra, rb = (re.sub(r"\s*\(\d{4}\)$", "", self.series[x]["name"]).strip().lower() for x in (a, b))
         rs, rl = sorted((ra, rb), key=len)
         if len(rs) >= 4 and rl.startswith(rs + ":"):
-            return True
+            return not self.al_spinoff(a, b)   # 'My Hero Academia: Vigilantes' is a spin-off, not a continuation
         ta, tb = _norm_title(self.series[a]["name"]), _norm_title(self.series[b]["name"])
         short, long_ = sorted((ta, tb), key=len)
         if len(short) < 4 or short == long_ or " " not in short or not long_.startswith(short + " "):
@@ -413,6 +417,25 @@ class Library:
         if sa.get("tvdb") and sb.get("tvdb") and sa["tvdb"] != sb["tvdb"] and self.typ(a) in _SERIES_TYPES and self.typ(b) in _SERIES_TYPES:
             return False
         return True
+
+    def al_spinoff(self, a, b):
+        """Does AniList call one of the two a SPIN_OFF of the other? (cached AniList data; False when unknown)"""
+        memo = self.__dict__.setdefault("_al_spin", {})
+        k = (min(a, b), max(a, b))
+        if k not in memo:
+            memo[k] = False
+            ia, ib = self.series[a].get("anilist"), self.series[b].get("anilist")
+            if ia and ib:
+                try:
+                    from .anidata import anilist_fetch
+                    data = anilist_fetch([ia, ib])
+                    for x, other in ((ia, ib), (ib, ia)):
+                        for e in (((data.get(x) or {}).get("relations") or {}).get("edges") or []):
+                            if int((e.get("node") or {}).get("id") or 0) == other and e.get("relationType") == "SPIN_OFF":
+                                memo[k] = True
+                except Exception:
+                    pass
+        return memo[k]
 
     def shared_title(self, a, b, strict=False):
         """Do the two titles share a real word (Blood+ / Blood: The Last Vampire)? Works linked only by author or
@@ -1226,6 +1249,46 @@ def _split_blocker(lib, strand, rest):
     return None
 
 
+def _untangle_moves(lib, rows):
+    """Suggested moves must not chase each other. A move into a group whose only members are themselves moving out
+    follows them to where they go (Garo: Vanishing Line -> Crimson Moon -> Garo the Animation). Two entries moving into
+    each other's groups (FLCL: Grunge <-> Shoegaze) become one move: the newer into the older."""
+    S = lib.series
+    out_of = {}   # group -> where its members are suggested to go, when ALL of them move out
+    moving = {}
+    for r in rows:
+        d = json.loads(r[4])
+        tgt, sid = d.get("to_group"), d.get("series_id")
+        if tgt and not d.get("own") and sid in S:
+            for x in (d.get("cluster_ids") or [sid]):
+                moving[x] = tgt
+    for gid, mem in lib.members.items():
+        tg = {moving.get(x) for x in mem}
+        if mem and None not in tg and len(tg) == 1:
+            out_of[gid] = tg.pop()
+    res, drop = [], set()
+    for r in rows:
+        d = json.loads(r[4])
+        tgt, sid = d.get("to_group"), d.get("series_id")
+        if tgt and not d.get("own") and sid in S:
+            src, hops = S[sid]["group"], 0
+            while tgt in out_of and hops < 4:
+                nxt = out_of[tgt]
+                if nxt == src:   # mutual: keep only the newer moving into the older
+                    other = next(iter(lib.members.get(tgt, ())), None)
+                    if other is not None and lib.air(sid) < lib.air(other):
+                        drop.add(r[0])
+                    break
+                tgt, hops = nxt, hops + 1
+            if r[0] in drop:
+                continue
+            if tgt != d["to_group"]:
+                d.update(to_group=tgt, to_name=lib.gname(tgt))
+                r = (r[0], r[1], r[2], r[3] + f" (into '{lib.gname(tgt)}', where its relatives are also going)", json.dumps(d, ensure_ascii=False), r[5])
+        res.append(r)
+    return res
+
+
 def _rule_block(lib, sid, gid):
     """Your hard rules: a move justified only by links your rules keep apart (spin-off series, remakes, alternate
     universes, crossovers) is refused. Judged for the target collection (its 'keep versions together' flag)."""
@@ -1565,6 +1628,7 @@ def check():
     for kind, first, tgt, comp, why in getattr(lib, "rule_rows", []):
         d = detail_of(first, tgt, comp)
         rows.append((f"{kind}:{first}", kind, S[first]["name"], why, json.dumps(d, ensure_ascii=False), 0))
+    rows = _untangle_moves(lib, rows)
     keys = {r[0] for r in rows}
     for gid, res in shows.items():
         for x, v in res["members"].items():
