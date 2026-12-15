@@ -295,7 +295,7 @@ def hunt_sonarr(budget, now, report):
         seen, mine, usable = set(), [], []
         for r in results:
             t = r.get("title") or ""
-            if not t or t in seen or not (r.get("downloadUrl") or r.get("magnetUrl")):
+            if not t or t in seen or not (r.get("downloadUrl") or r.get("magnetUrl")) or _RE_SUBS_ONLY.search(t):
                 continue
             seen.add(t)
             usable.append(r)
@@ -386,6 +386,54 @@ def _radarr_wanted():
     return out
 
 
+_RE_SUBS_ONLY = _re.compile(r"\b(?:subs?|subtitles?)[\s._-]*only\b|\bsubtitles?[\s._-]*(?:pack|files?)\b|\bsrt[\s._-]*only\b", _re.I)
+_RE_SERIES_MARK = _re.compile(r"\bS\d{1,2}(?:E\d{1,4})?\b|\bseason\s*\d|\b\d{1,3}\s*[-~]\s*\d{1,3}\b|\bcomplete\b|\bbatch\b|\bepisodes?\s*\d", _re.I)
+_RE_INSTALMENT = _re.compile(r"\b(act|chapter|part|vol(?:ume)?|intrigue|collision|seiran|movie|film)[\s._-]*(\d{1,2}|[ivx]{1,4})\b", _re.I)
+_ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
+
+
+def _instalments(text):
+    out = {}
+    for m in _RE_INSTALMENT.finditer(text or ""):
+        n = m.group(2).lower()
+        out.setdefault(m.group(1).lower()[:4], set()).add(int(n) if n.isdigit() else _ROMAN.get(n, 0))
+    return out
+
+
+def _movie_title_ok(rel_title, m, names):
+    """Strict: the release names THIS movie. Radarr's own titles only (AniDB titles found it, they don't vouch for
+    it), most of the movie's distinctive words present, its instalment number matching, no series/batch markers.
+    -> score 0..1 (0 = not this movie)"""
+    if _RE_SUBS_ONLY.search(rel_title) or _RE_SERIES_MARK.search(_re.sub(r"\b(19|20)\d\d\b", " ", rel_title)):
+        return 0.0
+    df = audit._title_df()
+    rel_tok = audit._title_tokens(_re.sub(r"\[[^\]]*\]", " ", rel_title))
+    best = 0.0
+    for n in names:
+        nt = audit._title_tokens(n)
+        if not nt:
+            continue
+        w = {t: audit._word_weight(t, df) for t in nt}
+        cover = sum(w[t] for t in nt if t in rel_tok) / sum(w.values())
+        best = max(best, cover)
+    if best < 0.75:
+        return 0.0
+    want, got = _instalments(" ".join(names[:1])), _instalments(rel_title)
+    for k, nums in want.items():
+        if k in got and not (got[k] & nums):
+            return 0.0
+        if k not in got and not any(str(x) in _re.findall(r"\d+", rel_title) for x in nums if x):
+            return 0.0
+    for k, nums in got.items():
+        if k in ("act", "chap", "part", "vol") and k not in want:
+            return 0.0
+    ry, year = parser.extract_source_year(rel_title), m.get("year")
+    generic = sum(1 for t in audit._title_tokens(names[0] if names else "") if audit._word_weight(t, df) >= 1.0) < 2
+    if generic and not (ry and year and abs(int(ry) - int(year)) <= 1):
+        return 0.0
+    return best
+
+
 def hunt_radarr(budget, now, report):
     queued = set()
     try:
@@ -401,7 +449,8 @@ def hunt_radarr(budget, now, report):
         key, title, year = f"radarr:movie:{m['id']}", m.get("title") or "", m.get("year")
         label = f"{title} ({year})" + (" (upgrade)" if kind == "cutoff" else "")
         names = _queries([title] + _main_titles(tmdb_id=m.get("tmdbId"), movie=True))
-        tgt = {"title": title, "alt_titles": [a.get("title") for a in m.get("alternateTitles") or [] if a.get("title")] + names, "tvdb_id": None}
+        own_names = [title] + [a.get("title") for a in m.get("alternateTitles") or [] if a.get("title")] + \
+                    ([m["originalTitle"]] if m.get("originalTitle") else [])
         results = []
         for qn in names:
             if budget <= 0:
@@ -428,7 +477,10 @@ def hunt_radarr(budget, now, report):
                 continue
             seen.add(t)
             ry = parser.extract_source_year(t)
-            if (ry and year and abs(int(ry) - int(year)) > 1) or (audit.release_title_score(t, tgt) or 0) < 0.5:
+            if (ry and year and abs(int(ry) - int(year)) > 1):
+                continue
+            r["_score"] = _movie_title_ok(t, m, own_names)
+            if r["_score"] <= 0:
                 continue
             if r.get("protocol") != "usenet" and int(r.get("seeders") or 0) <= 0:
                 continue
@@ -439,7 +491,8 @@ def hunt_radarr(budget, now, report):
             if tries >= PUSH_TRIES:
                 break
             send = None
-            for t_try in (r["title"], f"{_clean_title(r['title'], title)} {year or ''}".strip()):
+            tries_t = [r["title"]] + ([f"{_clean_title(r['title'], title)} {year or ''}".strip()] if r.get("_score", 0) >= 0.9 else [])
+            for t_try in tries_t:
                 try:
                     p = http_pool.arr_req("radarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(t_try)}", timeout=30) or {}
                 except Exception:
