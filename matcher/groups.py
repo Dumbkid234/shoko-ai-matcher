@@ -62,7 +62,8 @@ _RANK = {"strong": 3, "opinion": 2, "loose": 1}
 #   remake      'alternative version'                  -> own show (rule), unless the collection keeps versions together
 #   altuniverse 'alternative setting'                  -> own show (rule)
 #   crossover   'character'/'other' between series     -> own show (rule)
-_CAT_ORDER = {"continuity": 0, "samecast": 1, "film": 2, "universe": 3, "newshow": 4, "spinoff": 5, "remake": 6, "altuniverse": 7, "crossover": 8}
+#   setting     'same setting' with no shared title    -> taste: asked (often only the same author or a cameo)
+_CAT_ORDER = {"continuity": 0, "samecast": 1, "film": 2, "universe": 3, "newshow": 4, "setting": 4, "spinoff": 5, "remake": 6, "altuniverse": 7, "crossover": 8}
 _AL_CAT = {"SPIN_OFF": "spinoff", "ALTERNATIVE": "remake", "CHARACTER": "crossover", "OTHER": "crossover"}
 _CAT_TXT = {"spinoff": "spin-off series are separate shows (their films go in the main show)", "remake": "remakes and alternate versions are separate shows",
             "altuniverse": "alternate universes are separate shows", "crossover": "crossovers and parodies stay separate",
@@ -397,25 +398,46 @@ class Library:
         self.stats["bridged"] = bridged
 
     def same_cast(self, a, b):
-        """'Horimiya: The Missing Pieces' continues 'Horimiya': one title extends the other. Two TV series that TVDB
-        lists as different shows don't count (Pokemon Concierge is not Pokemon)."""
+        """'Horimiya: The Missing Pieces' continues 'Horimiya': the title plus a subtitle after a colon (whatever TVDB
+        says). Without a colon the shorter title needs two words and, for two TV series, the same TVDB show
+        (so 'Pokemon Concierge' is not 'Pokemon')."""
+        ra, rb = (re.sub(r"\s*\(\d{4}\)$", "", self.series[x]["name"]).strip().lower() for x in (a, b))
+        rs, rl = sorted((ra, rb), key=len)
+        if len(rs) >= 4 and rl.startswith(rs + ":"):
+            return True
         ta, tb = _norm_title(self.series[a]["name"]), _norm_title(self.series[b]["name"])
         short, long_ = sorted((ta, tb), key=len)
-        if len(short) < 4 or short == long_ or not (long_.startswith(short + " ") or long_.startswith(short + ":")):
+        if len(short) < 4 or short == long_ or " " not in short or not long_.startswith(short + " "):
             return False
         sa, sb = self.series[a], self.series[b]
         if sa.get("tvdb") and sb.get("tvdb") and sa["tvdb"] != sb["tvdb"] and self.typ(a) in _SERIES_TYPES and self.typ(b) in _SERIES_TYPES:
             return False
         return True
 
+    def shared_title(self, a, b, strict=False):
+        """Do the two titles share a real word (Blood+ / Blood: The Last Vampire)? Works linked only by author or
+        cameo (Your Name / The Garden of Words) don't. strict: every word of the shorter title is in the longer
+        (Macross 7 / Macross Frontier yes; Fate/Apocrypha / Fate/stay night no: 'Fate' alone is the whole brand)."""
+        wa = {w for w in _WORD.findall(_norm_title(self.series[a]["name"])) if w not in _STOP and len(w) >= 4 and not w.isdigit()}
+        wb = {w for w in _WORD.findall(_norm_title(self.series[b]["name"])) if w not in _STOP and len(w) >= 4 and not w.isdigit()}
+        if not (wa & wb):
+            return False
+        short, long_ = sorted((wa, wb), key=len)
+        return not strict or short <= long_
+
     def _refine(self, s1, s2, cat):
-        """Same-cast continuations and films/specials are part of a show, whatever AniDB calls the link
-        (remakes and alternate universes excepted)."""
-        if cat in ("spinoff", "crossover", "universe"):
+        """Same-cast continuations and films/specials of a franchise are part of a show, whatever AniDB calls the link
+        (remakes excepted). AniDB 'same setting' only means one universe when the titles share a word."""
+        filmish = self.typ(s1) in _FILMISH or self.typ(s2) in _FILMISH
+        if cat in ("spinoff", "crossover", "universe") or (cat == "altuniverse" and filmish):
             if self.same_cast(s1, s2):
                 return "samecast"
-            if self.typ(s1) in _FILMISH or self.typ(s2) in _FILMISH:
+            if cat == "altuniverse":
+                return cat
+            if filmish and self.shared_title(s1, s2):
                 return "film"
+        if cat == "universe" and not self.shared_title(s1, s2, strict=True):
+            return "setting"
         return cat
 
     def _western(self, s1, s2, k):
@@ -730,6 +752,8 @@ def _ai_candidates(lib, fixes):
         together = collections.Counter(S[y]["group"] for y, (v, c) in verdicts.items() if v == "together")
         if together:
             tgt = together.most_common(1)[0][0]
+            if any(r[0] == "join" and r[2] == s["group"] and S[r[1]]["group"] == tgt for r in lib.rule_rows):
+                continue   # the other half is already suggested to join this one
             cats = {verdicts[y][1] for y in soft if S[y]["group"] == tgt and verdicts[y][0] == "together"}
             lib.rule_rows.append(("join", sid, tgt, None, f"Alone, but linked to '{lib.gname(tgt)}' as {', '.join(sorted(cats))}. "
                                   f"Your rule: {why_txt(cats)}"))
@@ -780,8 +804,9 @@ def _ai_candidates(lib, fixes):
             strand = f" together with its own {len(comp) - 1} follow-up(s)" if len(comp) > 1 else ""
             vs = [lib.link_verdict(x, y, gid, rules) for x, y in links]
             cats = {c for v, c in vs}
-            if all(v == "separate" for v, c in vs):
-                # your rules decide: this strand is its own show (review, no AI needed)
+            if all(v == "separate" for v, c in vs) and cats != {"crossover"}:
+                # your rules decide: this strand is its own show (review, no AI needed). A bare 'other'/'character'
+                # link is too vague to split on (SSSS.Dynazenon, Galaxy Express 999): those go to the AI.
                 lib.rule_rows.append(("split", first, OWN, comp, f"Inside '{lib.gname(gid)}' but linked to {S[core[0]]['name']} only as "
                                       f"{', '.join(sorted(cats))}{strand}. Your rule: {why_txt(cats)}"
                                       + (" (mark the collection 'keep versions together' if these versions belong in one show)" if "remake" in cats else "")))
@@ -803,7 +828,7 @@ def _ai_candidates(lib, fixes):
                 if g2 == gid or g2 in merged or lib.locked(g2) or k == "strong":
                     continue
                 v, c = lib.link_verdict(x, y, g2, rules)
-                if v == "together":
+                if v == "together" and c != "film":   # one shared film doesn't make two shows one
                     targets[g2] += 1
                     cats_by[g2].add(c)
         if not targets:
