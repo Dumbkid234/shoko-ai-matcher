@@ -1439,10 +1439,22 @@ def _owner_block(about=None):
 
 def _ask_case(ctx, about=None):
     opts = '"move" (into a candidate group_id)' + (', "own" (make it a separate show)' if ctx.get("may_split") else "") + ', or "keep"'
-    j = _chat(_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n"
-              f"Choose {opts}.\n"
-              'Respond ONLY with JSON: {"action": "move"|"own"|"keep", "target_group_id": <candidate group_id or 0>, '
-              '"confidence": 0-100, "evidence": "the DATA fact you rely on", "reason": "1 short sentence"}')
+    base = (_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n"
+            f"Choose {opts}.\n"
+            'Respond ONLY with JSON: {"action": "move"|"own"|"keep", "target_group_id": <candidate group_id or 0>, '
+            '"confidence": 0-100, "evidence": "the DATA fact you rely on", "reason": "1 short sentence"}')
+    j = _chat(base)
+    valid = {c.get("group_id") for c in ctx.get("candidates") or []}
+    try:
+        tgt = int(j.get("target_group_id") or 0)
+    except (TypeError, ValueError):
+        tgt = 0
+    if str(j.get("action") or "").lower() == "move" and tgt not in valid:
+        # "move" without a real candidate: usually it meant a separate show. Ask once more, saying what each action does.
+        j = _chat(base + f"\nYour previous answer was 'move' to group {tgt}, which is not a candidate "
+                  f"(candidates: {sorted(x for x in valid if x) or 'none'}). 'move' only goes into one of those. "
+                  + ("To make it a separate show of its own, answer 'own'. " if ctx.get("may_split") else "")
+                  + "Otherwise answer 'keep'.")
     return {"action": str(j.get("action") or "keep").lower(), "target": int(j.get("target_group_id") or 0),
             "confidence": max(0, min(100, int(j.get("confidence") or 0))), "reason": str(j.get("reason") or "")[:240],
             "evidence": str(j.get("evidence") or "")[:200]}
