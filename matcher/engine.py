@@ -414,6 +414,53 @@ TOOLS = [
 ]
 
 
+_RE_EP_TITLE = re.compile(r"\bS\d{1,3}E\d{1,4}(?:-?E\d{1,4})*\s+-\s+(?:\d{1,4}(?:-\d{1,4})?\s+-\s+)?(.+?)\s*(?:\[|$)", re.I)
+_GENERIC_EP = re.compile(r"^(?:episode|ep|part|chapter|tba|tbd)?\s*\d*$", re.I)
+
+
+def file_episode_title(filename):
+    """The episode title Sonarr writes into the file name ('Show - S01E05 - 005 - Title [..]'), or ''."""
+    base = os.path.splitext(os.path.basename((filename or "").replace("\\", "/")))[0]
+    m = _RE_EP_TITLE.search(base)
+    t = (m.group(1).strip(" -._") if m else "")
+    return "" if not t or _GENERIC_EP.match(t) else t
+
+
+def _title_tokens(t):
+    return {w for w in parser.norm_title(t or "").split() if len(w) >= 3}
+
+
+def title_overlap(a, b):
+    """Share of the shorter title's significant words found in the other; None when either has fewer than 2."""
+    ta, tb = _title_tokens(a), _title_tokens(b)
+    if len(ta) < 2 or len(tb) < 2:
+        return None
+    return len(ta & tb) / min(len(ta), len(tb))
+
+
+def _find_titled_episode(ep_title, show_title, cache, record_series, record_eps, valid_eps):
+    """Local Shoko series named like the show whose episode carries the file's episode title (long shows continue as
+    separate AniDB series: Bleach -> Thousand-Year Blood War). Found episodes become valid answers. -> [(sid, eid)]"""
+    if not show_title:
+        return []
+    try:
+        series = clients.shoko_search_series(show_title, local_only=True, cache=cache)[:6]
+    except Exception:
+        return []
+    record_series(series)
+    hits = []
+    for s in series:
+        try:
+            eps = clients.shoko_list_episodes(s["series_id"], cache=cache)
+        except Exception:
+            continue
+        good = [e for e in eps if (title_overlap(ep_title, e.get("title")) or 0) >= 0.6]
+        if good:
+            record_eps(int(s["series_id"]), good)
+            hits += [(int(s["series_id"]), e["episode_id"]) for e in good]
+    return [h for h in hits if h in valid_eps][:2]
+
+
 def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, global_unadded, anilist_hits, mapping_idx, cache=None, trace_turns=None):
     valid_series, valid_eps, valid_anidb = {}, {}, {}
     today = datetime.date.today()
@@ -446,6 +493,8 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
     arr_dt_guard = None if arr_warning else arr_dt_chk
 
     ep_hint, abs_hint = parsed_fn["episode"], parsed_fn["absolute"]
+    file_ep_title = file_episode_title(filename)
+    title_warned = set()
     preloaded = []
     for s in initial_series:
         if len(preloaded) >= 3:
@@ -463,6 +512,9 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                 eps_show = near[:15] if near else eps[:15]
             else:
                 eps_show = eps[:15]
+            if file_ep_title:   # the episode whose title the file carries, wherever it is in a long series
+                titled = [e for e in eps if (title_overlap(file_ep_title, e.get("title")) or 0) >= 0.6 and e not in eps_show]
+                eps_show = titled[:3] + eps_show
         else:
             eps_show = eps
         record_eps(sid, eps_show)
@@ -509,7 +561,8 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
     user_msg = (
         f"FILE_ID: {file_id}\nREL_PATH: {rel_path}\nFILENAME: {filename}\n"
         f"PARSED_FILENAME: {json.dumps(parsed_fn, ensure_ascii=False)}\n"
-        f"MEDIAINFO: {json.dumps(mi, ensure_ascii=False)}\n"
+        + (f"EPISODE TITLE IN FILE NAME: {file_ep_title} (the right episode's title usually matches it; season/episode numbers may follow TVDB, not AniDB)\n" if file_ep_title else "")
+        + f"MEDIAINFO: {json.dumps(mi, ensure_ascii=False)}\n"
         f"ARR/TAG HINT: {json.dumps(arr_hint, ensure_ascii=False) if arr_hint else 'None'}\n"
         f"ANILIST PRELOAD: {json.dumps(anilist_hits[:5], ensure_ascii=False) if anilist_hits else 'None'}\n"
         f"GLOBAL_UNADDED_ANIDB: {json.dumps(global_unadded[:12], ensure_ascii=False)}\n"
@@ -598,6 +651,19 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                         cand_ep_dt = parser.parse_date(valid_eps[(int(p_sid), p_eids[0])][2])
                         if cand_ep_dt and cand_ep_dt <= today and abs((cand_ep_dt - arr_dt_guard).days) > 60:
                             reject_msg = f"REJECTED: That past episode aired {cand_ep_dt}, >60 days from Arr air_date {arr_dt_guard}."
+                    elif (file_ep_title and p_sid is not None and p_eids and (int(p_sid), p_eids[0]) in valid_eps
+                          and (int(p_sid), p_eids[0]) not in title_warned
+                          and title_overlap(file_ep_title, valid_eps[(int(p_sid), p_eids[0])][3]) == 0):
+                        title_warned.add((int(p_sid), p_eids[0]))
+                        alt = sorted(((title_overlap(file_ep_title, v[3]) or 0, k) for k, v in valid_eps.items()), reverse=True)
+                        alt = [k for sc, k in alt if sc >= 0.6][:2]
+                        if not alt:
+                            alt = _find_titled_episode(file_ep_title, parsed_fn.get("title") or "", cache, record_series, record_eps, valid_eps)
+                        reject_msg = (f"REJECTED (title check): the file's episode title is '{file_ep_title}' but episode {p_eids[0]} is "
+                                      f"'{valid_eps[(int(p_sid), p_eids[0])][3]}'. "
+                                      + (f"These known episodes match the title: " + "; ".join(f"series {k[0]} episode_id {k[1]} ({valid_eps[k][0]}: {valid_eps[k][1]})" for k in alt)
+                                         if alt else "Search for the episode title (web_search / search_shoko_series) to find the right series; long shows often have later parts as separate AniDB series.")
+                                      + " If you have verified it anyway (translated title), submit again.")
                     elif p_aid is not None and int(p_aid) in valid_anidb and parser.title_year_conflicts(valid_anidb[int(p_aid)], arr_dt_guard):
                         reject_msg = f"REJECTED: '{valid_anidb[int(p_aid)]}' has a year conflicting with Arr air_date {arr_dt_guard}!"
                     if reject_msg:
@@ -606,6 +672,11 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                         continue
                 t_rec["calls"].append({"fn": "submit_proposal", "args": args, "result_preview": "recorded"})
                 print(f"[AGENT #{file_id} t{turn+1}] submit_proposal({json.dumps(args)[:180]})")
+                if (file_ep_title and p_sid is not None and p_eids and (int(p_sid), p_eids[0]) in valid_eps
+                        and title_overlap(file_ep_title, valid_eps[(int(p_sid), p_eids[0])][3]) == 0):
+                    # kept an episode whose title shares nothing with the file's: never confident enough to skip review
+                    args["confidence"] = min(int(args.get("confidence") or 0), 60)
+                    args["reason"] = (str(args.get("reason") or "") + f" [episode title differs from the file's '{file_ep_title}']").strip()
                 proposal = args
                 messages.append({"role": "tool", "content": "recorded"})
                 break

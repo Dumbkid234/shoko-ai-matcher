@@ -149,7 +149,7 @@ _AL_KIND = {"SEQUEL": "strong", "PREQUEL": "strong", "SUMMARY": "strong", "COMPI
 AI_MIN_CONF = 75
 AI_MAX_PER_RUN = 40
 SECOND_CHECK = True   # every proposed change is argued against once more before it reaches you
-AI_LOGIC = 2          # bump when the evidence or checks change: every case is decided again
+AI_LOGIC = 3          # bump when the evidence or checks change: every case is decided again
 OWN = -1   # target meaning "a show of its own"
 DEFAULT_PREFS = ("Group like Western TV, one show per universe: series set in the same world and continuity go together "
                  "(all of Macross, all of Lupin, the Gridman universe), with films, OVAs and recaps as specials. Same-cast continuations "
@@ -1392,8 +1392,42 @@ def _chat(prompt, predict=220):
         resp = ask(False)
         txt = ((resp or {}).get("message") or {}).get("content") or ""
     i = txt.find("{")
-    j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
+    try:
+        j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
+    except ValueError:
+        j = _salvage_json(txt)
+        if j is None:
+            # cut off mid-answer (ran out of tokens): ask once more for the answer alone, with room to finish it
+            _model_note["why"] = f"{model}: answer was cut off; asked again without thinking"
+            predict = max(predict * 4, 1200)
+            resp = ask(False)
+            txt = ((resp or {}).get("message") or {}).get("content") or ""
+            i = txt.find("{")
+            try:
+                j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
+            except ValueError:
+                j = _salvage_json(txt)
+                if j is None:
+                    raise
     return j
+
+
+_SALVAGE = re.compile(r'"(?P<k>[A-Za-z_]+)"\s*:\s*(?P<v>true|false|-?\d+(?:\.\d+)?|"(?:[^"\\]|\\.)*(?:"|$))', re.S)
+
+
+def _salvage_json(txt):
+    """Fields of a JSON answer that was cut off mid-way (simple values only; an unfinished string keeps what was
+    written). None unless it holds a decision field."""
+    out = {}
+    for m in _SALVAGE.finditer(txt or ""):
+        k, v = m.group("k"), m.group("v")
+        if v in ("true", "false"):
+            out[k] = v == "true"
+        elif v.startswith('"'):
+            out[k] = v[1:-1] if v.endswith('"') and len(v) > 1 else v[1:]
+        else:
+            out.setdefault(k, float(v) if "." in v else int(v))
+    return out if ({"holds", "action"} & set(out)) else None
 
 
 def _owner_block(about=None):
@@ -1405,10 +1439,22 @@ def _owner_block(about=None):
 
 def _ask_case(ctx, about=None):
     opts = '"move" (into a candidate group_id)' + (', "own" (make it a separate show)' if ctx.get("may_split") else "") + ', or "keep"'
-    j = _chat(_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n"
-              f"Choose {opts}.\n"
-              'Respond ONLY with JSON: {"action": "move"|"own"|"keep", "target_group_id": <candidate group_id or 0>, '
-              '"confidence": 0-100, "evidence": "the DATA fact you rely on", "reason": "1 short sentence"}')
+    base = (_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n"
+            f"Choose {opts}.\n"
+            'Respond ONLY with JSON: {"action": "move"|"own"|"keep", "target_group_id": <candidate group_id or 0>, '
+            '"confidence": 0-100, "evidence": "the DATA fact you rely on", "reason": "1 short sentence"}')
+    j = _chat(base)
+    valid = {c.get("group_id") for c in ctx.get("candidates") or []}
+    try:
+        tgt = int(j.get("target_group_id") or 0)
+    except (TypeError, ValueError):
+        tgt = 0
+    if str(j.get("action") or "").lower() == "move" and tgt not in valid:
+        # "move" without a real candidate: usually it meant a separate show. Ask once more, saying what each action does.
+        j = _chat(base + f"\nYour previous answer was 'move' to group {tgt}, which is not a candidate "
+                  f"(candidates: {sorted(x for x in valid if x) or 'none'}). 'move' only goes into one of those. "
+                  + ("To make it a separate show of its own, answer 'own'. " if ctx.get("may_split") else "")
+                  + "Otherwise answer 'keep'.")
     return {"action": str(j.get("action") or "keep").lower(), "target": int(j.get("target_group_id") or 0),
             "confidence": max(0, min(100, int(j.get("confidence") or 0))), "reason": str(j.get("reason") or "")[:240],
             "evidence": str(j.get("evidence") or "")[:200]}
@@ -1603,19 +1649,81 @@ def _cast_blocks_move(lib, x, src, tgt):
     return None
 
 
-def _second_check(ctx, v, about=None):
+def _cast_differs(lib, strand, rest):
+    """The split strand's main cast is known and mostly different from the rest of the show: (shared, n) or None."""
+    try:
+        shared, n = cast_overlap(strand, rest, lib)
+    except Exception:
+        return None
+    if n >= 2 and len(shared) / n <= 0.34:
+        return shared, n
+    return None
+
+
+SECOND_VETO_MIN = 60   # a second-check veto needs at least this confidence
+
+
+def _second_check(ctx, v, about=None, cast_note=None):
     """Devil's advocate: before a change reaches the owner, the model argues the strongest case against it with the
     same data and rules. The change stands only if it survives."""
     what = ("make it a separate show" if v["action"] == "own" else
             f"move it into group {v['target']}" + next((f" ('{c['name']}')" for c in ctx.get("candidates", []) if c.get("group_id") == v["target"]), ""))
-    j = _chat(_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n"
+    extra = ""
+    if cast_note:
+        extra = (f"CHECK FACTS (reliable): {cast_note}. " +
+                 ("Under the owner's rule a different main cast makes a separate show EVEN WHEN it is a direct sequel/prequel "
+                  "or set in the same world; a continuity link alone is NOT an argument against this split. Only argue against "
+                  "it if DATA shows the same leads continue.\n" if v["action"] == "own" and "main characters of the moving" in cast_note else
+                  "Judge the split as described: the moving series stay together.\n" if v["action"] == "own" else
+                  "Under the owner's rule a series belongs with the show its main characters lead.\n"))
+    j = _chat(_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n" + extra +
               f"A first reviewer proposed to {what} for '{ctx.get('series')}', because: {v.get('reason')} (evidence: {v.get('evidence')}).\n"
-              "Your job: argue the strongest case AGAINST that change using only DATA and the owner's rules (especially main "
-              "cast and continuity), then decide whether the change still holds.\n"
-              'Respond ONLY with JSON: {"against": "the strongest counter-argument", "holds": true|false, "confidence": 0-100}', predict=320)
+              "Your job: argue the strongest case AGAINST that change using only DATA and the owner's rules (main cast first, "
+              "then continuity), then decide whether the change still holds.\n"
+              'Respond ONLY with compact JSON, verdict first: {"holds": true|false, "confidence": 0-100, "against": "the strongest counter-argument in 1-2 sentences"}', predict=320)
     holds = j.get("holds")
     holds = holds if isinstance(holds, bool) else str(holds).lower() in ("true", "yes", "1")
-    return holds, str(j.get("against") or "")[:240], max(0, min(100, int(j.get("confidence") or 0)))
+    try:
+        conf = max(0, min(100, int(float(j.get("confidence") or 0))))
+    except (TypeError, ValueError):
+        conf = 0
+    return holds, str(j.get("against") or "")[:240], conf
+
+
+def _run_second_check(lib, sid, ctx, v, split, about=None):
+    """Second check with the cast evidence it must weigh; a veto needs SECOND_VETO_MIN confidence."""
+    note, backed = None, None
+    if v["action"] == "own" and split:
+        rest = [y for y in lib.members.get(lib.series[sid]["group"], ()) if y not in split]
+        moving = [lib.series[x]["name"] for x in split if x in lib.series]
+        staying = [lib.series[y]["name"] for y in rest if y in lib.series]
+        note = (f"the split moves these series TOGETHER into one new show (they stay together): {'; '.join(moving[:8])}. "
+                f"These stay in the current show: {'; '.join(staying[:8]) or 'nothing'}")
+        d = _cast_differs(lib, list(split), rest)
+        if d:
+            note += f". Only {len(d[0])} of {d[1]} main characters of the moving series also lead the series that stay"
+            backed = f"main cast differs ({len(d[0])} of {d[1]} shared)"
+    elif v["action"] == "move" and v.get("target") is not None:
+        src = lib.series[sid]["group"]
+        try:
+            here, n = cast_overlap([sid], [y for y in lib.members.get(src, ()) if y != sid], lib)
+            there, _n = cast_overlap([sid], lib.members.get(v["target"], ()), lib)
+        except Exception:
+            here, there, n = [], [], 0
+        if n >= 2 and len(there) > len(here) and len(there) / n >= 0.75:
+            backed = f"{len(there)} of {n} main characters lead the target show ({len(here)} the current one)"
+        if n >= 2 and len(there) > len(here):
+            note = (f"{len(there)} of {n} main characters of this series also lead the target show, but only {len(here)} lead "
+                    "its current show. Where it sits now is not an owner decision unless THE OWNER'S PREFERENCES or notes say so")
+    if backed:
+        # the owner's same-cast rule decides it outright; the model may not argue it away with continuity
+        v["second_check"] = {"holds": True, "against": "", "confidence": 100, "cast_note": note, "skipped": f"cast rule: {backed}"}
+        return v
+    holds, against, conf = _second_check(ctx, v, about, note)
+    v["second_check"] = {"holds": holds, "against": against, "confidence": conf, "cast_note": note}
+    if not holds and conf >= SECOND_VETO_MIN:
+        v.update(action="keep", blocked=f"second check: {against}")
+    return v
 
 
 def _gate(lib, sid, v, cands, split):
@@ -1668,10 +1776,7 @@ def ai_review():
                 ctx = _case_context(lib, sid, kind, cl, why, split, rc)
                 v = _gate(lib, sid, _ask_case(ctx, about), cl, split)
                 if v["action"] != "keep" and SECOND_CHECK:
-                    holds, against, conf = _second_check(ctx, v, about)
-                    v["second_check"] = {"holds": holds, "against": against, "confidence": conf}
-                    if not holds:
-                        v.update(action="keep", blocked=f"second check: {against}")
+                    v = _run_second_check(lib, sid, ctx, v, split, about)
                 v["kind"] = kind
                 v["model"] = _model_note["used"]
                 with db.db_conn() as c:

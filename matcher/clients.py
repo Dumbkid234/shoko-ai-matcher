@@ -277,6 +277,8 @@ def reason_model_ok():
 
 def cpu_threads():
     """Physical cores this container may use (llama.cpp gains little from hyperthreads)."""
+    if config.LLM_NUM_THREAD > 0:
+        return config.LLM_NUM_THREAD
     try:
         import os
         return max(1, len(os.sched_getaffinity(0)) // 2)
