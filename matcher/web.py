@@ -164,6 +164,9 @@ def queue_watcher_loop():
         time.sleep(120)
 
 
+_STATIC = {"/logo.svg": ("logo.svg", "image/svg+xml"), "/icon.png": ("icon.png", "image/png"),
+           "/favicon.ico": ("icon.png", "image/png"), "/apple-touch-icon.png": ("icon.png", "image/png")}
+
 class WebHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -265,6 +268,22 @@ class WebHandler(BaseHTTPRequestHandler):
             body = json.dumps(out, indent=2, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if parsed.path in _STATIC:
+            name, ctype = _STATIC[parsed.path]
+            try:
+                with open(os.path.join(os.path.dirname(__file__), "static", name), "rb") as fh:
+                    body = fh.read()
+            except OSError:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "public, max-age=86400")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
