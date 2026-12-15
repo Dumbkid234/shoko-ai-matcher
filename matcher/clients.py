@@ -1060,6 +1060,15 @@ class ArrIndex:
         rel_group = (matched_ef or {}).get("releaseGroup") or ""
         torrent_name = ""
         hidx = cache_entry.get("hist") or {}
+        from . import origin as _origin
+        known = _origin.get("sonarr", (matched_ef or {}).get("id"))
+        if known:
+            # moved by the matcher: Sonarr lost this file's origin and its history points at the slot's old file
+            orig_path = orig_path or self._tail_path(known.get("dropped_path")) or known.get("original_file_path") or ""
+            scene_name = scene_name or known.get("scene_name") or ""
+            rel_group = rel_group or known.get("release_group") or ""
+            torrent_name = known.get("source_title") or ""
+            hidx = {}
         if hidx:
             ef_id = str((matched_ef or {}).get("id") or "")
             hrec = (hidx["by_fid"].get(ef_id) if ef_id else None) or hidx["by_imp"].get(fl)

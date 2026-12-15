@@ -9,11 +9,137 @@ import threading
 import time
 import urllib.parse
 
-from . import llm_agent, clients, config, db, evidence, http_pool, jobs, mappings, parser
+from . import llm_agent, clients, config, db, evidence, http_pool, jobs, mappings, origin, parser
 
 _RE_TARGET_SLOT = re.compile(r"Actually belongs in Sonarr S(\d+)E(\d+)", re.I)
 _RE_SHOKO_ED2K_LBL = re.compile(r"Shoko ED2K:\s*.+?\|\s*(Episode|Special|Credits|Trailer|Parody|Other)\s+(\d+)\s*-\s*(.*?)\s*\[([0-9-]*)\]\s*\|\|", re.I)
 _RE_SE_STRIP = re.compile(r"S\d{1,2}E\d{1,4}(?:\s*[-–]\s*\d{1,4})?(?:\s*[-–]\s*[^\[\(]+)?", re.I)
+
+
+_RE_TITLE_NOISE = re.compile(
+    r"\b(?:s\d{1,2}|season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+|the|a|an|no|wo|ga|wa|to|and|of|tv|"
+    r"movie|ova|oad|ona|special|specials|batch|complete|uncensored|bd|bdrip|web|dl|hevc|x264|x265|dual|audio|multi|subs?|"
+    r"19\d\d|20\d\d|ii|iii|iv)\b", re.I)
+
+
+def _title_tokens(t):
+    t = parser.norm_title(t)
+    words = [w for w in _RE_TITLE_NOISE.sub(" ", t).split() if len(w) >= 2 or w.isdigit()]
+    if any(not w.isdigit() for w in words):
+        words = [w for w in words if not w.isdigit()]   # "Ranma 1-2", "Mob Psycho 100": the number isn't the name ("86" is)
+    return set(words)
+
+
+def _compact(t):
+    return re.sub(r"[^a-z0-9]", "", (t or "").lower())
+
+
+def _word_weight(w, df):
+    """Rare words identify a show; words in many titles ('world', 'hunter', 'girl') barely count."""
+    n = df.get(w, 0)
+    return 1.0 if n <= 2 else 0.5 if n <= 8 else 0.2
+
+
+def _title_score(rel_title, names, df=None):
+    """How well a release's show title matches any of a series' names: 0..1."""
+    df = df or {}
+    rt, rc = _title_tokens(rel_title), _compact(rel_title)
+    best = 0.0
+    for n in names:
+        if not n:
+            continue
+        nc = _compact(n)
+        if rc and nc and len(min(rc, nc, key=len)) >= 4 and (rc.startswith(nc) or nc.startswith(rc)):
+            return 1.0
+        nt = _title_tokens(n)
+        if rt and nt:
+            if len(nt) == 1 and _word_weight(next(iter(nt)), df) < 1.0 and nt != rt:
+                continue   # a one-word name made of a common word ("咲日和 ANIMATION" -> "animation") identifies nothing
+            shared = rt & nt
+            w_rt, w_nt = sum(_word_weight(w, df) for w in rt), sum(_word_weight(w, df) for w in nt)
+            short = rt if w_rt <= w_nt else nt
+            wsh = sum(_word_weight(w, df) for w in shared)
+            sc = wsh / min(w_rt, w_nt) if min(w_rt, w_nt) else 0.0
+            # the shorter title's most distinctive word must be shared ("World Conquest" alone doesn't make Mynoghra InuYasha)
+            key = max(short, key=lambda w: (_word_weight(w, df), len(w)))
+            if key not in shared:
+                sc *= 0.5
+            # one shared word only counts for a one-word title ("Shoujo" alone doesn't make Jigoku Shoujo Kageki Shoujo)
+            if len(shared) < 2 and min(len(rt), len(nt)) > 1:
+                sc *= 0.6
+            best = max(best, min(1.0, sc))
+    return best
+
+
+def _title_df():
+    """In how many series' titles each word appears (across your whole Sonarr library)."""
+    def _build():
+        df = {}
+        for e in _sonarr_title_library().values():
+            words = set()
+            for n in [e["title"]] + list(e["alt_titles"]):
+                words |= _title_tokens(n)
+            for w in words:
+                df[w] = df.get(w, 0) + 1
+        return df
+    return config.ttl_cached("sonarr_title_df", 600, _build)
+
+
+def _anidb_titles(tvdb_id):
+    """Every AniDB title (official, synonyms, short) of the series mapped to a TVDB id, from Shoko."""
+    if not tvdb_id:
+        return []
+    def _run():
+        names = []
+        try:
+            mappings.MAPPINGS.refresh_if_needed()
+            for aid in mappings.MAPPINGS.lookup(tvdb_id=int(tvdb_id))[:6]:
+                try:
+                    a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}", timeout=10)
+                except Exception:
+                    continue
+                names += [t.get("Name") for t in (a.get("Titles") or []) if t.get("Name")] + [a.get("Title") or ""]
+        except Exception:
+            pass
+        return names
+    return config.ttl_cached(f"anidb_titles:{int(tvdb_id)}", 86400, _run)
+
+
+def _sonarr_title_library():
+    """{title: {"title", "alt_titles"}} for every Sonarr series (all alternate titles, unlike the trimmed hints)."""
+    def _build():
+        return {x.get("title") or "": {"title": x.get("title") or "", "tvdb_id": x.get("tvdbId"),
+                                       "alt_titles": [a.get("title") for a in x.get("alternateTitles") or [] if a.get("title")]}
+                for x in clients.sonarr_series_list()}
+    return config.ttl_cached("sonarr_title_library", 600, _build)
+
+
+def release_names_other_show(release_title, target, library=None):
+    """Does a release name a different show than the series it was grabbed or imported for?
+    target / library entries: {"title", "alt_titles"}. -> (severity, reason): ('blatant'|'warn'|'', text)"""
+    rel_t = (parser.parse_anime_filename(release_title or "").get("title") or "").strip()
+    if len(_title_tokens(rel_t)) == 0:
+        return "", ""
+    df = _title_df()
+    names = [target.get("title") or ""] + list(target.get("alt_titles") or [])
+    mine = _title_score(rel_t, names, df)
+    if mine < 0.5 and target.get("tvdb_id"):
+        # Sonarr's alternate titles miss many romaji names: AniDB's title list decides before anything is flagged
+        mine = max(mine, _title_score(rel_t, _anidb_titles(target.get("tvdb_id")), df))
+    if mine >= 0.5:
+        return "", ""
+    other, other_name = 0.0, ""
+    for s in library or []:
+        if (s.get("title") or "") == (target.get("title") or ""):
+            continue
+        sc = _title_score(rel_t, [s.get("title") or ""] + list(s.get("alt_titles") or []), df)
+        if sc > other:
+            other, other_name = sc, s.get("title") or ""
+    if other >= 0.8:
+        return "blatant", f"Release names '{rel_t}', which is your series '{other_name}', not '{target.get('title')}'"
+    if mine == 0 and len(_title_tokens(rel_t)) >= 2:
+        return "warn", f"Release title '{rel_t}' shares no words with '{target.get('title')}' or its alternate titles"
+    return "", ""
 
 
 def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None, target_ids=None, episodes=None, movie_meta=None):
@@ -93,6 +219,21 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                 cour_reset = bool(re.search(r"\b(part|cour|season|s)\s*[2-9]\b|2nd|3rd|4th", rel, re.I))
                 if e_rel not in (e_arr, abs_arr) and not cour_reset and (abs_arr is None or e_arr == abs_arr or e_rel > abs_arr):
                     warns.append(f"Release ep #{e_rel} disagrees with Sonarr S{s_arr:02d}E{e_arr:02d} (abs={abs_arr})")
+
+    # 4b. The release names another show (Sonarr grabbed or imported the wrong series and renamed it)
+    if arr_type == "sonarr":
+        try:
+            lib = _sonarr_title_library()
+            tgt = lib.get(target_title or "") or {"title": target_title, "alt_titles": []}
+            tgt = {"title": tgt["title"], "tvdb_id": tgt.get("tvdb_id") or (target_ids or {}).get("tvdb_id"),
+                   "alt_titles": list(tgt["alt_titles"]) + list((target_ids or {}).get("alt_titles") or [])}
+            sev_t, why_t = release_names_other_show(rel, tgt, list(lib.values()))
+            if sev_t == "blatant":
+                blatant.append(why_t)
+            elif sev_t == "warn":
+                warns.append(why_t)
+        except Exception as tx:
+            print(f"[WARN] Release title check failed: {tx}")
 
     # 5. Year contradiction
     rel_yr = parser.extract_source_year(rel)
@@ -214,6 +355,20 @@ def blocklist_arr_queue_item(arr_type, queue_id=None, download_id="", release_ti
 
 
 def _find_grab_history_ids(arr_type, parent_id, arr_file_id, ep_ids=None, file_bn=""):
+    known = origin.get(arr_type, arr_file_id)
+    if known:
+        # a file the matcher moved: its grab is the one with its own download id, never the grab of the slot it sits in now
+        if not known.get("download_id"):
+            return []
+        try:
+            path = f"/api/v3/history/series?seriesId={int(parent_id)}" if arr_type == "sonarr" else f"/api/v3/history/movie?movieId={int(parent_id)}"
+            hraw = http_pool.arr_req(arr_type, "GET", path, timeout=15)
+            recs = hraw.get("records", []) if isinstance(hraw, dict) else (hraw or [])
+            return [int(r["id"]) for r in recs if str(r.get("eventType") or "").lower() in ("grabbed", "1") and r.get("id")
+                    and str(r.get("downloadId") or "") == known["download_id"]][:1]   # one per download (a pack has one per episode)
+        except Exception as ex:
+            print(f"[WARN] Grab history lookup failed ({arr_type} #{arr_file_id}): {ex}")
+            return []
     try:
         path = f"/api/v3/history/series?seriesId={int(parent_id)}" if arr_type == "sonarr" else f"/api/v3/history/movie?movieId={int(parent_id)}"
         hraw = http_pool.arr_req(arr_type, "GET", path, timeout=15)
@@ -1002,6 +1157,12 @@ def build_all_remap_preview():
     return {"all": True, "mount_ok": mount_ok, "mount_msg": mount_msg, "shows": shows, "total_safe": tot_safe, "total_skipped": tot_skip}
 
 
+def _slot_of(label_or_path):
+    """'S01E04' (or a file name containing it) -> (1, 4); None if absent."""
+    m = parser._RE_SE.search(os.path.basename(str(label_or_path or "")))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 def _wait_sonarr_cmd(cmd_id, timeout_s=180):
     t0 = time.time()
     while time.time() - t0 < timeout_s:
@@ -1034,6 +1195,17 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
             return False, f"0 safe remaps for {series_title} ({len(res['skipped'])} skipped)"
 
         spath, sid = res["path"], res["series_id"]
+        # Sonarr forgets where a moved file came from (release name, download, original path): record it first
+        origins = {}
+        try:
+            efs_now = {int(e["id"]): e for e in (http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=30) or [])}
+            imports = origin.import_records(sid)
+            for m in plan:
+                ef = efs_now.get(int(m["ef_id"]))
+                if ef:
+                    origins[m["audit_key"]] = origin.capture(sid, ef, imports)
+        except Exception as ox:
+            print(f"[WARN] Remap: could not record file origins for {series_title}: {ox}")
         tmp_dir = os.path.join(spath, "_remap_tmp")
         os.makedirs(tmp_dir, exist_ok=True)
         _rprog(2, f"Remapping {series_title}: moving {len(plan)} file(s) atomically...", f"Step 2/4: Atomic move ({len(plan)} files)")
@@ -1050,7 +1222,8 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
                 sc_staged.append((tmp_sc, sc_dst))
                 sc_journal.append([sc_src, sc_dst])
             staged.append((tmp_vid, m["dst_path"], sc_staged, m["audit_key"]))
-            journal.append({"src": m["src_path"], "dst": m["dst_path"], "sidecars": sc_journal, "audit_key": m["audit_key"]})
+            journal.append({"src": m["src_path"], "dst": m["dst_path"], "sidecars": sc_journal, "audit_key": m["audit_key"],
+                            "cur": m["cur"], "dst_slot": m["dst"], "origin": origins.get(m["audit_key"])})
 
         for tmp_vid, dst_path, sc_staged, _ in staged:
             os.makedirs(os.path.dirname(dst_path), exist_ok=True)
@@ -1068,6 +1241,11 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
         _rprog(4, f"Running Sonarr RenameSeries for {series_title}...", "Step 4/4: Sonarr RenameSeries")
         c2 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RenameSeries", "seriesIds": [sid]}, timeout=20)
         _wait_sonarr_cmd(c2["id"])
+        try:
+            kept = origin.rebind_by_slot(sid, [(j["origin"], _slot_of(j["dst_slot"])) for j in journal if j.get("origin")])
+            print(f"[REMAP] Kept the origin of {kept} moved file(s) for {series_title}")
+        except Exception as ox:
+            print(f"[WARN] Remap: could not re-attach file origins for {series_title}: {ox}")
 
         try:
             http_pool.shoko_req("GET", "/api/v3/Action/RemoveMissingFiles/true", timeout=30)
@@ -1161,6 +1339,11 @@ def undo_sonarr_remap(history_id):
         config.set_state(stage="remap", cur=2, total=3, sub="Sonarr RescanSeries...", progress=f"Reverted {len(staged)} files in {title} — rescanning Sonarr...")
         c1 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RescanSeries", "seriesId": sid}, timeout=20)
         _wait_sonarr_cmd(c1["id"])
+        try:
+            back = [(m["origin"], m.get("cur") and _slot_of(m["cur"]) or _slot_of(m["src"])) for m in moves if m.get("origin")]
+            origin.rebind_by_slot(sid, [(o, sl) for o, sl in back if sl], via="remap-undo")
+        except Exception as ox:
+            print(f"[WARN] Undo remap: could not re-attach file origins for {title}: {ox}")
         config.set_state(stage="remap", cur=3, total=3, sub="Cleaning Shoko paths...", progress=f"Syncing Shoko paths for {title}...")
         try:
             http_pool.shoko_req("GET", "/api/v3/Action/RemoveMissingFiles/true", timeout=30)
