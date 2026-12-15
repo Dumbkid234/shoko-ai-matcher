@@ -181,10 +181,107 @@ def check_jellyfin_vram(force=False):
 
 
 def unload_ollama():
+    """Unload whatever Ollama has loaded (the matcher model or the reasoning model)."""
+    names = {config.OLLAMA_MODEL}
     try:
-        http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/generate", payload={"model": config.OLLAMA_MODEL, "keep_alive": 0}, timeout=15)
+        names |= {m.get("name") or m.get("model") for m in (http_pool.http_json("GET", f"{config.OLLAMA_URL}/api/ps", timeout=10) or {}).get("models") or []}
     except Exception:
         pass
+    for n in names - {None}:
+        try:
+            http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/generate", payload={"model": n, "keep_alive": 0}, timeout=15)
+        except Exception:
+            pass
+
+
+def mem_available_gb():
+    """Host RAM that can be used right now (MemAvailable) and this container's own memory cap, in GB."""
+    avail = None
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    avail = int(line.split()[1]) / 1048576
+    except Exception:
+        pass
+    cap = None
+    for p in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            v = open(p).read().strip()
+            if v.isdigit() and int(v) < 1 << 60:
+                cap = int(v) / 1073741824
+                used_p = "/sys/fs/cgroup/memory.current" if p.endswith("memory.max") else "/sys/fs/cgroup/memory/memory.usage_in_bytes"
+                cap -= int(open(used_p).read().strip()) / 1073741824
+            break
+        except Exception:
+            continue
+    return avail, cap
+
+
+def model_info(name):
+    """(installed, size_gb, loaded) for an Ollama model."""
+    try:
+        tags = (http_pool.http_json("GET", f"{config.OLLAMA_URL}/api/tags", timeout=10) or {}).get("models") or []
+        hit = next((m for m in tags if m.get("name") in (name, f"{name}:latest") or m.get("model") == name), None)
+        ps = (http_pool.http_json("GET", f"{config.OLLAMA_URL}/api/ps", timeout=10) or {}).get("models") or []
+        loaded = any((m.get("name") or m.get("model")) in (name, f"{name}:latest") for m in ps)
+        return bool(hit), (hit or {}).get("size", 0) / 1073741824, loaded
+    except Exception:
+        return False, 0.0, False
+
+
+def reason_model_ok():
+    """Can the reasoning model be used right now without squeezing anything else? -> (ok, why).
+    Needs it installed and, unless it is already loaded, MemAvailable >= its size + margin (and room under this
+    container's own memory cap). Otherwise the caller falls back to the small model."""
+    name = config.REASON_MODEL
+    if not name or name == config.OLLAMA_MODEL:
+        return False, "no separate reasoning model configured"
+    installed, size, loaded = model_info(name)
+    if not installed:
+        return False, f"{name} isn't downloaded yet"
+    if loaded:
+        return True, "already loaded"
+    need = size + config.REASON_RAM_MARGIN_GB
+    avail, room = mem_available_gb()
+    if avail is not None and avail < need:
+        return False, f"only {avail:.1f} GB RAM free; {name} needs about {need:.0f} GB"
+    if room is not None and room < size:
+        return False, f"the container's memory cap leaves {room:.1f} GB; {name} is {size:.0f} GB"
+    return True, f"{avail:.0f} GB RAM free" if avail is not None else "ok"
+
+
+def cpu_threads():
+    """Physical cores this container may use (llama.cpp gains little from hyperthreads)."""
+    try:
+        import os
+        return max(1, len(os.sched_getaffinity(0)) // 2)
+    except Exception:
+        return 4
+
+
+def pull_model(name, progress=None):
+    """Download an Ollama model (streams progress). -> (ok, message)"""
+    import json as _json
+    import urllib.request
+    req = urllib.request.Request(f"{config.OLLAMA_URL}/api/pull", data=_json.dumps({"name": name, "stream": True}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    last = ""
+    with urllib.request.urlopen(req, timeout=7200) as resp:
+        for raw in resp:
+            try:
+                j = _json.loads(raw)
+            except Exception:
+                continue
+            if j.get("error"):
+                return False, f"Download of {name} failed: {j['error']}"
+            st = j.get("status") or ""
+            if j.get("total"):
+                st = f"{st} {100 * (j.get('completed') or 0) // j['total']}% of {j['total'] / 1073741824:.1f} GB"
+            if st != last and progress:
+                progress(f"Downloading {name}: {st}")
+            last = st
+    return True, f"{name} downloaded"
 
 
 def wait_for_vram_budget():

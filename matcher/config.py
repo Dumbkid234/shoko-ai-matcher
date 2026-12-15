@@ -15,13 +15,16 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "10.8"
+VERSION = "10.9"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:8b")
 # Every LLM call uses the same context size: Ollama reloads the model whenever num_ctx changes
 LLM_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "8192"))
+# Bigger model for the slow, reasoning-heavy jobs (Shoko Groups AI); file matching stays on OLLAMA_MODEL.
+REASON_MODEL = os.environ.get("OLLAMA_REASON_MODEL", "qwen3:30b").strip()
+REASON_RAM_MARGIN_GB = float(os.environ.get("REASON_RAM_MARGIN_GB", "3"))
 # Sonarr / Radarr (SONARR_* / RADARR_*; legacy ANIME_SONARR_* / ANIME_RADARR_* still accepted)
 ANIME_SONARR_URL = (os.environ.get("SONARR_URL") or os.environ.get("ANIME_SONARR_URL") or "").rstrip("/")
 ANIME_SONARR_KEY = os.environ.get("SONARR_API_KEY") or os.environ.get("ANIME_SONARR_API_KEY") or ""
@@ -49,7 +52,7 @@ ANIME_IDS_URL = "https://raw.githubusercontent.com/Kometa-Team/Anime-IDs/master/
 TIER1_SOURCES = {"AniBridge+Arr", "Override+Arr", "IDs+Arr", "IDs+Arr ±1d", "Arr Title", "Auto-Import+Arr"}
 ALLOWED_SETTINGS = {"auto_approve_tier1", "auto_blocklist_arr", "auto_sort_groups", "group_preferences",
                     "group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",
-                    "poster_auto", "poster_jf_refresh"}
+                    "poster_auto", "poster_jf_refresh", "group_big_model"}
 
 scan_lock = threading.Lock()
 audit_lock = threading.Lock()

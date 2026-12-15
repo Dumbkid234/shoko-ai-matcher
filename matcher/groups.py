@@ -934,7 +934,8 @@ def _ai_candidates(lib, fixes):
 
 
 def _ctx_hash(*parts):
-    return hashlib.sha1(json.dumps([preferences(), *parts], default=str).encode()).hexdigest()[:16]
+    model = config.REASON_MODEL if big_model_wanted() else config.OLLAMA_MODEL   # a new model re-decides every case
+    return hashlib.sha1(json.dumps([preferences(), model, *parts], default=str).encode()).hexdigest()[:16]
 
 
 def _case_hash(lib, sid, cands):
@@ -1212,13 +1213,41 @@ _PRINCIPLES = (
     "decisions over relation data.\n")
 
 
+_model_note = {"used": None, "why": None}
+
+
+def big_model_wanted():
+    return db.get_setting("group_big_model", "false").lower() == "true"
+
+
+def _pick_model():
+    """The reasoning model (with thinking) when you switched it on and RAM allows; else the fast matcher model."""
+    from . import clients
+    if big_model_wanted():
+        ok, why = clients.reason_model_ok()
+        if not ok:   # give memory a moment to free up (a transcode or scan finishing), then fall back
+            for _ in range(6):
+                time.sleep(20)
+                ok, why = clients.reason_model_ok()
+                if ok:
+                    break
+        if ok:
+            return config.REASON_MODEL, True, why
+        return config.OLLAMA_MODEL, False, f"fell back to {config.OLLAMA_MODEL}: {why}"
+    return config.OLLAMA_MODEL, False, "reasoning model off"
+
+
 def _chat(prompt, predict=220):
     from . import clients
     clients.wait_for_vram_budget()
+    model, think, why = _pick_model()
+    _model_note.update(used=model, why=why)
+    opts = {"temperature": 0.05 if not think else 0.3, "num_ctx": config.LLM_NUM_CTX, "num_predict": predict if not think else predict + 3000}
+    if think:
+        opts["num_thread"] = clients.cpu_threads()   # the layers that don't fit the GPU run on the pinned cores
     resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
-        "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m", "format": "json",
-        "options": {"temperature": 0.05, "num_ctx": config.LLM_NUM_CTX, "num_predict": predict},
-        "messages": [{"role": "user", "content": prompt}]}, timeout=180)
+        "model": model, "stream": False, "think": think, "keep_alive": "2m", "format": "json", "options": opts,
+        "messages": [{"role": "user", "content": prompt}]}, timeout=180 if not think else 1200)
     txt = ((resp or {}).get("message") or {}).get("content") or ""
     i = txt.find("{")
     j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
@@ -1343,7 +1372,19 @@ def ai_track_record():
     return {"verdicts": len(rows), "suggested_changes_applied_by_you": applied, "suggested_changes_rejected_by_you": rejected,
             "accuracy_pct": round(100 * applied / (applied + rejected)) if applied + rejected else None,
             "stopped_by_data_checks": sum(blocked.values()), "stopped_why": dict(blocked.most_common(8)),
-            "open": sum(v for (k, s), v in fx.items() if s == "proposed")}
+            "open": sum(v for (k, s), v in fx.items() if s == "proposed"),
+            "decided_by_model": dict(collections.Counter(v.get("model") or config.OLLAMA_MODEL for v in rows))}
+
+
+def reasoning_model_status():
+    """For the Debug Report: is the big model on, downloaded, loaded, and is there RAM for it right now."""
+    from . import clients
+    installed, size, loaded = clients.model_info(config.REASON_MODEL)
+    avail, room = clients.mem_available_gb()
+    ok, why = clients.reason_model_ok() if installed else (False, "not downloaded")
+    return {"on": big_model_wanted(), "model": config.REASON_MODEL, "installed": installed, "size_gb": round(size, 1), "loaded": loaded,
+            "ram_free_gb": round(avail, 1) if avail is not None else None, "container_room_gb": round(room, 1) if room is not None else None,
+            "usable_now": ok, "why": why, "cpu_threads": clients.cpu_threads(), "last_used": _model_note["used"], "last_note": _model_note["why"]}
 
 
 def _move_check(lib, x, src, tgt, rules=None):
@@ -1433,6 +1474,7 @@ def ai_review():
                          " ".join([lib.series[sid]["name"]] + [lib.gname(g) for g in cl]))
                 v = _gate(lib, sid, _ask_case(_case_context(lib, sid, kind, cl, why, split, rc), about), cl, split)
                 v["kind"] = kind
+                v["model"] = _model_note["used"]
                 with db.db_conn() as c:
                     c.execute("INSERT OR REPLACE INTO group_ai (series_id, ctx_hash, verdict_json, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
                               (sid, _case_hash(lib, sid, cl), json.dumps(v)))
@@ -1444,7 +1486,9 @@ def ai_review():
         clients.unload_ollama()
     ok, summary = check()
     left = len(pending) - len(todo)
-    msg = f"AI reviewed {asked} case(s)" + (f", {failed} failed" if failed else "") + (f", {left} more next run" if left else "") + f". {summary}"
+    msg = (f"AI reviewed {asked} case(s)" + (f" with {_model_note['used']}" if _model_note["used"] else "")
+           + (f" ({_model_note['why']})" if _model_note["why"] and "fell back" in _model_note["why"] else "")
+           + (f", {failed} failed" if failed else "") + (f", {left} more next run" if left else "") + f". {summary}")
     config.diag_log("GROUPS", msg)
     return ok, msg
 

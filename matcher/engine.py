@@ -776,7 +776,8 @@ def _groups_summary():
                                  "from": (r["detail"] or {}).get("from_name"), "to": (r["detail"] or {}).get("to_name"), "reason": r["reason"][:160],
                                  **({"ai": (r["detail"] or {})["ai"]} if (r["detail"] or {}).get("ai") else {})} for r in rows[:60]],
                 "layout": _g.layout_snapshot() or "run Check Groups to capture your collection layout",
-                "house_rules": _g.house_rules_summary(), "sources": _g.sources_status(), "ai_track_record": _g.ai_track_record()}
+                "house_rules": _g.house_rules_summary(), "sources": _g.sources_status(), "ai_track_record": _g.ai_track_record(),
+                "reasoning_model": _g.reasoning_model_status()}
     except Exception as e:
         return {"error": str(e)[:120]}
 

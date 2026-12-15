@@ -85,6 +85,7 @@ def get_api_state(tab="pending", since_sig=""):
             "auto_blocklist_arr": db.get_setting("auto_blocklist_arr", "false").lower() == "true",
             "auto_sort_groups": db.get_setting("auto_sort_groups", "false").lower() == "true",
             "group_preferences": groups.preferences(),
+            "group_big_model": groups.big_model_wanted(),
             **{k: db.get_setting(k, "true").lower() != "false" for k in ("group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",
                                                                         "poster_auto", "poster_jf_refresh")},
         },
@@ -485,6 +486,14 @@ class WebHandler(BaseHTTPRequestHandler):
                 k, v = (form.get("k") or [""])[0], (form.get("v") or [""])[0]
                 db.set_setting(k, v)
                 msg = f"Saved {k} = {v}"
+                if k == "group_big_model" and v == "true":
+                    from . import clients
+                    if not clients.model_info(config.REASON_MODEL)[0]:
+                        _, jm = jobs.submit("pull_reason_model", f"Download {config.REASON_MODEL}",
+                                            lambda: clients.pull_model(config.REASON_MODEL, lambda t: config.set_state(progress=t)))
+                        msg = f"Reasoning model on. {config.REASON_MODEL} isn't downloaded yet: {jm} (until it's ready, the fast model answers)"
+                    else:
+                        msg = f"Reasoning model on: {config.REASON_MODEL} with thinking answers the grouping AI (falls back to {config.OLLAMA_MODEL} when RAM is short)"
             elif self.path == "/manual_link" and fid:
                 sid = int(form["series_id"][0])
                 sname = (form.get("series_name") or [""])[0].strip()
