@@ -428,7 +428,7 @@ def _movie_title_ok(rel_title, m, names):
         if k in ("act", "chap", "part", "vol") and k not in want:
             return 0.0
     ry, year = parser.extract_source_year(rel_title), m.get("year")
-    generic = sum(1 for t in audit._title_tokens(names[0] if names else "") if audit._word_weight(t, df) >= 1.0) < 2
+    generic = not any(audit._word_weight(t, df) >= 1.0 and len(t) > 3 for t in audit._title_tokens(names[0] if names else ""))
     if generic and not (ry and year and abs(int(ry) - int(year)) <= 1):
         return 0.0
     return best
