@@ -18,8 +18,10 @@ AniDB/Shoko, TVDB/Sonarr and TMDB/Radarr often disagree on anime seasons, split 
   - Uses the daily-updated [`anibridge-mappings`](https://github.com/anibridge/anibridge-mappings) (`mappings.min.json`) for exact episode ranges, offsets and ratios across TVDB, TMDB, IMDb, AniDB, AniList and MAL, with [`Kometa-Team/Anime-IDs`](https://github.com/Kometa-Team/Anime-IDs) as a fallback.
   - Resolves split cours, `S00` specials, `Other` episodes and early streaming drops (±8 days) without waking the GPU.
   - Optional **Auto Tier-1** toggle links clean 98–99% deterministic matches automatically.
+  - **Files Sonarr/Radarr don't know yet** (import lag, manual copies): the folder's `[tvdb-…]`/`[tmdb-…]` tag plus the filename's `SxxEyy` go through the same exact ID mappings and are proposed at 90% for your approval, without waking the GPU (172 of 172 correct in a dry replay of the library; never auto-linked, never auto-imports).
 - **Local AI agent (Pass 2, bundled Ollama)**
   - Runs a tool-calling agent (`qwen3:8b` by default) with AniList, SearXNG, Shoko MediaInfo and auto-import of missing AniDB series, for obscure specials, double episodes and early streaming releases.
+  - When the agent names verified episodes but leaves out their series, the episodes identify it instead of the answer being rejected.
   - **Jellyfin VRAM yielding:** pauses and unloads Ollama whenever Jellyfin starts heavy GPU video transcodes.
 - **Two-stage `*Arr` Guard (Arr Guard tab)**
   - **Stage 1, pre-rename grab and stuck-queue guard:** inspects Sonarr/Radarr `On Grab` webhooks and polls the queues every 2 minutes to catch impossible future or fresh Blu-rays, mislabeled extras (`NCOP`/`NCED`/`Trailer`) and year/episode conflicts *before* import. Optional **Auto-Blocklist** for blatant grabs, plus 1-click **Smart Import** for downloads stuck on "Manual Interaction Required".

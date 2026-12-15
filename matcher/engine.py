@@ -152,6 +152,44 @@ def gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache
     return local_series[:25], id_verified[:25], global_unadded[:30], anilist_hits[:8]
 
 
+def path_hint(rel_path, filename, path_ids):
+    """A stand-in for the Sonarr/Radarr hint when the *arrs don't know a file yet (import lag, manual copy):
+    the folder's [tvdb-…]/[tmdb-…]/[imdb-…] tag plus the filename's SxxEyy. Only the exact ID mappings
+    (AniBridge / your overrides) can use it, so it never guesses."""
+    p = parser.parse_anime_filename(filename)
+    if p["season"] is not None and p["episode"] is not None and (path_ids.get("tvdb_id") or path_ids.get("tmdb_id")):
+        if p["ep_end"]:
+            return None
+        return {"media_type": "show", "tvdb_id": path_ids.get("tvdb_id"), "tmdb_id": path_ids.get("tmdb_id"), "imdb_id": path_ids.get("imdb_id"),
+                "episodes": [{"season": p["season"], "episode": p["episode"], "absolute": p["absolute"]}], "path_hint": True}
+    return None
+
+
+def try_path_match(rel_path, filename, path_ids, mapping_idx, cache=None):
+    """Exact AniDB episode from the folder ID + SxxEyy through the ID mappings; never auto-imports."""
+    hint = path_hint(rel_path, filename, path_ids)
+    if not hint:
+        return None
+    aep = hint["episodes"][0]
+    coords = mapping_idx.resolve_episode(tvdb_id=hint["tvdb_id"], tmdb_id=hint["tmdb_id"], imdb_id=hint["imdb_id"],
+                                         season=aep["season"], episode=aep["episode"], media_type="show")
+    if len(coords) != 1:
+        return None
+    aid, etype, ep_nums, src_lbl = coords[0]
+    s_obj = clients.shoko_by_anidb(aid, cache=cache)
+    if not s_obj:
+        return None
+    eps = clients.shoko_list_episodes(s_obj["series_id"], ep_type=etype, cache=cache)
+    hit = [e for e in eps if e["number"] in ep_nums and not e["has_file"]]
+    if len(hit) != len(ep_nums) or not hit:
+        return None
+    lbl = " + ".join(f"{e['type']} {e['number']} - {e['title']}".strip(" -") for e in hit)
+    return {"series_id": s_obj["series_id"], "series_name": s_obj.get("name"), "episode_ids": [e["episode_id"] for e in hit],
+            "anidb_id": None, "range_start": None, "range_end": None, "episode_label": lbl, "confidence": 90,
+            "source": "Path IDs", "meta_flag": "",
+            "reason": f"Not in Sonarr/Radarr yet: folder ID + S{aep['season']:02d}E{aep['episode']:02d} map exactly to AniDB #{aid} ({src_lbl})"}
+
+
 def _check_runtime_flag(mi, ep_dur_min):
     dur = (mi or {}).get("duration_min")
     if isinstance(dur, (int, float)) and isinstance(ep_dur_min, (int, float)) and ep_dur_min >= 10:
@@ -659,6 +697,11 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
 
     sid = proposal.get("series_id")
     eids = [int(x) for x in (proposal.get("episode_ids") or ([proposal["episode_id"]] if proposal.get("episode_id") else [])) if x is not None]
+    if proposal.get("matched") and eids and (sid is None or not all((int(sid), eid) in valid_eps for eid in eids)):
+        # the model named verified episodes but left out (or garbled) their series: the episodes identify it
+        owners = {s for (s, e) in valid_eps if e in eids}
+        if len(owners) == 1 and all((next(iter(owners)), eid) in valid_eps for eid in eids):
+            sid = next(iter(owners))
     if proposal.get("matched") and sid is not None and eids and all((int(sid), eid) in valid_eps for eid in eids):
         sid = int(sid)
         ep_dt = parser.parse_date(valid_eps[(sid, eids[0])][2])
@@ -1058,6 +1101,8 @@ def run_scan(force_rescan_pending=False):
                         arr_hint["arr_warning"] = arr_warn
                 candidates, id_verified, global_unadded, anilist_hits = gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache=cache)
                 match, did_import = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
+                if match is None and not arr_hint:
+                    match = try_path_match(rel_path, filename, path_ids, mapping_idx, cache=cache)
                 if did_import:
                     pass1_imported = True
                 if match is not None:
