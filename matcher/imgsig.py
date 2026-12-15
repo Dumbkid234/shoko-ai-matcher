@@ -357,6 +357,114 @@ def _resample(vals, cols, rows, x0, y0, x1, y1, gw=GW, gh=GH):
     return out
 
 
+def _gif_lzw(data, min_code, npix):
+    """GIF LZW decoder: palette indices of one frame (at most npix of them)."""
+    clear, end = 1 << min_code, (1 << min_code) + 1
+    size = min_code + 1
+    table = [bytes([i]) for i in range(clear)] + [b"", b""]
+    out = bytearray()
+    prev = None
+    bits = nbits = 0
+    for byte in data:
+        bits |= byte << nbits
+        nbits += 8
+        while nbits >= size:
+            code = bits & ((1 << size) - 1)
+            bits >>= size
+            nbits -= size
+            if code == clear:
+                size, table, prev = min_code + 1, table[:clear + 2], None
+                continue
+            if code == end:
+                return out
+            if code < len(table):
+                entry = table[code]
+                if prev is not None:
+                    table.append(prev + entry[:1])
+            elif prev is not None and code == len(table):
+                entry = prev + prev[:1]
+                table.append(entry)
+            else:
+                raise ImageError("corrupt GIF data")
+            out += entry
+            if len(out) >= npix:
+                return out
+            prev = entry
+            if len(table) == (1 << size) and size < 12:
+                size += 1
+    return out
+
+
+def gif_luma(data, max_side=96):
+    """-> (width, height, cols, rows, values) of the first GIF frame, like png_luma (AniDB still serves some posters
+    as GIF); also sets gif_luma.chroma."""
+    if data[:6] not in (b"GIF87a", b"GIF89a"):
+        raise ImageError("not a GIF")
+    w, h, flags = struct.unpack("<HHB", data[6:11])
+    pos = 13
+    gct = None
+    if flags & 0x80:
+        n = 3 * (2 << (flags & 7))
+        gct, pos = data[pos:pos + n], pos + n
+    while pos < len(data):
+        b = data[pos]
+        if b == 0x21:                                    # extension: skip its sub-blocks
+            pos += 2
+            while pos < len(data) and data[pos]:
+                pos += data[pos] + 1
+            pos += 1
+        elif b == 0x2C:                                  # image descriptor
+            ix, iy, iw, ih, f2 = struct.unpack("<HHHHB", data[pos + 1:pos + 10])
+            pos += 10
+            pal = gct
+            if f2 & 0x80:
+                n = 3 * (2 << (f2 & 7))
+                pal, pos = data[pos:pos + n], pos + n
+            if pal is None:
+                raise ImageError("GIF without a palette")
+            min_code = data[pos]
+            pos += 1
+            lzw = bytearray()
+            while pos < len(data) and data[pos]:
+                lzw += data[pos + 1:pos + 1 + data[pos]]
+                pos += data[pos] + 1
+            idx = _gif_lzw(bytes(lzw), min_code, iw * ih)
+            if f2 & 0x40:                                # interlaced rows: 0,8,16.. then 4,12.. then 2,6.. then 1,3..
+                order = [y for st, sp in ((0, 8), (4, 8), (2, 4), (1, 2)) for y in range(st, ih, sp)]
+                rows_ = {y: k for k, y in enumerate(order)}
+            else:
+                rows_ = None
+            step = max(1, max(w, h) // max_side)
+            cols, rows = -(-w // step), -(-h // step)
+            acc, acb, acr, cnt = ([0.0] * (cols * rows) for _ in range(4))
+            for y in range(0, ih, 1):
+                yy = iy + y
+                if yy % step:
+                    continue
+                src = (rows_[y] if rows_ else y) * iw
+                for x in range(0, iw, 1):
+                    xx = ix + x
+                    if xx % step or src + x >= len(idx):
+                        continue
+                    k = idx[src + x] * 3
+                    if k + 2 >= len(pal):
+                        continue
+                    r, g, bb = pal[k], pal[k + 1], pal[k + 2]
+                    j = (yy // step) * cols + xx // step
+                    if j >= len(acc):
+                        continue
+                    acc[j] += 0.299 * r + 0.587 * g + 0.114 * bb
+                    acb[j] += 128 - 0.168736 * r - 0.331264 * g + 0.5 * bb
+                    acr[j] += 128 + 0.5 * r - 0.418688 * g - 0.081312 * bb
+                    cnt[j] += 1
+            avg = lambda a: [v / c if c else 0.0 for v, c in zip(a, cnt)]
+            gif_luma.chroma = [(cols, rows, avg(acb)), (cols, rows, avg(acr))]
+            return w, h, cols, rows, avg(acc)
+        else:
+            break
+    raise ImageError("GIF without an image")
+
+
 def decode_map(data):
     """-> dict(w, h, cols, rows, vals, chroma=[(cols, rows, vals) for Cb, Cr])."""
     if data[:2] == b"\xff\xd8":
@@ -364,7 +472,10 @@ def decode_map(data):
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         w, h, cols, rows, vals = png_luma(data)
         return {"w": w, "h": h, "cols": cols, "rows": rows, "vals": vals, "chroma": getattr(png_luma, "chroma", [])}
-    raise ImageError("unsupported image format (JPEG/PNG only)")
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        w, h, cols, rows, vals = gif_luma(data)
+        return {"w": w, "h": h, "cols": cols, "rows": rows, "vals": vals, "chroma": getattr(gif_luma, "chroma", [])}
+    raise ImageError("unsupported image format (JPEG/PNG/GIF only)")
 
 
 def _shrink(cols, rows, vals, mc=48, mr=72):

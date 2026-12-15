@@ -210,8 +210,17 @@ def mem_available_gb():
             v = open(p).read().strip()
             if v.isdigit() and int(v) < 1 << 60:
                 cap = int(v) / 1073741824
-                used_p = "/sys/fs/cgroup/memory.current" if p.endswith("memory.max") else "/sys/fs/cgroup/memory/memory.usage_in_bytes"
-                cap -= int(open(used_p).read().strip()) / 1073741824
+                v2 = p.endswith("memory.max")
+                used_p = "/sys/fs/cgroup/memory.current" if v2 else "/sys/fs/cgroup/memory/memory.usage_in_bytes"
+                used = int(open(used_p).read().strip())
+                # page cache (the model files Ollama just read) is counted in the cap but the kernel drops it under
+                # pressure; only memory that can't be reclaimed (anon, shmem) can push the container to an OOM kill
+                try:
+                    st = dict(ln.split() for ln in open("/sys/fs/cgroup/memory.stat" if v2 else "/sys/fs/cgroup/memory/memory.stat"))
+                    used -= int(st.get("file", st.get("total_cache", 0))) - int(st.get("shmem", st.get("total_shmem", 0)))
+                except Exception:
+                    pass
+                cap -= max(used, 0) / 1073741824
             break
         except Exception:
             continue

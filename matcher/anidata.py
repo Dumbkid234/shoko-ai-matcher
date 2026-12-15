@@ -10,10 +10,10 @@ from . import config, db, http_pool
 ANILIST_URL = "https://graphql.anilist.co"
 CACHE_DAYS = 7
 _QUERY = """query ($ids: [Int], $page: Int) { Page(page: $page, perPage: 50) { media(id_in: $ids, type: ANIME) {
-  id format episodes status genres description(asHtml: false) startDate { year month day } title { romaji english }
+  id idMal format episodes status genres description(asHtml: false) startDate { year month day } title { romaji english }
   coverImage { extraLarge large }
   relations { edges { relationType node { id type format startDate { year } title { romaji english } } } } } } }"""
-_SCHEMA = 3   # bump when _QUERY gains fields: older cache entries are refetched
+_SCHEMA = 4   # bump when _QUERY gains fields: older cache entries are refetched
 
 _kometa = {"mtime": None, "by_aid": {}, "aid_by_anilist": {}}
 

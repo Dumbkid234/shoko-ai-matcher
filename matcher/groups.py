@@ -30,6 +30,7 @@ import datetime
 import hashlib
 import json
 import re
+import unicodedata
 import time
 import urllib.parse
 
@@ -147,6 +148,8 @@ _AL_KIND = {"SEQUEL": "strong", "PREQUEL": "strong", "SUMMARY": "strong", "COMPI
 
 AI_MIN_CONF = 75
 AI_MAX_PER_RUN = 40
+SECOND_CHECK = True   # every proposed change is argued against once more before it reaches you
+AI_LOGIC = 2          # bump when the evidence or checks change: every case is decided again
 OWN = -1   # target meaning "a show of its own"
 DEFAULT_PREFS = ("Group like Western TV, one show per universe: series set in the same world and continuity go together "
                  "(all of Macross, all of Lupin, the Gridman universe), with films, OVAs and recaps as specials. Same-cast continuations "
@@ -935,7 +938,7 @@ def _ai_candidates(lib, fixes):
 
 def _ctx_hash(*parts):
     model = config.REASON_MODEL if big_model_wanted() else config.OLLAMA_MODEL   # a new model re-decides every case
-    return hashlib.sha1(json.dumps([preferences(), model, *parts], default=str).encode()).hexdigest()[:16]
+    return hashlib.sha1(json.dumps([preferences(), model, AI_LOGIC, *parts], default=str).encode()).hexdigest()[:16]
 
 
 def _case_hash(lib, sid, cands):
@@ -994,7 +997,7 @@ def _anilist_blurb(lib, sid):
         if al:
             m = anilist_fetch([al]).get(al) or {}
             from .anidata import anilist_related
-            return {"title": anilist_title(m), "format": m.get("format"), "genres": m.get("genres"),
+            return {"title": anilist_title(m), "format": m.get("format"), "genres": m.get("genres"), "mal_id": m.get("idMal"),
                     "about": re.sub(r"<[^>]+>|\s+", " ", m.get("description") or "")[:420],
                     "anilist_relations_all": anilist_related(m)}
     except Exception:
@@ -1097,14 +1100,115 @@ def ranime_watch_order(*names):
     return None
 
 
+_PLOT_HEADS = ("plot", "synopsis", "premise", "story", "overview", "summary")
+
+
+def wikipedia_plot(title):
+    """The plot/premise section of the best-matching English Wikipedia article: what actually happens and to whom,
+    which says more about continuity than the lead's marketing words ('reboot', 'remake')."""
+    def run():
+        qs = urllib.parse.urlencode({"action": "query", "format": "json", "redirects": 1, "generator": "search",
+                                     "gsrsearch": f"{title} anime", "gsrlimit": 1, "prop": "extracts",
+                                     "explaintext": 1, "exsectionformat": "wiki"})
+        pages = (_get_json(f"https://en.wikipedia.org/w/api.php?{qs}").get("query") or {}).get("pages") or {}
+        words = {w for w in _WORD.findall(title.lower()) if w not in _STOP and len(w) > 2}
+        for p in pages.values():
+            t, txt = p.get("title") or "", p.get("extract") or ""
+            if not txt or not words & set(_WORD.findall(t.lower())):
+                continue
+            for m in re.finditer(r"^==+\s*([^=]+?)\s*==+\s*$", txt, re.M):
+                if m.group(1).strip().lower().split()[0] in _PLOT_HEADS:
+                    body = txt[m.end():]
+                    nxt = re.search(r"^==\s*[^=]", body, re.M)
+                    body = re.sub(r"\s+", " ", re.sub(r"^==+.*?==+\s*$", " ", body[:nxt.start()] if nxt else body, flags=re.M)).strip()
+                    if body:
+                        return f"Wikipedia '{t}' ({m.group(1).strip()}): {body[:800]}"
+        return ""
+    return _cached(f"wikiplot:{title.lower()}", run) or None
+
+
+_jikan = {"down_until": 0}
+
+
+def mal_relations(mal_id):
+    """MyAnimeList's related entries (via the free Jikan API): a second, independently curated relation list.
+    When Jikan doesn't answer, it is skipped for an hour instead of slowing every case."""
+    if not mal_id or time.time() < _jikan["down_until"]:
+        return None
+
+    def run():
+        try:
+            data = _get_json(f"https://api.jikan.moe/v4/anime/{int(mal_id)}/relations", timeout=8).get("data") or []
+        except Exception:
+            _jikan["down_until"] = time.time() + 3600
+            raise
+        out = []
+        for r in data:
+            names = [e.get("name") for e in (r.get("entry") or []) if e.get("type") == "anime" and e.get("name")]
+            if names:
+                out.append(f"{r.get('relation')}: {', '.join(names[:4])}")
+        time.sleep(0.5)   # Jikan allows ~3 requests/second
+        return out[:12]
+    return _cached(f"jikan:{int(mal_id)}", run) or None
+
+
+_AL_CAST_Q = "query ($id: Int) { Media(id: $id, type: ANIME) { characters(role: MAIN, perPage: 25) { nodes { name { full } } } } }"
+
+
+def main_cast(sid, lib=None):
+    """Main characters of a series: AniDB's list via Shoko, else AniList's. Names only. Cached 14 days."""
+    def run():
+        rows = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}/Cast", timeout=20) or []
+        out = []
+        for r in rows:
+            ch = r.get("Character") or {}
+            if r.get("RoleDetails") == "Main Character" and ch.get("Name") and ch["Name"] not in out:
+                out.append(ch["Name"])
+        if not out and lib is not None and lib.series.get(sid, {}).get("anilist"):
+            res = http_pool.http_json("POST", "https://graphql.anilist.co", payload={
+                "query": _AL_CAST_Q, "variables": {"id": int(lib.series[sid]["anilist"])}}, timeout=20) or {}
+            nodes = ((((res.get("data") or {}).get("Media") or {}).get("characters") or {}).get("nodes")) or []
+            out = [(n.get("name") or {}).get("full") for n in nodes if (n.get("name") or {}).get("full")]
+            time.sleep(2.1)   # AniList rate limit
+        return out
+    return _cached(f"cast:{int(sid)}", run, days=14) or []
+
+
+def _name_key(n):
+    t = "".join(c for c in unicodedata.normalize("NFKD", (n or "").lower()) if not unicodedata.combining(c))
+    t = t.replace("ou", "o").replace("uu", "u").replace("oo", "o")   # Ryuuguu / Ryūgū / Ryugu
+    return frozenset(w for w in re.findall(r"[a-z0-9]+", t) if len(w) > 1)
+
+
+def cast_overlap(xs, ys, lib=None):
+    """How many of the main characters of the series `xs` are also main characters in `ys`:
+    (shared names, size of xs's main cast). Names are compared word by word, in any order (AniDB writes
+    'Maebara Keiichi', AniList 'Keiichi Maebara'). Same cast = same show under the owner's rules."""
+    a = {}
+    for x in xs:
+        for n in main_cast(x, lib):
+            a.setdefault(_name_key(n), n)
+    b = {_name_key(n) for y in ys for n in main_cast(y, lib)}
+    a.pop(frozenset(), None)
+    return [a[k] for k in a if k in b], len(a)
+
+
+def _overlap_txt(shared, n, name):
+    if not n:
+        return None
+    return f"{len(shared)} of {n} main characters also lead '{name}'" + (f" ({', '.join(shared[:6])})" if shared else "")
+
+
 def sources_status():
     """For the Debug Report: what the AI's outside sources have returned lately (counts only, no content)."""
     out = {"searxng": bool(config.SEARXNG_URL)}
     try:
         with db.db_conn() as c:
             c.execute("CREATE TABLE IF NOT EXISTS web_cache (q TEXT PRIMARY KEY, results_json TEXT NOT NULL, at INTEGER NOT NULL)")
-            for name, pat in (("wikipedia", "wiki:%"), ("ranime_wiki", "ranime:%"), ("web_search", "%")):
-                rows = c.execute("SELECT results_json FROM web_cache WHERE q LIKE ? AND q NOT LIKE 'wiki:%' AND q NOT LIKE 'ranime:%'" if name == "web_search"
+            for name, pat in (("wikipedia", "wiki:%"), ("wikipedia_plot", "wikiplot:%"), ("myanimelist_jikan", "jikan:%"),
+                              ("anidb_cast", "cast:%"), ("ranime_wiki", "ranime:%"), ("web_search", "%")):
+                rows = c.execute("SELECT results_json FROM web_cache WHERE q LIKE ? AND q NOT LIKE 'wiki%' AND q NOT LIKE 'ranime:%' "
+                                 "AND q NOT LIKE 'jikan:%' AND q NOT LIKE 'cast:%'" if name == "web_search"
                                  else "SELECT results_json FROM web_cache WHERE q LIKE ?", (pat,)).fetchall()
                 failed = sum(1 for r in rows if '"_failed"' in r["results_json"])
                 empty = sum(1 for r in rows if r["results_json"] in ("[]", "{}", "null"))
@@ -1119,9 +1223,13 @@ def outside_sources(lib, sid, gid=None):
     out = {}
     names = [lib.series[sid]["name"]] + ([lib.gname(gid)] if gid and lib.named(gid) else [])
     try:
-        w = wikipedia_intro(re.sub(r"\s*\(\d{4}\)$", "", names[0]))
+        base = re.sub(r"\s*\(\d{4}\)$", "", names[0])
+        w = wikipedia_intro(base)
         if w:
             out["wikipedia"] = w
+        pl = wikipedia_plot(base)
+        if pl:
+            out["wikipedia_plot"] = pl
         r = ranime_watch_order(*names)
         if r:
             out["ranime_watch_order"] = r
@@ -1185,6 +1293,26 @@ def _case_context(lib, sid, kind, cands, why, split, cache=None):
     b = _anilist_blurb(lib, sid)
     if b:
         ctx["anilist"] = b
+        mr = mal_relations(b.pop("mal_id", None))
+        if mr:
+            ctx["myanimelist_relations"] = mr
+    try:
+        mc = main_cast(sid, lib)
+        if mc:
+            strand = list(split) if split and sid in split else [sid]
+            cur = S[sid]["group"]
+            ctx["main_cast"] = mc[:8]
+            ov = {}
+            rest = [y for y in lib.members.get(cur, ()) if y not in strand]
+            if rest:
+                ov["current_show"] = _overlap_txt(*cast_overlap(strand, rest, lib), lib.gname(cur))
+            for g in cands[:5]:
+                ov[f"candidate {g}"] = _overlap_txt(*cast_overlap(strand, lib.members.get(g, ()), lib), lib.gname(g))
+            ov = {k: v for k, v in ov.items() if v}
+            if ov:
+                ctx["cast_overlap"] = ov
+    except Exception as e:
+        config.diag_log("GROUPS", f"cast data unavailable: {str(e)[:120]}")
     w = _web(lib, sid, cache)
     if w:
         ctx["web"] = w
@@ -1203,6 +1331,12 @@ _PRINCIPLES = (
     "'wikipedia' is the article's opening (it usually says outright: sequel, spin-off, remake, same universe); 'ranime_watch_order' is "
     "r/anime's human-curated watch order for the franchise (entries listed in one order belong together; entries it lists as separate "
     "or optional are their own show).\n"
+    "CAST (most reliable test of the owner's same-cast rule): 'main_cast' and 'cast_overlap' come from AniDB's character lists. "
+    "A series whose main characters are mostly the same as a show's continues that show, even when marketed as a 'reboot', "
+    "'new project' or listed as an 'alternative' (Higurashi Gou continues Kai with the same leads); a different lead means a "
+    "spin-off or a separate show. Only a retelling of the same story from the start (a true remake: Fruits Basket 2019) is "
+    "separate despite the same cast. 'wikipedia_plot' says what happens and to whom; 'myanimelist_relations' is MyAnimeList's "
+    "own relation list (a second opinion next to AniDB and AniList).\n"
     "RELATION GLOSSARY (AniDB): sequel/prequel = direct continuation; side story = happens during the parent's story; same setting = same "
     "world/timeline, different characters (same universe); alternative setting = same characters, different world/timeline (alternate "
     "universe); alternative version = same characters and setting, story told again differently (remake/version/route); character/other "
@@ -1434,6 +1568,56 @@ def _move_check(lib, x, src, tgt, rules=None):
     return None
 
 
+_SEPARATE_CATS = {"spinoff", "remake", "altuniverse", "setting", "crossover", "newshow"}
+
+
+def _cast_blocks_split(lib, strand, rest):
+    """Same main cast as the rest of the show and nothing in the data calling it a spin-off, remake, alternate
+    universe or other show: it continues that show (the owner's same-cast rule), whatever the marketing says."""
+    try:
+        shared, n = cast_overlap(strand, rest, lib)
+    except Exception:
+        return None
+    if n < 2 or len(shared) < 2 or len(shared) / n < 0.75:
+        return None
+    cats = set()
+    for x in strand:
+        for y in rest:
+            cats |= _pair_cats(lib, x, y)
+            if lib.al_spinoff(x, y):
+                cats.add("spinoff")
+    if cats & _SEPARATE_CATS:
+        return None
+    return f"same main cast as the rest of the show ({len(shared)} of {n}: {', '.join(shared[:5])}); your rule: same cast = same show"
+
+
+def _cast_blocks_move(lib, x, src, tgt):
+    """Moving a series away from the show its main characters lead, into one they don't."""
+    try:
+        here, n = cast_overlap([x], [y for y in lib.members.get(src, ()) if y != x], lib)
+        there, _n = cast_overlap([x], lib.members.get(tgt, ()), lib)
+    except Exception:
+        return None
+    if n >= 2 and len(here) >= 2 and len(here) / n >= 0.75 and len(there) < len(here):
+        return f"its main characters lead its current show '{lib.gname(src)}' ({len(here)} of {n}), not '{lib.gname(tgt)}' ({len(there)})"
+    return None
+
+
+def _second_check(ctx, v, about=None):
+    """Devil's advocate: before a change reaches the owner, the model argues the strongest case against it with the
+    same data and rules. The change stands only if it survives."""
+    what = ("make it a separate show" if v["action"] == "own" else
+            f"move it into group {v['target']}" + next((f" ('{c['name']}')" for c in ctx.get("candidates", []) if c.get("group_id") == v["target"]), ""))
+    j = _chat(_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n"
+              f"A first reviewer proposed to {what} for '{ctx.get('series')}', because: {v.get('reason')} (evidence: {v.get('evidence')}).\n"
+              "Your job: argue the strongest case AGAINST that change using only DATA and the owner's rules (especially main "
+              "cast and continuity), then decide whether the change still holds.\n"
+              'Respond ONLY with JSON: {"against": "the strongest counter-argument", "holds": true|false, "confidence": 0-100}', predict=320)
+    holds = j.get("holds")
+    holds = holds if isinstance(holds, bool) else str(holds).lower() in ("true", "yes", "1")
+    return holds, str(j.get("against") or "")[:240], max(0, min(100, int(j.get("confidence") or 0)))
+
+
 def _gate(lib, sid, v, cands, split):
     """Hard checks on a model verdict: it may not act on links the data doesn't have."""
     S = lib.series
@@ -1441,7 +1625,7 @@ def _gate(lib, sid, v, cands, split):
         if v["target"] not in cands:
             v.update(action="keep", blocked="picked a collection outside the candidates")
         else:
-            why = _move_check(lib, sid, S[sid]["group"], v["target"])
+            why = _move_check(lib, sid, S[sid]["group"], v["target"]) or _cast_blocks_move(lib, sid, S[sid]["group"], v["target"])
             if why:
                 v.update(action="keep", blocked=why)
     elif v["action"] == "own":
@@ -1450,8 +1634,9 @@ def _gate(lib, sid, v, cands, split):
         else:
             rest = [y for y in lib.members.get(S[sid]["group"], ()) if y not in split]
             why = _split_blocker(lib, split, rest)
+            why = f"it is continuity with the rest of the show ({why})" if why else _cast_blocks_split(lib, split, rest)
             if why:
-                v.update(action="keep", blocked=f"it is continuity with the rest of the show ({why})")
+                v.update(action="keep", blocked=why)
     elif v["action"] != "keep":
         v["action"] = "keep"
     return v
@@ -1480,7 +1665,13 @@ def ai_review():
             try:
                 about = ([sid] + list(split or []), [lib.gname(lib.series[sid]["group"])] + [lib.gname(g) for g in cl],
                          " ".join([lib.series[sid]["name"]] + [lib.gname(g) for g in cl]))
-                v = _gate(lib, sid, _ask_case(_case_context(lib, sid, kind, cl, why, split, rc), about), cl, split)
+                ctx = _case_context(lib, sid, kind, cl, why, split, rc)
+                v = _gate(lib, sid, _ask_case(ctx, about), cl, split)
+                if v["action"] != "keep" and SECOND_CHECK:
+                    holds, against, conf = _second_check(ctx, v, about)
+                    v["second_check"] = {"holds": holds, "against": against, "confidence": conf}
+                    if not holds:
+                        v.update(action="keep", blocked=f"second check: {against}")
                 v["kind"] = kind
                 v["model"] = _model_note["used"]
                 with db.db_conn() as c:
