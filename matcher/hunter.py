@@ -295,6 +295,13 @@ def hunt_sonarr(budget, now, report):
                 why = "Sonarr rejected: " + "; ".join(rej)[:200]
             if cands and not tries and not pushed:
                 why = f"{len(cands)} release(s) found, but Sonarr maps none of them to this episode"
+            if config.HUNT_DRY_RUN and not pushed:
+                report.setdefault("audit", []).append({
+                    "item": label, "why": why, "queries": names, "results": len(results), "named_show": len(mine),
+                    "covering": len(cands), "sample_named": [r["title"] for r in mine[:6]],
+                    "sample_unnamed": [r.get("title") for r in results if r not in mine][:4],
+                    "abs": ep.get("absoluteEpisodeNumber"), "season": ep.get("seasonNumber"), "episode": ep.get("episodeNumber"),
+                    "ep_title": ep.get("title")})
             _log(key, label, now, pushed, why)
             (report["sent"] if pushed else report["missed"]).append(f"{label}: {pushed or why}")
             if pushed:
@@ -390,6 +397,10 @@ def hunt_radarr(budget, now, report):
             why = "Radarr rejected: " + "; ".join(rej)[:200]
         if cands and not tries and not pushed:
             why = f"{len(cands)} release(s) found, but Radarr maps none of them to this movie"
+        if config.HUNT_DRY_RUN and not pushed:
+            report.setdefault("audit", []).append({
+                "item": label, "why": why, "queries": names, "results": len(results), "covering": len(cands),
+                "sample": [r.get("title") for r in results][:8]})
         _log(key, label, now, pushed, why)
         (report["sent"] if pushed else report["missed"]).append(f"{label}: {pushed or why}")
     return budget
@@ -422,7 +433,13 @@ def run(force=False):
     msg = (f"Release Hunter: searched {len(report['searched'])} show(s)/movie(s), sent {len(report['sent'])} release(s)"
            + (f", {len(report['errors'])} error(s)" if report["errors"] else ""))
     config.diag_log("HUNT", msg + (" | sent: " + " | ".join(report["sent"][:10]) if report["sent"] else ""))
-    db.set_setting("hunt_last_report", json.dumps(report, ensure_ascii=False)[:20000])
+    db.set_setting("hunt_last_report", json.dumps({k: v for k, v in report.items() if k != "audit"}, ensure_ascii=False)[:20000])
+    if report.get("audit"):
+        try:
+            with open("/tmp/hunt_audit.json", "w") as fh:
+                json.dump(report["audit"], fh, ensure_ascii=False)
+        except OSError:
+            pass
     return not report["errors"], msg
 
 
