@@ -11,6 +11,7 @@ own quality profile and custom formats (Recyclarr / TRaSH): a pushed release tha
 Indexer API limits are respected with a search budget per run and a growing cooldown per item.
 """
 import json
+import re as _re
 import time
 import urllib.parse
 
@@ -87,17 +88,29 @@ def _queries(names):
 
 
 def _main_titles(tvdb_id=None, tmdb_id=None, movie=False):
-    """AniDB main (romaji) titles for the item, from Shoko."""
-    names = []
+    """AniDB main (romaji) titles for the item, from Shoko: the TV entry (most episodes) first for a series."""
+    found = []
     try:
         aids = mappings.MAPPINGS.lookup(tvdb_id=tvdb_id, tmdb_id=tmdb_id, media_type="movie" if movie else "show")
-        for aid in aids[:2]:
-            a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}", timeout=10)
+        for aid in aids[:4]:
+            try:
+                a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}", timeout=10)
+            except Exception:
+                continue
             if a.get("Title"):
-                names.append(a["Title"])
+                tv = str(a.get("Type") or "").lower() in ("tv", "tvseries", "web")
+                found.append(((0 if movie else (not tv, -int(a.get("EpisodeCount") or 0))), a["Title"]))
     except Exception:
         pass
-    return names
+    return [t for _, t in sorted(found, key=lambda x: x[0])]
+
+
+def _short_title(title):
+    """'Area 88 Act II: The Requirements of Wolves' -> 'Area 88 Act II'; plain words, for a broader search."""
+    head = _re.split(r"\s*[:\-–—]\s+", title or "", maxsplit=1)[0]
+    head = _re.sub(r"[^\w\s]", " ", head)
+    head = _re.sub(r"\s+", " ", head).strip()
+    return head if len(head.split()) >= 2 and head.lower() != (title or "").lower() else ""
 
 
 def _push(arr, release, extra):
@@ -113,8 +126,6 @@ def _push(arr, release, extra):
 
 
 # ------------------------------------------------------------------------------------------------ Sonarr
-import re as _re
-
 _RE_RANGE = _re.compile(r"(?:^|[\s(\[#_.-])(\d{1,4})\s*(?:-|~|to)\s*(\d{1,4})(?:\s*(?:fin|end|complete))?(?=$|[\s)\]_.])", _re.I)
 _RE_SEASON_ONLY = _re.compile(r"\b(?:S|Season\s*)(\d{1,2})\b(?!\s*E\d)", _re.I)
 _RE_MULTI_SEASON = _re.compile(r"\bS\d{1,2}\s*(?:\+|-|~|&)\s*S?\d{1,2}\b|\bseasons?\s*\d+\s*(?:-|~|&|and)\s*\d+", _re.I)
@@ -163,6 +174,26 @@ def _covers(rel_title, ep):
     # a whole-season pack ("S02", "Season 2") without any episode numbers
     m = _RE_SEASON_ONLY.search(rel_title)
     return bool(m and int(m.group(1)) == s)
+
+
+_RE_REGULAR_EP = _re.compile(r"\bS0*[1-9]\d?E\d{1,4}\b", _re.I)
+SPECIAL_QUERIES = 3           # specials searched by their own title, per series per run
+
+
+def _special_words(ep):
+    return audit._title_tokens(ep.get("title") or "")
+
+
+def _special_match(rel_title, ep, named):
+    """A special (S00) is released under its own title, not S00Exx: the release must contain that title (2+
+    distinctive words when it also names the show, 3+ and nearly all of them when it doesn't) and not be a regular
+    episode."""
+    words = _special_words(ep)
+    if len(words) < 2 or _RE_REGULAR_EP.search(rel_title):
+        return False
+    rel = audit._title_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
+    hit = len(words & rel) / len(words)
+    return hit >= 0.75 if named else (len(words) >= 3 and hit >= 0.9)
 
 
 def _sonarr_maps_to(rel_title, series_id, ep_ids):
@@ -239,7 +270,7 @@ def hunt_sonarr(budget, now, report):
         series = eps[0][1].get("series") or {}
         title = series.get("title") or ""
         tgt = lib.get(title) or {"title": title, "alt_titles": [], "tvdb_id": series.get("tvdbId")}
-        names = _queries(_main_titles(tvdb_id=series.get("tvdbId")) + [title])
+        names = _queries([title] + _main_titles(tvdb_id=series.get("tvdbId")))
         results = []
         for qn in names:
             if budget <= 0:
@@ -249,12 +280,28 @@ def hunt_sonarr(budget, now, report):
                 results += _prowlarr_search(qn)
             except Exception as ex:
                 report["errors"].append(f"Prowlarr search '{qn}': {str(ex)[:80]}")
-        seen, mine = set(), []
+        # specials are released under their own title: search a few of them by it
+        n_sp = 0
+        for kind, ep in eps:
+            if ep.get("seasonNumber") == 0 and kind == "missing" and len(_special_words(ep)) >= 2 and n_sp < SPECIAL_QUERIES and budget > 0:
+                n_sp += 1
+                budget -= 1
+                qn = _re.sub(r"[^\w\s]", " ", ep.get("title") or "").strip()
+                try:
+                    results += _prowlarr_search(qn)
+                    names = names + [qn]
+                except Exception as ex:
+                    report["errors"].append(f"Prowlarr search '{qn}': {str(ex)[:80]}")
+        seen, mine, usable = set(), [], []
         for r in results:
             t = r.get("title") or ""
-            if t and t not in seen and (r.get("downloadUrl") or r.get("magnetUrl")) and (audit.release_title_score(t, tgt) or 0) >= 0.5:
-                seen.add(t)
+            if not t or t in seen or not (r.get("downloadUrl") or r.get("magnetUrl")):
+                continue
+            seen.add(t)
+            usable.append(r)
+            if (audit.release_title_score(t, tgt) or 0) >= 0.5:
                 mine.append(r)
+        mine_ids = {id(r) for r in mine}
         seadex = _seadex_groups(tvdb_id=series.get("tvdbId"))
         report["searched"].append(title)
         covered = set()
@@ -263,7 +310,12 @@ def hunt_sonarr(budget, now, report):
                 continue
             key = f"sonarr:ep:{ep['id']}"
             label = f"{title} S{int(ep['seasonNumber']):02d}E{int(ep['episodeNumber']):02d}" + (" (upgrade)" if kind == "cutoff" else "")
-            cands = sorted((r for r in mine if _covers(r["title"], ep) and (r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0)),
+            special = ep.get("seasonNumber") == 0
+            if special:
+                pool = [r for r in usable if _special_match(r["title"], ep, id(r) in mine_ids)]
+            else:
+                pool = [r for r in mine if _covers(r["title"], ep)]
+            cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
                            key=lambda r: _rank(r, seadex), reverse=True)
             pushed, why, sent_title = None, "nothing found on your indexers", ""
             tries = 0
@@ -276,10 +328,11 @@ def hunt_sonarr(budget, now, report):
                 if not _sonarr_maps_to(r["title"], sid, [int(ep["id"])]):
                     # Sonarr can't read this name, or reads it as another series: offer it under a clean name, but only
                     # when the release itself names exactly this one episode (a clean name never invents numbers)
-                    if not _explicit_single(r["title"], ep):
+                    if not (special or _explicit_single(r["title"], ep)):
                         continue
-                    clean = _clean_title(r["title"], title, ep["seasonNumber"], ep["episodeNumber"])
-                    if not _sonarr_maps_to(clean, sid, [int(ep["id"])]):
+                    clean = next((c for c in (_clean_title(r["title"], nm, ep["seasonNumber"], ep["episodeNumber"]) for nm in names[:2])
+                                  if _sonarr_maps_to(c, sid, [int(ep["id"])])), None)
+                    if not clean:
                         continue
                     send = dict(r, title=clean)
                 tries += 1
@@ -347,7 +400,7 @@ def hunt_radarr(budget, now, report):
             break
         key, title, year = f"radarr:movie:{m['id']}", m.get("title") or "", m.get("year")
         label = f"{title} ({year})" + (" (upgrade)" if kind == "cutoff" else "")
-        names = _queries(_main_titles(tmdb_id=m.get("tmdbId"), movie=True) + [title])
+        names = _queries([title] + _main_titles(tmdb_id=m.get("tmdbId"), movie=True))
         tgt = {"title": title, "alt_titles": [a.get("title") for a in m.get("alternateTitles") or [] if a.get("title")] + names, "tvdb_id": None}
         results = []
         for qn in names:
@@ -358,6 +411,14 @@ def hunt_radarr(budget, now, report):
                 results += _prowlarr_search(qn, movie=True)
             except Exception as ex:
                 report["errors"].append(f"Prowlarr search '{qn}': {str(ex)[:80]}")
+        short = _short_title(title)
+        if not results and short and budget > 0:
+            budget -= 1
+            try:
+                results += _prowlarr_search(short, movie=True)
+                names = names + [short]
+            except Exception as ex:
+                report["errors"].append(f"Prowlarr search '{short}': {str(ex)[:80]}")
         report["searched"].append(label)
         seadex = _seadex_groups(tmdb_id=m.get("tmdbId"), movie=True)
         cands, seen = [], set()
