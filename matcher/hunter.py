@@ -139,6 +139,30 @@ def _sonarr_maps_to(rel_title, series_id, ep_ids):
     return bool(got) and set(ep_ids) <= got
 
 
+_RE_TECH = None
+
+
+def _tech_tail(rel_title):
+    """The quality/source/codec part of a release name (what custom formats score), without its show title."""
+    import re
+    global _RE_TECH
+    if _RE_TECH is None:
+        _RE_TECH = re.compile(r"(?i)\b(?:\d{3,4}p|2160p|4k|uhd|bd(?:rip)?|blu-?ray|remux|web(?:-?dl|rip)?|hdtv|dvd(?:rip)?|amzn|nf|cr|dsnp|"
+                              r"hevc|x26[45]|h[ .]?26[45]|av1|10-?bit|8-?bit|hdr\d*|dv|flac|aac[\d.]*|ddp?[\d.]*|e?ac3|opus|truehd|dts[\w-]*|"
+                              r"dual[ .-]?audio|multi(?:-?subs?)?|msubs|jpn|eng|v\d)\b")
+    text = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", rel_title)   # dots between words go, "DDP2.0" / "H.264" stay
+    return " ".join(dict.fromkeys(m.group(0) for m in _RE_TECH.finditer(text)))
+
+
+def _clean_title(rel_title, show_title, season=None, episode=None):
+    """The same release under a name Sonarr/Radarr can't misread: their own show title + SxxEyy (or year) + the
+    original's group and quality tags."""
+    grp = parser.parse_anime_filename(rel_title).get("group") or ""
+    num = (f"S{int(season):02d}E{int(episode):02d}" if episode is not None else f"S{int(season):02d}") if season is not None else ""
+    parts = [f"[{grp}]" if grp else "", show_title, f"- {num} -" if num else "-", _tech_tail(rel_title)]
+    return " ".join(x for x in parts if x).strip(" -")
+
+
 def _sonarr_wanted():
     items = []
     for kind, path in (("missing", "/api/v3/wanted/missing"), ("cutoff", "/api/v3/wanted/cutoff")):
@@ -206,15 +230,21 @@ def hunt_sonarr(budget, now, report):
             for r in cands:
                 if tries >= PUSH_TRIES:
                     break
+                send = r
                 if not _sonarr_maps_to(r["title"], sid, [int(ep["id"])]):
-                    continue
+                    # Sonarr can't read this name, or reads it as another series: offer it under a clean name
+                    clean = _clean_title(r["title"], title, ep["seasonNumber"], ep["episodeNumber"])
+                    if not _sonarr_maps_to(clean, sid, [int(ep["id"])]):
+                        continue
+                    send = dict(r, title=clean)
                 tries += 1
                 if not config.HUNT_DRY_RUN:
-                    ok, rej = _push("sonarr", r, {"tvdbId": series.get("tvdbId")})
+                    ok, rej = _push("sonarr", send, {"tvdbId": series.get("tvdbId")})
                 else:
                     ok, rej = True, []
                 if ok:
-                    pushed, why = r["title"], "sent to Sonarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
+                    pushed = send["title"] + (f"  (released as: {r['title']})" if send is not r else "")
+                    why = "sent to Sonarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
                     break
                 why = "Sonarr rejected: " + "; ".join(rej)[:200]
             if cands and not tries and not pushed:
@@ -294,16 +324,22 @@ def hunt_radarr(budget, now, report):
         for r in cands:
             if tries >= PUSH_TRIES:
                 break
-            try:
-                p = http_pool.arr_req("radarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(r['title'])}", timeout=30) or {}
-            except Exception:
-                continue
-            if int(((p.get("movie") or {}).get("id")) or 0) != int(m["id"]):
+            send = None
+            for t_try in (r["title"], f"{_clean_title(r['title'], title)} {year or ''}".strip()):
+                try:
+                    p = http_pool.arr_req("radarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(t_try)}", timeout=30) or {}
+                except Exception:
+                    continue
+                if int(((p.get("movie") or {}).get("id")) or 0) == int(m["id"]):
+                    send = r if t_try == r["title"] else dict(r, title=t_try)
+                    break
+            if not send:
                 continue
             tries += 1
-            ok, rej = (True, []) if config.HUNT_DRY_RUN else _push("radarr", r, {"tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId")})
+            ok, rej = (True, []) if config.HUNT_DRY_RUN else _push("radarr", send, {"tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId")})
             if ok:
-                pushed, why = r["title"], "sent to Radarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
+                pushed = send["title"] + (f"  (released as: {r['title']})" if send is not r else "")
+                why = "sent to Radarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
                 break
             why = "Radarr rejected: " + "; ".join(rej)[:200]
         if cands and not tries and not pushed:
