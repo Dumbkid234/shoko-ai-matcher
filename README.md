@@ -153,6 +153,8 @@ Click **Test**, then **Save**.
   - Anything else is a matter of taste and goes to the AI, which is given these rules plus your own preferences.
   - The AI's reference material: AniDB/AniList relations (with a glossary of what each relation means), TVDB via Sonarr, the opening of the English Wikipedia article (fetched directly; no SearXNG needed), r/anime's curated watch-order wiki when Reddit allows it, and SearXNG results limited to trusted anime sites. Everything is cached for 30 days; a source that fails is retried the next day. The Debug Report shows each source's status under `groups.sources`.
 - **Posters:** finds larger copies of the AniDB poster (TMDB/AniList), applies strong matches and pushes them to Jellyfin.
+  - *Textless first:* TMDB tags posters that carry a title logo with the logo's language; untagged ones are clean artwork. A clean copy always wins, a copy with a logo is only used when no clean one exists, and is swapped automatically once one turns up.
+  - *Unique per season:* only copies of each entry's own AniDB artwork are applied automatically. Different artwork is offered for review only when it is provably that entry's: a TMDB season poster (not Specials) whose episode count matches, never a show-wide image every season shares, never one another entry already uses.
 - **Approved / AniDB Upgraded / Manual Links / Ignored:** the full audit trail, with 1-click Undo Link and graduation tracking.
 
 ---

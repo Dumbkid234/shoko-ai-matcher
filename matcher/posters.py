@@ -10,6 +10,14 @@ greyscale/sepia or recoloured copy of the same layout doesn't count):
   0.72 .. 0.90                                     -> suggestion with both images side by side
   below 0.72                                       -> different artwork, ignored
 
+Text: TMDB tags posters that carry a title logo with the logo's language (ja/en/zh...); untagged ones are clean
+artwork. A textless copy always wins; one with a logo is only used when no clean copy of the same art exists, and is
+swapped for a clean one as soon as one turns up.
+
+Alternative artwork (review only, never automatic): a different, larger, textless poster that is provably unique to
+that entry: a TMDB SEASON poster (not 'Specials') whose season matches the entry's episode count, never one of the
+show-wide images every season shares (Monogatari), and never an image another entry already uses.
+
 Applying sets Shoko's preferred poster (Shokofin passes the preferred image to Jellyfin) and refreshes that
 item's images in Jellyfin. Undo restores the previous poster. A poster you picked yourself is never touched.
 Works with Shoko v5 (preferred image = ID + Source) and v6 (image UIDs; AniList covers can be uploaded).
@@ -40,6 +48,12 @@ def _ensure_tables():
 
 
 # ------------------------------------------------------------------------------------------- Shoko I/O
+def has_text(img):
+    """TMDB tags a poster with the language of its title logo; untagged = clean artwork."""
+    lang = str((img or {}).get("lang") or "").strip().lower()
+    return lang not in ("", "none", "null", "xx", "zxx")
+
+
 def _norm_image(p):
     """Shoko v5 and v6 image DTOs -> one shape."""
     src = str(p.get("Source") or "")
@@ -117,14 +131,15 @@ def _anilist_cover(aid):
     return None
 
 
-def assess(sid, aid=None, v6_hint=None):
-    """-> (status, detail). status: candidate | none | custom | no_anidb | error."""
+def assess(sid, aid=None, v6_hint=None, ours=None):
+    """-> (status, detail). status: candidate | none | custom | no_anidb | error.
+    ours: the key of a poster this app applied (re-checking it for a textless copy is not 'custom')."""
     imgs = [i for i in series_posters(sid) if not i["disabled"]]
     ref = next((i for i in imgs if i["source"].lower() == "anidb"), None)
     if not ref:
         return "no_anidb", {"note": "no AniDB poster in Shoko"}
     pref = next((i for i in imgs if i["preferred"]), None)
-    if pref and pref["key"] != ref["key"]:
+    if pref and pref["key"] != ref["key"] and pref["key"] != ours:
         return "custom", {"note": f"you already use a {pref['source']} poster", "current": pref["key"]}
     ref_url = _probe_url(ref)
     rs = _sig(ref_url)
@@ -148,7 +163,7 @@ def assess(sid, aid=None, v6_hint=None):
                 big = _sig(c["url"])
                 w, h = big["w"], big["h"]
             gain = round((w or 0) / ref_w, 2) if w and ref_w else None
-            scored.append({"key": c["key"], "source": c["source"], "w": w, "h": h, "lang": c.get("lang"), "sim": sim, "gain": gain,
+            scored.append({"key": c["key"], "source": c["source"], "w": w, "h": h, "lang": c.get("lang"), "text": has_text(c), "sim": sim, "gain": gain,
                            "colour": det.get("colour"), "colour_mismatch": det.get("colour_mismatch"),
                            "url": c.get("url") or c.get("remote") or c.get("shoko_path"), "probe": url, "upload": bool(c.get("upload")),
                            "preview": (_tmdb_thumb(c, "w342") if not c.get("upload") else c.get("probe")) or url,
@@ -157,17 +172,74 @@ def assess(sid, aid=None, v6_hint=None):
         except Exception as ex:
             scored.append({"key": c["key"], "source": c["source"], "error": str(ex)[:120]})
     good = [s for s in scored if "sim" in s and s["sim"] >= REVIEW_SIM and (s["gain"] or 0) >= MIN_GAIN]
+    try:
+        uniq = unique_alternatives(sid, imgs, ref_w, {s["key"] for s in good}) if v6 else []
+    except Exception as ex:
+        uniq = []
+        config.diag_log("POSTERS", f"alternative artwork lookup failed for series {sid}: {str(ex)[:120]}")
     detail = {"ref": {"key": ref["key"], "w": ref_w, "h": ref_h, "probe": ref_url, "id": ref.get("id"), "source": ref["source"]},
               "current": pref["key"] if pref else None, "v6": bool(v6),
               "checked": sorted(({k: s.get(k) for k in ("source", "w", "sim", "lang", "colour", "colour_mismatch", "error") if s.get(k) is not None}
                                  for s in scored), key=lambda s: -(s.get("sim") or -1))[:8]}
+    if uniq:
+        detail["unique_alts"] = uniq
     if not good:
+        if uniq:   # no larger copy of the same art, but unique clean artwork to review
+            detail["best"], detail["alternatives"] = uniq[0], uniq[1:3]
+            return "candidate", detail
         return "none", detail
-    # same artwork first, then a language-neutral/Japanese version (same text as the AniDB scan), then resolution
-    lang_rank = lambda s: 0 if (s.get("lang") or "").lower() in ("", "ja", "xx", "none") else 1
-    good.sort(key=lambda s: (s["sim"] < AUTO_SIM, lang_rank(s), -(s["w"] or 0), -s["sim"]))
+    # same artwork first, then a clean (textless) copy over one with a title logo, then resolution
+    good.sort(key=lambda s: (s["sim"] < AUTO_SIM, s.get("text", False), -(s["w"] or 0), -s["sim"]))
     detail["best"], detail["alternatives"] = good[0], good[1:4]
+    if detail["best"].get("text") and uniq:
+        detail["alternatives"] = (good[1:3] + uniq)[:4]
     return "candidate", detail
+
+
+def _used_elsewhere(sid):
+    """Image keys/URLs already applied to OTHER entries (an alternative must not repeat another season's poster)."""
+    used = set()
+    with db.db_conn() as c:
+        for r in c.execute("SELECT series_id, detail_json FROM poster_upgrades WHERE status='applied'"):
+            if r["series_id"] != int(sid):
+                a = (json.loads(r["detail_json"]).get("applied") or {})
+                used |= {a.get("key"), a.get("url")} - {None}
+    return used
+
+
+def unique_alternatives(sid, imgs, ref_w, same_art_keys):
+    """Different artwork that is provably this entry's own: textless, >= MIN_GAIN larger, from a TMDB season (not
+    Specials) whose episode count matches the entry, not among the show-wide images, not used by another entry."""
+    seasons = [s for s in (http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}/TMDB/Season", timeout=20) or [])
+               if int(s.get("SeasonNumber") or 0) > 0]
+    if not seasons:
+        return []
+    ser = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}", timeout=20) or {}
+    eps = ((ser.get("Sizes") or {}).get("Total") or {}).get("Episodes")
+    if not eps:
+        return []
+    by_key = {i["key"]: i for i in imgs}
+    shared, used, out = set(), _used_elsewhere(sid), []
+    for show_id in {s.get("ShowID") for s in seasons if s.get("ShowID")}:
+        js = http_pool.shoko_req("GET", f"/api/v3/TMDB/Show/{int(show_id)}/Images{_remote_param['q']}", timeout=20) or {}
+        shared |= {_norm_image(p)["key"] for p in (js.get("Posters") or [])}
+    for s in seasons:
+        if abs(int(s.get("EpisodeCount") or 0) - int(eps)) > 1:
+            continue   # this TMDB season is not (only) this entry
+        js = http_pool.shoko_req("GET", f"/api/v3/TMDB/Season/{s['ID']}/Images{_remote_param['q']}", timeout=20) or {}
+        for p in (js.get("Posters") or []):
+            img = _norm_image(p)
+            k = img["key"]
+            if k in shared or k in same_art_keys or k not in by_key or has_text(img) or img.get("disabled"):
+                continue
+            if k in used or img.get("remote") in used or not img.get("w") or img["w"] < (ref_w or 400) * MIN_GAIN:
+                continue
+            out.append({"key": k, "source": "TMDB season", "season": s.get("Title"), "w": img["w"], "h": img.get("h"), "lang": None,
+                        "text": False, "alt": True, "sim": None, "gain": round(img["w"] / (ref_w or 400), 2),
+                        "url": img.get("remote") or img.get("shoko_path"), "probe": _probe_url(img),
+                        "preview": _tmdb_thumb(img, "w342") or _probe_url(img), "available": img.get("available", True), "v6": True})
+    out.sort(key=lambda a: -(a["w"] or 0))
+    return out[:3]
 
 
 # --------------------------------------------------------------------------------------------- scan
@@ -189,7 +261,19 @@ def scan(batch=None, auto=None):
            or (seen[sid]["status"] not in ("applied", "dismissed") and now - (seen[sid]["checked_at"] or 0) > RECHECK_DAYS * 86400)]
     due.sort(key=lambda x: (seen.get(x, {}).get("checked_at") or 0, x))
     todo = due[:batch]
-    counts = {"candidate": 0, "none": 0, "custom": 0, "no_anidb": 0, "error": 0, "applied": 0}
+    counts = {"candidate": 0, "none": 0, "custom": 0, "no_anidb": 0, "error": 0, "applied": 0, "cleaned": 0}
+    # posters this app applied that carry a title logo: look for a clean copy (once, then every RECHECK_DAYS)
+    with db.db_conn() as c:
+        texty = [r["series_id"] for r in c.execute("SELECT series_id, detail_json, checked_at FROM poster_upgrades WHERE status='applied'")
+                 if r["series_id"] in series and has_text(json.loads(r["detail_json"]).get("applied"))
+                 and (not json.loads(r["detail_json"]).get("text_checked") or now - (r["checked_at"] or 0) > RECHECK_DAYS * 86400)]
+    for n, sid in enumerate(texty[:batch], 1):
+        if n % 10 == 1:
+            config.set_state(progress=f"Posters: looking for clean copies {n}/{min(batch, len(texty))}")
+        try:
+            counts["cleaned"] += int(make_textless(sid, series[sid][1], auto=auto))
+        except Exception as ex:
+            print(f"[WARN] Posters: clean-copy check failed for {series[sid][0]}: {str(ex)[:160]}")
     first_error = None
     for n, sid in enumerate(todo, 1):
         name, aid = series[sid]
@@ -206,7 +290,7 @@ def scan(batch=None, auto=None):
                       "ON CONFLICT(series_id) DO UPDATE SET name=excluded.name, status=excluded.status, detail_json=excluded.detail_json, "
                       "checked_at=excluded.checked_at, updated_at=CURRENT_TIMESTAMP", (sid, name, status, json.dumps(detail), now))
         b = detail.get("best") if status == "candidate" else None
-        if auto and b and b["sim"] >= AUTO_SIM and (b["gain"] or 0) >= MIN_GAIN:
+        if auto and b and not b.get("alt") and (b.get("sim") or 0) >= AUTO_SIM and (b["gain"] or 0) >= MIN_GAIN:
             try:
                 apply(sid, auto=True, sync=False)
                 counts["applied"] += 1
@@ -215,10 +299,12 @@ def scan(batch=None, auto=None):
     left = max(0, len(due) - len(todo))
     jf = push_to_jellyfin()          # everything applied but not yet confirmed in Jellyfin, incl. this run's upgrades
     if not todo:
-        summary = "Posters: every series was checked recently; nothing due (new series are checked on the next run)" + (f". {jf}" if jf else "")
+        summary = ((f"Posters: {counts['cleaned']} swapped for a copy without the title logo; " if counts["cleaned"] else "Posters: ")
+                   + "every series was checked recently; nothing due (new series are checked on the next run)" + (f". {jf}" if jf else ""))
         _last.update(ran_at=time.strftime("%Y-%m-%d %H:%M:%S"), summary=summary)
         return True, summary
     summary = (f"Posters: checked {len(todo)} series: {counts['applied']} upgraded automatically, "
+               + (f"{counts['cleaned']} swapped for a copy without the title logo, " if counts["cleaned"] else "") +
                f"{counts['candidate'] - counts['applied']} to review, {counts['none']} without a larger copy of the same artwork, "
                f"{counts['custom']} already custom" + (f", {counts['no_anidb']} without an AniDB poster" if counts["no_anidb"] else "")
                + (f", {counts['error']} error(s), retried next run (first: {first_error})" if counts["error"] else "") + (f"; {left} more next run" if left else "")
@@ -227,6 +313,32 @@ def scan(batch=None, auto=None):
     config.diag_log("POSTERS", summary)
     config.set_state(progress=summary)
     return True, summary
+
+
+def make_textless(sid, aid=None, auto=True):
+    """An applied poster carries a title logo: re-check its candidates and switch to a clean copy of the same artwork
+    when one exists (auto), else keep it and list unique clean alternatives for review. -> True when switched."""
+    with db.db_conn() as c:
+        r = c.execute("SELECT * FROM poster_upgrades WHERE series_id=? AND status='applied'", (int(sid),)).fetchone()
+    if not r:
+        return False
+    d = json.loads(r["detail_json"])
+    cur = d.get("applied") or {}
+    status, nd = assess(sid, aid, d.get("v6"), ours=cur.get("key"))
+    now = int(time.time())
+    best = nd.get("best") if status == "candidate" else None
+    switch = (auto and best and not best.get("alt") and not best.get("text") and (best.get("sim") or 0) >= AUTO_SIM
+              and (best.get("gain") or 0) >= MIN_GAIN and best["key"] != cur.get("key"))
+    if switch:
+        _set_preferred(int(sid), best, d.get("v6"))
+        ensure_available(int(sid), best["key"], d.get("v6"))
+        d.update(applied=best, auto=True, synced=None, sync_missing=None, replaced_text=cur)
+        config.diag_log("POSTERS", f"Auto: '{r['name']}' poster swapped for a copy without the title logo ({best.get('w')}x{best.get('h')}, same artwork {best['sim']:.2f})")
+    d.update(text_checked=now, unique_alts=nd.get("unique_alts") or [],
+             alternatives=[a for a in ([nd.get("best")] + (nd.get("alternatives") or [])) if a and not a.get("text") and a.get("key") != (d.get("applied") or {}).get("key")][:4])
+    with db.db_conn() as c:
+        c.execute("UPDATE poster_upgrades SET detail_json=?, checked_at=?, updated_at=CURRENT_TIMESTAMP WHERE series_id=?", (json.dumps(d), now, int(sid)))
+    return bool(switch)
 
 
 # ------------------------------------------------------------------------------------------- actions
@@ -270,10 +382,11 @@ def apply(sid, auto=False, key=None, sync=True):
     _ensure_tables()
     with db.db_conn() as c:
         r = c.execute("SELECT * FROM poster_upgrades WHERE series_id=?", (int(sid),)).fetchone()
-    if not r or r["status"] != "candidate":
+    if not r or r["status"] not in ("candidate", "applied") or (r["status"] == "applied" and not key):
         return False, "No poster upgrade waiting for this series"
     d = json.loads(r["detail_json"])
-    best = d["best"] if not key else next((x for x in [d["best"]] + d.get("alternatives", []) if x["key"] == key), None)
+    pool = ([d.get("best")] if r["status"] == "candidate" else []) + d.get("alternatives", []) + d.get("unique_alts", [])
+    best = d.get("best") if not key else next((x for x in pool if x and x["key"] == key), None)
     if not best:
         return False, "That poster isn't one of the suggestions"
     v6 = d.get("v6")
@@ -288,12 +401,14 @@ def apply(sid, auto=False, key=None, sync=True):
         _set_preferred(sid, best, v6)
         if not ensure_available(sid, best["key"], v6):
             print(f"[WARN] Posters: Shoko couldn't download the {best['source']} poster for '{r['name']}'; Jellyfin will keep the old one")
-    undo = {"previous": d.get("current"), "v6": v6}
+    undo = {"previous": d.get("current"), "v6": v6} if r["status"] == "candidate" else json.loads(r["undo_json"] or "{}")
     with db.db_conn() as c:
         c.execute("UPDATE poster_upgrades SET status='applied', undo_json=?, detail_json=?, updated_at=CURRENT_TIMESTAMP WHERE series_id=?",
                   (json.dumps(undo), json.dumps(dict(d, applied=best, auto=auto)), int(sid)))
     jf = sync_jellyfin([int(sid)]) if sync else ""
-    msg = f"'{r['name']}': poster upgraded to {best['source']} {best.get('w') or '?'}x{best.get('h') or '?'} (same artwork, {best['sim']:.2f})" + (f"; {jf}" if jf else "")
+    what = f"different artwork unique to {best.get('season') or 'this season'}" if best.get("alt") else f"same artwork, {best['sim']:.2f}"
+    msg = (f"'{r['name']}': poster upgraded to {best['source']} {best.get('w') or '?'}x{best.get('h') or '?'} ({what}"
+           + (", with a title logo" if best.get("text") else ", no text") + ")" + (f"; {jf}" if jf else ""))
     config.diag_log("POSTERS", ("Auto: " if auto else "") + msg)
     return True, msg
 
@@ -323,7 +438,7 @@ def dismiss(sid):
 def apply_all_strong():
     with db.db_conn() as c:
         rows = [r["series_id"] for r in c.execute("SELECT series_id, detail_json FROM poster_upgrades WHERE status='candidate'")
-                if (json.loads(r["detail_json"]).get("best") or {}).get("sim", 0) >= AUTO_SIM]
+                if ((json.loads(r["detail_json"]).get("best") or {}).get("sim") or 0) >= AUTO_SIM]
     done = 0
     for sid in rows:
         try:
@@ -482,7 +597,7 @@ def image_for(sid, which, key=None):
     if which == "ref":
         url = (d.get("ref") or {}).get("probe")
     else:
-        pool = [d.get("applied"), d.get("best")] + (d.get("alternatives") or [])
+        pool = [d.get("applied"), d.get("best")] + (d.get("alternatives") or []) + (d.get("unique_alts") or [])
         c = next((x for x in pool if x and (not key or x["key"] == key)), None)
         url = (c.get("preview") or c.get("probe")) if c else None
     return _fetch(url) if url else None
