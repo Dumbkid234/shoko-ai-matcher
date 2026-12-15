@@ -1692,7 +1692,7 @@ def _second_check(ctx, v, about=None, cast_note=None):
 
 def _run_second_check(lib, sid, ctx, v, split, about=None):
     """Second check with the cast evidence it must weigh; a veto needs SECOND_VETO_MIN confidence."""
-    note = None
+    note, backed = None, None
     if v["action"] == "own" and split:
         rest = [y for y in lib.members.get(lib.series[sid]["group"], ()) if y not in split]
         moving = [lib.series[x]["name"] for x in split if x in lib.series]
@@ -1702,6 +1702,7 @@ def _run_second_check(lib, sid, ctx, v, split, about=None):
         d = _cast_differs(lib, list(split), rest)
         if d:
             note += f". Only {len(d[0])} of {d[1]} main characters of the moving series also lead the series that stay"
+            backed = f"main cast differs ({len(d[0])} of {d[1]} shared)"
     elif v["action"] == "move" and v.get("target") is not None:
         src = lib.series[sid]["group"]
         try:
@@ -1709,9 +1710,15 @@ def _run_second_check(lib, sid, ctx, v, split, about=None):
             there, _n = cast_overlap([sid], lib.members.get(v["target"], ()), lib)
         except Exception:
             here, there, n = [], [], 0
+        if n >= 2 and len(there) > len(here) and len(there) / n >= 0.75:
+            backed = f"{len(there)} of {n} main characters lead the target show ({len(here)} the current one)"
         if n >= 2 and len(there) > len(here):
             note = (f"{len(there)} of {n} main characters of this series also lead the target show, but only {len(here)} lead "
                     "its current show. Where it sits now is not an owner decision unless THE OWNER'S PREFERENCES or notes say so")
+    if backed:
+        # the owner's same-cast rule decides it outright; the model may not argue it away with continuity
+        v["second_check"] = {"holds": True, "against": "", "confidence": 100, "cast_note": note, "skipped": f"cast rule: {backed}"}
+        return v
     holds, against, conf = _second_check(ctx, v, about, note)
     v["second_check"] = {"holds": holds, "against": against, "confidence": conf, "cast_note": note}
     if not holds and conf >= SECOND_VETO_MIN:
