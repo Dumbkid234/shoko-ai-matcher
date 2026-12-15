@@ -114,12 +114,37 @@ def _sonarr_title_library():
     return config.ttl_cached("sonarr_title_library", 600, _build)
 
 
+_RE_NO_SHOW_TITLE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*(?:\d{1,4}\s*[.\-:]\s*(?=[^\W\d_])|ep(?:isode)?\b|e\d|s\d+e|sp\d|ova\b|oad\b|special\b|movie\b)", re.I)
+
+
+def _abbrev_of(token, title):
+    """'wolrai' / 'sam7' / 'dta' built from the starts of consecutive words of a title ('Wolf's Rain', 'Samurai 7',
+    'Danganronpa The Animation')."""
+    words = [w for w in parser.norm_title(title).split() if len(w) >= 2 or w.isdigit()]
+    if len(token) < 3 or len(words) < 2:
+        return False
+    def walk(t, i):
+        if not t:
+            return i >= 2
+        if i >= len(words):
+            return False
+        w = words[i]
+        return any(walk(t[k:], i + 1) for k in range(min(len(w), len(t)), 0, -1) if t[:k] == w[:k])
+    return any(walk(token, i) for i in range(len(words)))
+
+
 def release_names_other_show(release_title, target, library=None):
     """Does a release name a different show than the series it was grabbed or imported for?
     target / library entries: {"title", "alt_titles"}. -> (severity, reason): ('blatant'|'warn'|'', text)"""
+    base = os.path.basename(str(release_title or "").replace("\\", "/"))
+    if _RE_NO_SHOW_TITLE.match(base):
+        return "", ""   # '23. Paradise', '[WBDP] 10 - Title', 'Episode S01E01': the name carries no show title
     rel_t = (parser.parse_anime_filename(release_title or "").get("title") or "").strip()
     if len(_title_tokens(rel_t)) == 0:
         return "", ""
+    names_all = [target.get("title") or ""] + list(target.get("alt_titles") or [])
+    if any(_abbrev_of(t, n) for t in _title_tokens(rel_t) for n in names_all if n):
+        return "", ""   # a group's abbreviation of this show ('anihls-wolrai' = Wolf's Rain)
     df = _title_df()
     names = [target.get("title") or ""] + list(target.get("alt_titles") or [])
     mine = _title_score(rel_t, names, df)
