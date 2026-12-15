@@ -1392,7 +1392,16 @@ def _chat(prompt, predict=220):
         resp = ask(False)
         txt = ((resp or {}).get("message") or {}).get("content") or ""
     i = txt.find("{")
-    j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
+    try:
+        j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
+    except ValueError:
+        # cut off mid-answer (ran out of tokens): ask once more for the answer alone, with room to finish it
+        _model_note["why"] = f"{model}: answer was cut off; asked again without thinking"
+        predict = predict * 2
+        resp = ask(False)
+        txt = ((resp or {}).get("message") or {}).get("content") or ""
+        i = txt.find("{")
+        j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
     return j
 
 
@@ -1624,10 +1633,11 @@ def _second_check(ctx, v, about=None, cast_note=None):
             f"move it into group {v['target']}" + next((f" ('{c['name']}')" for c in ctx.get("candidates", []) if c.get("group_id") == v["target"]), ""))
     extra = ""
     if cast_note:
-        extra = (f"CAST CHECK (from AniDB character lists, reliable): {cast_note}. " +
+        extra = (f"CHECK FACTS (reliable): {cast_note}. " +
                  ("Under the owner's rule a different main cast makes a separate show EVEN WHEN it is a direct sequel/prequel "
                   "or set in the same world; a continuity link alone is NOT an argument against this split. Only argue against "
-                  "it if DATA shows the same leads continue.\n" if v["action"] == "own" else
+                  "it if DATA shows the same leads continue.\n" if v["action"] == "own" and "main characters of the moving" in cast_note else
+                  "Judge the split as described: the moving series stay together.\n" if v["action"] == "own" else
                   "Under the owner's rule a series belongs with the show its main characters lead.\n"))
     j = _chat(_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n" + extra +
               f"A first reviewer proposed to {what} for '{ctx.get('series')}', because: {v.get('reason')} (evidence: {v.get('evidence')}).\n"
@@ -1648,9 +1658,13 @@ def _run_second_check(lib, sid, ctx, v, split, about=None):
     note = None
     if v["action"] == "own" and split:
         rest = [y for y in lib.members.get(lib.series[sid]["group"], ()) if y not in split]
+        moving = [lib.series[x]["name"] for x in split if x in lib.series]
+        staying = [lib.series[y]["name"] for y in rest if y in lib.series]
+        note = (f"the split moves these series TOGETHER into one new show (they stay together): {'; '.join(moving[:8])}. "
+                f"These stay in the current show: {'; '.join(staying[:8]) or 'nothing'}")
         d = _cast_differs(lib, list(split), rest)
         if d:
-            note = f"only {len(d[0])} of {d[1]} main characters of the split series also lead the rest of the show"
+            note += f". Only {len(d[0])} of {d[1]} main characters of the moving series also lead the series that stay"
     elif v["action"] == "move" and v.get("target") is not None:
         src = lib.series[sid]["group"]
         try:
