@@ -149,7 +149,7 @@ _AL_KIND = {"SEQUEL": "strong", "PREQUEL": "strong", "SUMMARY": "strong", "COMPI
 AI_MIN_CONF = 75
 AI_MAX_PER_RUN = 40
 SECOND_CHECK = True   # every proposed change is argued against once more before it reaches you
-AI_LOGIC = 2          # bump when the evidence or checks change: every case is decided again
+AI_LOGIC = 3          # bump when the evidence or checks change: every case is decided again
 OWN = -1   # target meaning "a show of its own"
 DEFAULT_PREFS = ("Group like Western TV, one show per universe: series set in the same world and continuity go together "
                  "(all of Macross, all of Lupin, the Gridman universe), with films, OVAs and recaps as specials. Same-cast continuations "
@@ -1603,19 +1603,57 @@ def _cast_blocks_move(lib, x, src, tgt):
     return None
 
 
-def _second_check(ctx, v, about=None):
+def _cast_differs(lib, strand, rest):
+    """The split strand's main cast is known and mostly different from the rest of the show: (shared, n) or None."""
+    try:
+        shared, n = cast_overlap(strand, rest, lib)
+    except Exception:
+        return None
+    if n >= 2 and len(shared) / n <= 0.34:
+        return shared, n
+    return None
+
+
+SECOND_VETO_MIN = 60   # a second-check veto needs at least this confidence
+
+
+def _second_check(ctx, v, about=None, cast_note=None):
     """Devil's advocate: before a change reaches the owner, the model argues the strongest case against it with the
     same data and rules. The change stands only if it survives."""
     what = ("make it a separate show" if v["action"] == "own" else
             f"move it into group {v['target']}" + next((f" ('{c['name']}')" for c in ctx.get("candidates", []) if c.get("group_id") == v["target"]), ""))
-    j = _chat(_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n"
+    extra = ""
+    if cast_note:
+        extra = (f"CAST CHECK (from AniDB character lists, reliable): {cast_note}. Under the owner's rule a different main cast "
+                 "makes a separate show EVEN WHEN it is a direct sequel/prequel or set in the same world; a continuity link "
+                 "alone is NOT an argument against this split. Only argue against it if DATA shows the same leads continue.\n")
+    j = _chat(_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n" + extra +
               f"A first reviewer proposed to {what} for '{ctx.get('series')}', because: {v.get('reason')} (evidence: {v.get('evidence')}).\n"
-              "Your job: argue the strongest case AGAINST that change using only DATA and the owner's rules (especially main "
-              "cast and continuity), then decide whether the change still holds.\n"
+              "Your job: argue the strongest case AGAINST that change using only DATA and the owner's rules (main cast first, "
+              "then continuity), then decide whether the change still holds.\n"
               'Respond ONLY with JSON: {"against": "the strongest counter-argument", "holds": true|false, "confidence": 0-100}', predict=320)
     holds = j.get("holds")
     holds = holds if isinstance(holds, bool) else str(holds).lower() in ("true", "yes", "1")
-    return holds, str(j.get("against") or "")[:240], max(0, min(100, int(j.get("confidence") or 0)))
+    try:
+        conf = max(0, min(100, int(float(j.get("confidence") or 0))))
+    except (TypeError, ValueError):
+        conf = 0
+    return holds, str(j.get("against") or "")[:240], conf
+
+
+def _run_second_check(lib, sid, ctx, v, split, about=None):
+    """Second check with the cast evidence it must weigh; a veto needs SECOND_VETO_MIN confidence."""
+    note = None
+    if v["action"] == "own" and split:
+        rest = [y for y in lib.members.get(lib.series[sid]["group"], ()) if y not in split]
+        d = _cast_differs(lib, list(split), rest)
+        if d:
+            note = f"only {len(d[0])} of {d[1]} main characters of the split series also lead the rest of the show"
+    holds, against, conf = _second_check(ctx, v, about, note)
+    v["second_check"] = {"holds": holds, "against": against, "confidence": conf, "cast_note": note}
+    if not holds and conf >= SECOND_VETO_MIN:
+        v.update(action="keep", blocked=f"second check: {against}")
+    return v
 
 
 def _gate(lib, sid, v, cands, split):
@@ -1668,10 +1706,7 @@ def ai_review():
                 ctx = _case_context(lib, sid, kind, cl, why, split, rc)
                 v = _gate(lib, sid, _ask_case(ctx, about), cl, split)
                 if v["action"] != "keep" and SECOND_CHECK:
-                    holds, against, conf = _second_check(ctx, v, about)
-                    v["second_check"] = {"holds": holds, "against": against, "confidence": conf}
-                    if not holds:
-                        v.update(action="keep", blocked=f"second check: {against}")
+                    v = _run_second_check(lib, sid, ctx, v, split, about)
                 v["kind"] = kind
                 v["model"] = _model_note["used"]
                 with db.db_conn() as c:
