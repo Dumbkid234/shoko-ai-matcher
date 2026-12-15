@@ -114,7 +114,7 @@ def _sonarr_title_library():
     return config.ttl_cached("sonarr_title_library", 600, _build)
 
 
-_RE_NO_SHOW_TITLE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*(?:\d{1,4}\s*[.\-:]\s*(?=[^\W\d_])|ep(?:isode)?\b|e\d|s\d+e|sp\d|ova\b|oad\b|special\b|movie\b)", re.I)
+_RE_NO_SHOW_TITLE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*(?:\d{1,4}\s*[.\-:]\s*(?=[^\W\d_]|[(\[\'])|ep(?:isode)?\b|e\d|s\d+(?:e|ova|oad|sp)|sp\d|ova\b|oad\b|special\b|movie\b)", re.I)
 
 
 def _abbrev_of(token, title):
