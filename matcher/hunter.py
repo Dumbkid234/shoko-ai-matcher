@@ -1,0 +1,350 @@
+"""Release Hunter: finds releases for monitored episodes and movies that Sonarr/Radarr couldn't, via Prowlarr.
+
+Sonarr searches anime by English title and SxxEyy, while most anime releases are named in romaji with absolute
+episode numbers or come as batches, so some monitored episodes are never found. The hunter searches Prowlarr by the
+AniDB title (and the Sonarr/Radarr title), keeps only results that
+  1. name this show (the same release-title check as the grab guard),
+  2. carry the wanted episode (SxxEyy, absolute number, or a pack of its season), and
+  3. Sonarr/Radarr itself maps to exactly the wanted episode or movie (/api/v3/parse, a dry run),
+and pushes the best ones (SeaDex picks first) to Sonarr/Radarr's release push. Sonarr/Radarr then decide with your
+own quality profile and custom formats (Recyclarr / TRaSH): a pushed release that doesn't fit is simply rejected.
+Indexer API limits are respected with a search budget per run and a growing cooldown per item.
+"""
+import json
+import time
+import urllib.parse
+
+from . import audit, clients, config, db, http_pool, mappings, parser
+
+SEARCH_BUDGET = 20            # Prowlarr searches per run (each one queries every enabled indexer)
+MIN_HOURS_BETWEEN_RUNS = 12
+PUSH_TRIES = 3                # releases offered per wanted item, best first, until one is accepted
+_DAY = 86400
+
+
+def _ensure_table():
+    with db.db_conn() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS hunt_log (
+            item_key TEXT PRIMARY KEY, label TEXT, last_hunt INTEGER, misses INTEGER DEFAULT 0,
+            pushed_title TEXT, pushed_at INTEGER, result TEXT)""")
+
+
+def _prowlarr_search(query, movie=False):
+    cats = ["2000"] if movie else ["5000", "5070"]
+    qs = urllib.parse.urlencode([("query", query), ("type", "search"), ("limit", "1000")] + [("categories", c) for c in cats])
+    res = http_pool.http_json("GET", f"{config.PROWLARR_URL}/api/v1/search?{qs}", headers={"X-Api-Key": config.PROWLARR_KEY}, timeout=120)
+    return res if isinstance(res, list) else []
+
+
+def _due(key, now):
+    with db.db_conn() as c:
+        r = c.execute("SELECT * FROM hunt_log WHERE item_key=?", (key,)).fetchone()
+    if not r:
+        return True
+    if r["pushed_at"] and now - int(r["pushed_at"]) < 3 * _DAY:
+        return False
+    return now - int(r["last_hunt"] or 0) >= _DAY * (2 ** min(int(r["misses"] or 0), 3))
+
+
+def _log(key, label, now, pushed=None, result=""):
+    with db.db_conn() as c:
+        c.execute("INSERT INTO hunt_log (item_key, label, last_hunt, misses, pushed_title, pushed_at, result) VALUES (?,?,?,?,?,?,?) "
+                  "ON CONFLICT(item_key) DO UPDATE SET label=excluded.label, last_hunt=excluded.last_hunt, "
+                  "misses=CASE WHEN excluded.pushed_title IS NULL THEN hunt_log.misses + 1 ELSE 0 END, "
+                  "pushed_title=COALESCE(excluded.pushed_title, hunt_log.pushed_title), pushed_at=COALESCE(excluded.pushed_at, hunt_log.pushed_at), "
+                  "result=excluded.result",
+                  (key, label, now, 0 if pushed else 1, pushed, now if pushed else None, result))
+
+
+def _seadex_groups(tvdb_id=None, tmdb_id=None, movie=False):
+    try:
+        mappings.MAPPINGS.refresh_if_needed()
+        aids = mappings.MAPPINGS.lookup(tvdb_id=tvdb_id, tmdb_id=tmdb_id, media_type="movie" if movie else "show")
+        out = {}
+        for aid in aids[:3]:
+            al = mappings.MAPPINGS.anidb_to_anilist(aid)
+            for g in clients.seadex_lookup(al) if al else []:
+                out[g["group"].lower()] = max(out.get(g["group"].lower(), 0), 2 if g["best"] else 1)
+        return out
+    except Exception:
+        return {}
+
+
+def _rank(r, seadex):
+    grp = (parser.parse_anime_filename(r.get("title") or "").get("group") or "").lower()
+    return (seadex.get(grp, 0), r.get("protocol") == "usenet", int(r.get("seeders") or 0), str(r.get("publishDate") or ""))
+
+
+def _queries(names):
+    out, seen = [], set()
+    for n in names:
+        k = parser.norm_title(n)
+        if n and k and k not in seen:
+            seen.add(k)
+            out.append(n)
+    return out[:2]
+
+
+def _main_titles(tvdb_id=None, tmdb_id=None, movie=False):
+    """AniDB main (romaji) titles for the item, from Shoko."""
+    names = []
+    try:
+        aids = mappings.MAPPINGS.lookup(tvdb_id=tvdb_id, tmdb_id=tmdb_id, media_type="movie" if movie else "show")
+        for aid in aids[:2]:
+            a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}", timeout=10)
+            if a.get("Title"):
+                names.append(a["Title"])
+    except Exception:
+        pass
+    return names
+
+
+def _push(arr, release, extra):
+    body = {"title": release.get("title"), "downloadUrl": release.get("downloadUrl"), "magnetUrl": release.get("magnetUrl"),
+            "protocol": release.get("protocol"), "publishDate": release.get("publishDate"), "size": release.get("size"),
+            "seeders": release.get("seeders"), "leechers": release.get("leechers"), "infoHash": release.get("infoHash"),
+            "guid": release.get("guid"), "indexer": f"{release.get('indexer') or 'Prowlarr'} (Release Hunter)", **extra}
+    res = http_pool.arr_req(arr, "POST", "/api/v3/release/push", payload={k: v for k, v in body.items() if v is not None}, timeout=60)
+    res = res[0] if isinstance(res, list) and res else (res or {})
+    rej = res.get("rejections") or []
+    rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in rej]
+    return (not res.get("rejected") and not rej), rej
+
+
+# ------------------------------------------------------------------------------------------------ Sonarr
+def _covers(rel_title, ep):
+    """Does a release name (by its own numbering) contain this Sonarr episode?"""
+    p = parser.parse_anime_filename(rel_title)
+    s, e, a = ep.get("seasonNumber"), ep.get("episodeNumber"), ep.get("absoluteEpisodeNumber")
+    if p["season"] is not None and p["episode"] is not None:
+        end = p.get("ep_end") or p["episode"]
+        return p["season"] == s and p["episode"] <= e <= end
+    if p["episode"] is not None and a:
+        end = p.get("ep_end") or p["episode"]
+        return p["episode"] <= a <= end
+    # a season pack ("S02", "Season 2", "Batch") without episode numbers
+    import re
+    m = re.search(r"\b(?:S|Season\s*)(\d{1,2})\b(?!\s*E\d)", rel_title, re.I)
+    return bool(m and int(m.group(1)) == s)
+
+
+def _sonarr_maps_to(rel_title, series_id, ep_ids):
+    try:
+        p = http_pool.arr_req("sonarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(rel_title)}", timeout=30) or {}
+    except Exception:
+        return False
+    if int(((p.get("series") or {}).get("id")) or 0) != int(series_id):
+        return False
+    got = {int(e["id"]) for e in p.get("episodes") or [] if e.get("id")}
+    return bool(got) and set(ep_ids) <= got
+
+
+def _sonarr_wanted():
+    items = []
+    for kind, path in (("missing", "/api/v3/wanted/missing"), ("cutoff", "/api/v3/wanted/cutoff")):
+        page = 1
+        while page <= 10:
+            r = http_pool.arr_req("sonarr", "GET", f"{path}?page={page}&pageSize=500&monitored=true&includeSeries=true", timeout=60) or {}
+            recs = r.get("records") or []
+            items += [(kind, x) for x in recs]
+            if len(recs) < 500:
+                break
+            page += 1
+    return items
+
+
+def hunt_sonarr(budget, now, report):
+    queued = set()
+    try:
+        q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=1000", timeout=60) or {}
+        queued = {int(x["episodeId"]) for x in (q.get("records") or []) if x.get("episodeId")}
+    except Exception:
+        pass
+    cutoff_dt = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - _DAY))
+    by_series = {}
+    for kind, ep in _sonarr_wanted():
+        if not ep.get("monitored") or int(ep["id"]) in queued or not ep.get("airDateUtc") or ep["airDateUtc"] > cutoff_dt:
+            continue
+        if not _due(f"sonarr:ep:{ep['id']}", now):
+            continue
+        by_series.setdefault(int(ep["seriesId"]), []).append((kind, ep))
+    # oldest hunted first, so every series gets its turn
+    order = sorted(by_series, key=lambda sid: min(_last_hunt(f"sonarr:ep:{e['id']}") for _, e in by_series[sid]))
+    lib = audit._sonarr_title_library()
+    for sid in order:
+        if budget <= 0:
+            break
+        eps = by_series[sid]
+        series = eps[0][1].get("series") or {}
+        title = series.get("title") or ""
+        tgt = lib.get(title) or {"title": title, "alt_titles": [], "tvdb_id": series.get("tvdbId")}
+        names = _queries(_main_titles(tvdb_id=series.get("tvdbId")) + [title])
+        results = []
+        for qn in names:
+            if budget <= 0:
+                break
+            budget -= 1
+            try:
+                results += _prowlarr_search(qn)
+            except Exception as ex:
+                report["errors"].append(f"Prowlarr search '{qn}': {str(ex)[:80]}")
+        seen, mine = set(), []
+        for r in results:
+            t = r.get("title") or ""
+            if t and t not in seen and (r.get("downloadUrl") or r.get("magnetUrl")) and (audit.release_title_score(t, tgt) or 0) >= 0.5:
+                seen.add(t)
+                mine.append(r)
+        seadex = _seadex_groups(tvdb_id=series.get("tvdbId"))
+        report["searched"].append(title)
+        for kind, ep in eps:
+            key = f"sonarr:ep:{ep['id']}"
+            label = f"{title} S{int(ep['seasonNumber']):02d}E{int(ep['episodeNumber']):02d}" + (" (upgrade)" if kind == "cutoff" else "")
+            cands = sorted((r for r in mine if _covers(r["title"], ep) and (r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0)),
+                           key=lambda r: _rank(r, seadex), reverse=True)
+            pushed, why = None, "nothing found on your indexers"
+            tries = 0
+            for r in cands:
+                if tries >= PUSH_TRIES:
+                    break
+                if not _sonarr_maps_to(r["title"], sid, [int(ep["id"])]):
+                    continue
+                tries += 1
+                if not config.HUNT_DRY_RUN:
+                    ok, rej = _push("sonarr", r, {"tvdbId": series.get("tvdbId")})
+                else:
+                    ok, rej = True, []
+                if ok:
+                    pushed, why = r["title"], "sent to Sonarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
+                    break
+                why = "Sonarr rejected: " + "; ".join(rej)[:200]
+            if cands and not tries and not pushed:
+                why = f"{len(cands)} release(s) found, but Sonarr maps none of them to this episode"
+            _log(key, label, now, pushed, why)
+            (report["sent"] if pushed else report["missed"]).append(f"{label}: {pushed or why}")
+            if pushed:
+                # a season pack may cover the other wanted episodes too: don't push them again this run
+                eps_left = [x for x in eps if _covers(pushed, x[1]) and x[1]["id"] != ep["id"]]
+                for _, e2 in eps_left:
+                    _log(f"sonarr:ep:{e2['id']}", label, now, pushed, "covered by a pack sent for " + label)
+                eps[:] = [x for x in eps if x not in eps_left]
+    return budget
+
+
+def _last_hunt(key):
+    with db.db_conn() as c:
+        r = c.execute("SELECT last_hunt FROM hunt_log WHERE item_key=?", (key,)).fetchone()
+    return int(r["last_hunt"] or 0) if r else 0
+
+
+# ------------------------------------------------------------------------------------------------ Radarr
+def _radarr_wanted():
+    movies = http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or []
+    out = []
+    for m in movies:
+        if not m.get("monitored") or not m.get("isAvailable"):
+            continue
+        if not m.get("hasFile"):
+            out.append(("missing", m))
+        elif (m.get("movieFile") or {}).get("qualityCutoffNotMet"):
+            out.append(("cutoff", m))
+    return out
+
+
+def hunt_radarr(budget, now, report):
+    queued = set()
+    try:
+        q = http_pool.arr_req("radarr", "GET", "/api/v3/queue?pageSize=1000", timeout=60) or {}
+        queued = {int(x["movieId"]) for x in (q.get("records") or []) if x.get("movieId")}
+    except Exception:
+        pass
+    wanted = [(k, m) for k, m in _radarr_wanted() if int(m["id"]) not in queued and _due(f"radarr:movie:{m['id']}", now)]
+    wanted.sort(key=lambda km: _last_hunt(f"radarr:movie:{km[1]['id']}"))
+    for kind, m in wanted:
+        if budget <= 0:
+            break
+        key, title, year = f"radarr:movie:{m['id']}", m.get("title") or "", m.get("year")
+        label = f"{title} ({year})" + (" (upgrade)" if kind == "cutoff" else "")
+        names = _queries(_main_titles(tmdb_id=m.get("tmdbId"), movie=True) + [title])
+        tgt = {"title": title, "alt_titles": [a.get("title") for a in m.get("alternateTitles") or [] if a.get("title")] + names, "tvdb_id": None}
+        results = []
+        for qn in names:
+            if budget <= 0:
+                break
+            budget -= 1
+            try:
+                results += _prowlarr_search(qn, movie=True)
+            except Exception as ex:
+                report["errors"].append(f"Prowlarr search '{qn}': {str(ex)[:80]}")
+        report["searched"].append(label)
+        seadex = _seadex_groups(tmdb_id=m.get("tmdbId"), movie=True)
+        cands, seen = [], set()
+        for r in results:
+            t = r.get("title") or ""
+            if not t or t in seen or not (r.get("downloadUrl") or r.get("magnetUrl")):
+                continue
+            seen.add(t)
+            ry = parser.extract_source_year(t)
+            if (ry and year and abs(int(ry) - int(year)) > 1) or (audit.release_title_score(t, tgt) or 0) < 0.5:
+                continue
+            if r.get("protocol") != "usenet" and int(r.get("seeders") or 0) <= 0:
+                continue
+            cands.append(r)
+        cands.sort(key=lambda r: _rank(r, seadex), reverse=True)
+        pushed, why, tries = None, "nothing found on your indexers", 0
+        for r in cands:
+            if tries >= PUSH_TRIES:
+                break
+            try:
+                p = http_pool.arr_req("radarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(r['title'])}", timeout=30) or {}
+            except Exception:
+                continue
+            if int(((p.get("movie") or {}).get("id")) or 0) != int(m["id"]):
+                continue
+            tries += 1
+            ok, rej = (True, []) if config.HUNT_DRY_RUN else _push("radarr", r, {"tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId")})
+            if ok:
+                pushed, why = r["title"], "sent to Radarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
+                break
+            why = "Radarr rejected: " + "; ".join(rej)[:200]
+        if cands and not tries and not pushed:
+            why = f"{len(cands)} release(s) found, but Radarr maps none of them to this movie"
+        _log(key, label, now, pushed, why)
+        (report["sent"] if pushed else report["missed"]).append(f"{label}: {pushed or why}")
+    return budget
+
+
+def run(force=False):
+    """One hunting run. -> (ok, message)"""
+    if not config.PROWLARR_URL or not config.PROWLARR_KEY:
+        return False, "Release Hunter needs PROWLARR_URL and PROWLARR_API_KEY"
+    _ensure_table()
+    now = int(time.time())
+    last = int(db.get_setting("hunt_last_run", "0") or 0)
+    if not force and now - last < MIN_HOURS_BETWEEN_RUNS * 3600:
+        return True, f"Release Hunter ran {int((now - last) / 3600)} h ago; next run after {MIN_HOURS_BETWEEN_RUNS} h"
+    db.set_setting("hunt_last_run", str(now))
+    budget = int(db.get_setting("hunt_budget", str(SEARCH_BUDGET)) or SEARCH_BUDGET)
+    report = {"searched": [], "sent": [], "missed": [], "errors": []}
+    config.set_state(progress="Release Hunter: looking for missing episodes...")
+    if config.ANIME_SONARR_URL:
+        try:
+            budget = hunt_sonarr(budget, now, report)
+        except Exception as ex:
+            report["errors"].append(f"Sonarr: {str(ex)[:120]}")
+    if config.ANIME_RADARR_URL and budget > 0:
+        config.set_state(progress="Release Hunter: looking for missing movies...")
+        try:
+            budget = hunt_radarr(budget, now, report)
+        except Exception as ex:
+            report["errors"].append(f"Radarr: {str(ex)[:120]}")
+    msg = (f"Release Hunter: searched {len(report['searched'])} show(s)/movie(s), sent {len(report['sent'])} release(s)"
+           + (f", {len(report['errors'])} error(s)" if report["errors"] else ""))
+    config.diag_log("HUNT", msg + (" | sent: " + " | ".join(report["sent"][:10]) if report["sent"] else ""))
+    db.set_setting("hunt_last_report", json.dumps(report, ensure_ascii=False)[:20000])
+    return not report["errors"], msg
+
+
+def recent(limit=50):
+    _ensure_table()
+    with db.db_conn() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM hunt_log ORDER BY last_hunt DESC LIMIT ?", (int(limit),))]

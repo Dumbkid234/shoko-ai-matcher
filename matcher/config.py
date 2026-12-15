@@ -55,6 +55,10 @@ ANIME_RADARR_KEY = os.environ.get("RADARR_API_KEY") or os.environ.get("ANIME_RAD
 JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "").rstrip("/")
 JELLYFIN_KEY = os.environ.get("JELLYFIN_API_KEY", "")
 SEARXNG_URL = os.environ.get("SEARXNG_URL", "").rstrip("/")
+# Release Hunter: searches Prowlarr for monitored episodes/movies Sonarr/Radarr couldn't find and pushes them back
+PROWLARR_URL = os.environ.get("PROWLARR_URL", "").rstrip("/")
+PROWLARR_KEY = os.environ.get("PROWLARR_API_KEY", "")
+HUNT_DRY_RUN = os.environ.get("HUNT_DRY_RUN", "").lower() in ("1", "true", "yes")
 # Container paths of your media library mounts, shown in System Health / Debug Report (comma-separated)
 MEDIA_PATHS = [p.strip() for p in os.environ.get("MEDIA_PATHS", "").split(",") if p.strip()]
 VRAM_PAUSE_MB = int(os.environ.get("VRAM_PAUSE_THRESHOLD_MB", "1100"))

@@ -133,26 +133,40 @@ def _abbrev_of(token, title):
     return any(walk(token, i) for i in range(len(words)))
 
 
-def release_names_other_show(release_title, target, library=None):
-    """Does a release name a different show than the series it was grabbed or imported for?
-    target / library entries: {"title", "alt_titles"}. -> (severity, reason): ('blatant'|'warn'|'', text)"""
+def _release_show_title(release_title):
+    """The show title a release/file name carries, or '' when it carries none ('23. Paradise', '[WBDP] 10 - Title')."""
     base = os.path.basename(str(release_title or "").replace("\\", "/"))
     if _RE_NO_SHOW_TITLE.match(base):
-        return "", ""   # '23. Paradise', '[WBDP] 10 - Title', 'Episode S01E01': the name carries no show title
+        return ""
     rel_t = (parser.parse_anime_filename(release_title or "").get("title") or "").strip()
-    if len(_title_tokens(rel_t)) == 0:
-        return "", ""
-    names_all = [target.get("title") or ""] + list(target.get("alt_titles") or [])
-    if any(_abbrev_of(t, n) for t in _title_tokens(rel_t) for n in names_all if n):
-        return "", ""   # a group's abbreviation of this show ('anihls-wolrai' = Wolf's Rain)
-    df = _title_df()
+    return rel_t if _title_tokens(rel_t) else ""
+
+
+def release_title_score(release_title, target):
+    """How surely a release names this show (its titles, AniDB titles, group abbreviations): 0..1; None if the
+    name carries no show title."""
+    rel_t = _release_show_title(release_title)
+    if not rel_t:
+        return None
     names = [target.get("title") or ""] + list(target.get("alt_titles") or [])
+    if any(_abbrev_of(t, n) for t in _title_tokens(rel_t) for n in names if n):
+        return 1.0   # a group's abbreviation of this show ('anihls-wolrai' = Wolf's Rain)
+    df = _title_df()
     mine = _title_score(rel_t, names, df)
     if mine < 0.5 and target.get("tvdb_id"):
         # Sonarr's alternate titles miss many romaji names: AniDB's title list decides before anything is flagged
         mine = max(mine, _title_score(rel_t, _anidb_titles(target.get("tvdb_id")), df))
-    if mine >= 0.5:
+    return mine
+
+
+def release_names_other_show(release_title, target, library=None):
+    """Does a release name a different show than the series it was grabbed or imported for?
+    target / library entries: {"title", "alt_titles"}. -> (severity, reason): ('blatant'|'warn'|'', text)"""
+    mine = release_title_score(release_title, target)
+    if mine is None or mine >= 0.5:
         return "", ""
+    rel_t = _release_show_title(release_title)
+    df = _title_df()
     other, other_name = 0.0, ""
     for s in library or []:
         if (s.get("title") or "") == (target.get("title") or ""):
