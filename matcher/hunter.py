@@ -112,19 +112,55 @@ def _push(arr, release, extra):
 
 
 # ------------------------------------------------------------------------------------------------ Sonarr
+import re as _re
+
+_RE_RANGE = _re.compile(r"(?:^|[\s(\[#_.-])(\d{1,4})\s*(?:-|~|to)\s*(\d{1,4})(?:\s*(?:fin|end|complete))?(?=$|[\s)\]_.])", _re.I)
+_RE_SEASON_ONLY = _re.compile(r"\b(?:S|Season\s*)(\d{1,2})\b(?!\s*E\d)", _re.I)
+_RE_MULTI_SEASON = _re.compile(r"\bS\d{1,2}\s*(?:\+|-|~|&)\s*S?\d{1,2}\b|\bseasons?\s*\d+\s*(?:-|~|&|and)\s*\d+", _re.I)
+
+
+def _episode_range(rel_title):
+    """A batch's episode range ('01-03', '(01-14)', '#01-04'), ignoring resolutions and years: (first, last) or None."""
+    for m in _RE_RANGE.finditer(rel_title):
+        a, b = int(m.group(1)), int(m.group(2))
+        if 0 < a < b <= 2000 and b - a < 400 and not (a >= 1900 or b >= 1900):
+            return a, b
+    return None
+
+
+def _explicit_single(rel_title, ep):
+    """The release itself names exactly this one episode (SxxEyy or its absolute number), not a range or a pack."""
+    p = parser.parse_anime_filename(rel_title)
+    if p.get("ep_end") and p["ep_end"] != p["episode"]:
+        return False
+    if _episode_range(rel_title) or _RE_MULTI_SEASON.search(rel_title):
+        return False
+    s, e, a = ep.get("seasonNumber"), ep.get("episodeNumber"), ep.get("absoluteEpisodeNumber")
+    if p["season"] is not None and p["episode"] is not None:
+        return p["season"] == s and p["episode"] == e
+    return p["episode"] is not None and a is not None and p["episode"] == a
+
+
 def _covers(rel_title, ep):
     """Does a release name (by its own numbering) contain this Sonarr episode?"""
     p = parser.parse_anime_filename(rel_title)
     s, e, a = ep.get("seasonNumber"), ep.get("episodeNumber"), ep.get("absoluteEpisodeNumber")
+    if _RE_MULTI_SEASON.search(rel_title):
+        return False   # multi-season batches: never guessed at
+    rng = _episode_range(rel_title)
     if p["season"] is not None and p["episode"] is not None:
         end = p.get("ep_end") or p["episode"]
         return p["season"] == s and p["episode"] <= e <= end
+    if rng:
+        m = _RE_SEASON_ONLY.search(rel_title)
+        if m and int(m.group(1)) != s:
+            return False
+        return rng[0] <= (e if m else (a or e)) <= rng[1]
     if p["episode"] is not None and a:
         end = p.get("ep_end") or p["episode"]
         return p["episode"] <= a <= end
-    # a season pack ("S02", "Season 2", "Batch") without episode numbers
-    import re
-    m = re.search(r"\b(?:S|Season\s*)(\d{1,2})\b(?!\s*E\d)", rel_title, re.I)
+    # a whole-season pack ("S02", "Season 2") without any episode numbers
+    m = _RE_SEASON_ONLY.search(rel_title)
     return bool(m and int(m.group(1)) == s)
 
 
@@ -232,7 +268,10 @@ def hunt_sonarr(budget, now, report):
                     break
                 send = r
                 if not _sonarr_maps_to(r["title"], sid, [int(ep["id"])]):
-                    # Sonarr can't read this name, or reads it as another series: offer it under a clean name
+                    # Sonarr can't read this name, or reads it as another series: offer it under a clean name, but only
+                    # when the release itself names exactly this one episode (a clean name never invents numbers)
+                    if not _explicit_single(r["title"], ep):
+                        continue
                     clean = _clean_title(r["title"], title, ep["seasonNumber"], ep["episodeNumber"])
                     if not _sonarr_maps_to(clean, sid, [int(ep["id"])]):
                         continue
