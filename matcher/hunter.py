@@ -19,6 +19,7 @@ from . import audit, clients, config, db, http_pool, mappings, parser
 SEARCH_BUDGET = 20            # Prowlarr searches per run (each one queries every enabled indexer)
 MIN_HOURS_BETWEEN_RUNS = 12
 PUSH_TRIES = 3                # releases offered per wanted item, best first, until one is accepted
+MAX_PUSHES = 40               # releases sent per run at most
 _DAY = 86400
 
 
@@ -256,13 +257,18 @@ def hunt_sonarr(budget, now, report):
                 mine.append(r)
         seadex = _seadex_groups(tvdb_id=series.get("tvdbId"))
         report["searched"].append(title)
+        covered = set()
         for kind, ep in eps:
+            if int(ep["id"]) in covered:
+                continue
             key = f"sonarr:ep:{ep['id']}"
             label = f"{title} S{int(ep['seasonNumber']):02d}E{int(ep['episodeNumber']):02d}" + (" (upgrade)" if kind == "cutoff" else "")
             cands = sorted((r for r in mine if _covers(r["title"], ep) and (r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0)),
                            key=lambda r: _rank(r, seadex), reverse=True)
-            pushed, why = None, "nothing found on your indexers"
+            pushed, why, sent_title = None, "nothing found on your indexers", ""
             tries = 0
+            if len(report["sent"]) >= MAX_PUSHES:
+                break
             for r in cands:
                 if tries >= PUSH_TRIES:
                     break
@@ -282,7 +288,8 @@ def hunt_sonarr(budget, now, report):
                 else:
                     ok, rej = True, []
                 if ok:
-                    pushed = send["title"] + (f"  (released as: {r['title']})" if send is not r else "")
+                    sent_title = send["title"]
+                    pushed = sent_title + (f"  (released as: {r['title']})" if send is not r else "")
                     why = "sent to Sonarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
                     break
                 why = "Sonarr rejected: " + "; ".join(rej)[:200]
@@ -292,10 +299,10 @@ def hunt_sonarr(budget, now, report):
             (report["sent"] if pushed else report["missed"]).append(f"{label}: {pushed or why}")
             if pushed:
                 # a season pack may cover the other wanted episodes too: don't push them again this run
-                eps_left = [x for x in eps if _covers(pushed, x[1]) and x[1]["id"] != ep["id"]]
-                for _, e2 in eps_left:
-                    _log(f"sonarr:ep:{e2['id']}", label, now, pushed, "covered by a pack sent for " + label)
-                eps[:] = [x for x in eps if x not in eps_left]
+                for _, e2 in eps:
+                    if e2["id"] != ep["id"] and int(e2["id"]) not in covered and _covers(sent_title, e2):
+                        covered.add(int(e2["id"]))
+                        _log(f"sonarr:ep:{e2['id']}", label, now, pushed, "covered by a pack sent for " + label)
     return budget
 
 
@@ -329,7 +336,7 @@ def hunt_radarr(budget, now, report):
     wanted = [(k, m) for k, m in _radarr_wanted() if int(m["id"]) not in queued and _due(f"radarr:movie:{m['id']}", now)]
     wanted.sort(key=lambda km: _last_hunt(f"radarr:movie:{km[1]['id']}"))
     for kind, m in wanted:
-        if budget <= 0:
+        if budget <= 0 or len(report["sent"]) >= MAX_PUSHES:
             break
         key, title, year = f"radarr:movie:{m['id']}", m.get("title") or "", m.get("year")
         label = f"{title} ({year})" + (" (upgrade)" if kind == "cutoff" else "")

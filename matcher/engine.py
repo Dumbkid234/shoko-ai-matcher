@@ -1289,6 +1289,16 @@ def scheduler_loop():
         time.sleep(max(300, int(config.SCAN_HOURS * 3600)))
 
 
+def _hunter_summary():
+    try:
+        from . import hunter
+        last = json.loads(db.get_setting("hunt_last_report", "{}") or "{}")
+        return {"enabled": bool(config.PROWLARR_URL), "auto": db.get_setting("hunt_auto", "false"),
+                "last_run": last, "recent_items": hunter.recent(30)}
+    except Exception as ex:
+        return {"error": str(ex)[:200]}
+
+
 def build_debug_report(max_traces=15):
     max_traces = max(1, min(40, int(max_traces)))
     with db.db_conn() as c:
@@ -1426,6 +1436,7 @@ def build_debug_report(max_traces=15):
         "posters": _posters_summary(),
         "sonarr_api": {"v5_series_orders": len(clients.sonarr_series_orders()), "non_default_order_series": list(clients.sonarr_series_orders().items())[:20]},
         "fix_verification": _verify_result(),
+        "release_hunter": _hunter_summary(),
         "problem_traces": problem_traces,
         "recent_events": config.get_diag_logs(80),
     }
