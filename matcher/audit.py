@@ -44,7 +44,9 @@ def _title_score(rel_title, names):
             return 1.0
         nt = _title_tokens(n)
         if rt and nt:
-            best = max(best, len(rt & nt) / min(len(rt), len(nt)))
+            shared, short = len(rt & nt), min(len(rt), len(nt))
+            # one shared word only counts for a one-word title ("Shoujo" alone doesn't make Jigoku Shoujo Kageki Shoujo)
+            best = max(best, shared / short if (shared >= 2 or short == 1) else shared / (short + 1))
     return best
 
 
