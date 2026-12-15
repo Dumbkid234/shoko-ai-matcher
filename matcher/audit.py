@@ -32,8 +32,15 @@ def _compact(t):
     return re.sub(r"[^a-z0-9]", "", (t or "").lower())
 
 
-def _title_score(rel_title, names):
+def _word_weight(w, df):
+    """Rare words identify a show; words in many titles ('world', 'hunter', 'girl') barely count."""
+    n = df.get(w, 0)
+    return 1.0 if n <= 2 else 0.5 if n <= 8 else 0.2
+
+
+def _title_score(rel_title, names, df=None):
     """How well a release's show title matches any of a series' names: 0..1."""
+    df = df or {}
     rt, rc = _title_tokens(rel_title), _compact(rel_title)
     best = 0.0
     for n in names:
@@ -44,16 +51,56 @@ def _title_score(rel_title, names):
             return 1.0
         nt = _title_tokens(n)
         if rt and nt:
-            shared, short = len(rt & nt), min(len(rt), len(nt))
+            shared = rt & nt
+            wsh = sum(_word_weight(w, df) for w in shared)
+            wshort = min(sum(_word_weight(w, df) for w in rt), sum(_word_weight(w, df) for w in nt))
+            sc = wsh / wshort if wshort else 0.0
             # one shared word only counts for a one-word title ("Shoujo" alone doesn't make Jigoku Shoujo Kageki Shoujo)
-            best = max(best, shared / short if (shared >= 2 or short == 1) else shared / (short + 1))
+            if len(shared) < 2 and min(len(rt), len(nt)) > 1:
+                sc *= 0.6
+            best = max(best, min(1.0, sc))
     return best
+
+
+def _title_df():
+    """In how many series' titles each word appears (across your whole Sonarr library)."""
+    def _build():
+        df = {}
+        for e in _sonarr_title_library().values():
+            words = set()
+            for n in [e["title"]] + list(e["alt_titles"]):
+                words |= _title_tokens(n)
+            for w in words:
+                df[w] = df.get(w, 0) + 1
+        return df
+    return config.ttl_cached("sonarr_title_df", 600, _build)
+
+
+def _anidb_titles(tvdb_id):
+    """Every AniDB title (official, synonyms, short) of the series mapped to a TVDB id, from Shoko."""
+    if not tvdb_id:
+        return []
+    def _run():
+        names = []
+        try:
+            mappings.MAPPINGS.refresh_if_needed()
+            for aid in mappings.MAPPINGS.lookup(tvdb_id=int(tvdb_id))[:6]:
+                try:
+                    a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}", timeout=10)
+                except Exception:
+                    continue
+                names += [t.get("Name") for t in (a.get("Titles") or []) if t.get("Name")] + [a.get("Title") or ""]
+        except Exception:
+            pass
+        return names
+    return config.ttl_cached(f"anidb_titles:{int(tvdb_id)}", 86400, _run)
 
 
 def _sonarr_title_library():
     """{title: {"title", "alt_titles"}} for every Sonarr series (all alternate titles, unlike the trimmed hints)."""
     def _build():
-        return {x.get("title") or "": {"title": x.get("title") or "", "alt_titles": [a.get("title") for a in x.get("alternateTitles") or [] if a.get("title")]}
+        return {x.get("title") or "": {"title": x.get("title") or "", "tvdb_id": x.get("tvdbId"),
+                                       "alt_titles": [a.get("title") for a in x.get("alternateTitles") or [] if a.get("title")]}
                 for x in clients.sonarr_series_list()}
     return config.ttl_cached("sonarr_title_library", 600, _build)
 
@@ -64,15 +111,19 @@ def release_names_other_show(release_title, target, library=None):
     rel_t = (parser.parse_anime_filename(release_title or "").get("title") or "").strip()
     if len(_title_tokens(rel_t)) == 0:
         return "", ""
+    df = _title_df()
     names = [target.get("title") or ""] + list(target.get("alt_titles") or [])
-    mine = _title_score(rel_t, names)
+    mine = _title_score(rel_t, names, df)
+    if mine < 0.5 and target.get("tvdb_id"):
+        # Sonarr's alternate titles miss many romaji names: AniDB's title list decides before anything is flagged
+        mine = max(mine, _title_score(rel_t, _anidb_titles(target.get("tvdb_id")), df))
     if mine >= 0.5:
         return "", ""
     other, other_name = 0.0, ""
     for s in library or []:
         if (s.get("title") or "") == (target.get("title") or ""):
             continue
-        sc = _title_score(rel_t, [s.get("title") or ""] + list(s.get("alt_titles") or []))
+        sc = _title_score(rel_t, [s.get("title") or ""] + list(s.get("alt_titles") or []), df)
         if sc > other:
             other, other_name = sc, s.get("title") or ""
     if other >= 0.8:
@@ -165,7 +216,8 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
         try:
             lib = _sonarr_title_library()
             tgt = lib.get(target_title or "") or {"title": target_title, "alt_titles": []}
-            tgt = {"title": tgt["title"], "alt_titles": list(tgt["alt_titles"]) + list((target_ids or {}).get("alt_titles") or [])}
+            tgt = {"title": tgt["title"], "tvdb_id": tgt.get("tvdb_id") or (target_ids or {}).get("tvdb_id"),
+                   "alt_titles": list(tgt["alt_titles"]) + list((target_ids or {}).get("alt_titles") or [])}
             sev_t, why_t = release_names_other_show(rel, tgt, list(lib.values()))
             if sev_t == "blatant":
                 blatant.append(why_t)
