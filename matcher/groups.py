@@ -1395,14 +1395,39 @@ def _chat(prompt, predict=220):
     try:
         j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
     except ValueError:
-        # cut off mid-answer (ran out of tokens): ask once more for the answer alone, with room to finish it
-        _model_note["why"] = f"{model}: answer was cut off; asked again without thinking"
-        predict = predict * 2
-        resp = ask(False)
-        txt = ((resp or {}).get("message") or {}).get("content") or ""
-        i = txt.find("{")
-        j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
+        j = _salvage_json(txt)
+        if j is None:
+            # cut off mid-answer (ran out of tokens): ask once more for the answer alone, with room to finish it
+            _model_note["why"] = f"{model}: answer was cut off; asked again without thinking"
+            predict = max(predict * 4, 1200)
+            resp = ask(False)
+            txt = ((resp or {}).get("message") or {}).get("content") or ""
+            i = txt.find("{")
+            try:
+                j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
+            except ValueError:
+                j = _salvage_json(txt)
+                if j is None:
+                    raise
     return j
+
+
+_SALVAGE = re.compile(r'"(?P<k>[A-Za-z_]+)"\s*:\s*(?P<v>true|false|-?\d+(?:\.\d+)?|"(?:[^"\\]|\\.)*(?:"|$))', re.S)
+
+
+def _salvage_json(txt):
+    """Fields of a JSON answer that was cut off mid-way (simple values only; an unfinished string keeps what was
+    written). None unless it holds a decision field."""
+    out = {}
+    for m in _SALVAGE.finditer(txt or ""):
+        k, v = m.group("k"), m.group("v")
+        if v in ("true", "false"):
+            out[k] = v == "true"
+        elif v.startswith('"'):
+            out[k] = v[1:-1] if v.endswith('"') and len(v) > 1 else v[1:]
+        else:
+            out.setdefault(k, float(v) if "." in v else int(v))
+    return out if ({"holds", "action"} & set(out)) else None
 
 
 def _owner_block(about=None):
@@ -1643,7 +1668,7 @@ def _second_check(ctx, v, about=None, cast_note=None):
               f"A first reviewer proposed to {what} for '{ctx.get('series')}', because: {v.get('reason')} (evidence: {v.get('evidence')}).\n"
               "Your job: argue the strongest case AGAINST that change using only DATA and the owner's rules (main cast first, "
               "then continuity), then decide whether the change still holds.\n"
-              'Respond ONLY with JSON: {"against": "the strongest counter-argument", "holds": true|false, "confidence": 0-100}', predict=320)
+              'Respond ONLY with compact JSON, verdict first: {"holds": true|false, "confidence": 0-100, "against": "the strongest counter-argument in 1-2 sentences"}', predict=320)
     holds = j.get("holds")
     holds = holds if isinstance(holds, bool) else str(holds).lower() in ("true", "yes", "1")
     try:
