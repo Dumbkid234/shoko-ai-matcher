@@ -16,6 +16,70 @@ _RE_SHOKO_ED2K_LBL = re.compile(r"Shoko ED2K:\s*.+?\|\s*(Episode|Special|Credits
 _RE_SE_STRIP = re.compile(r"S\d{1,2}E\d{1,4}(?:\s*[-–]\s*\d{1,4})?(?:\s*[-–]\s*[^\[\(]+)?", re.I)
 
 
+_RE_TITLE_NOISE = re.compile(
+    r"\b(?:s\d{1,2}|season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+|the|a|an|no|wo|ga|wa|to|and|of|tv|"
+    r"movie|ova|oad|ona|special|specials|batch|complete|uncensored|bd|bdrip|web|dl|hevc|x264|x265|dual|audio|multi|subs?|"
+    r"19\d\d|20\d\d|ii|iii|iv)\b", re.I)
+
+
+def _title_tokens(t):
+    t = parser.norm_title(t)
+    t = _RE_TITLE_NOISE.sub(" ", t)
+    return {w for w in t.split() if len(w) >= 2 or w.isdigit()}
+
+
+def _compact(t):
+    return re.sub(r"[^a-z0-9]", "", (t or "").lower())
+
+
+def _title_score(rel_title, names):
+    """How well a release's show title matches any of a series' names: 0..1."""
+    rt, rc = _title_tokens(rel_title), _compact(rel_title)
+    best = 0.0
+    for n in names:
+        if not n:
+            continue
+        nc = _compact(n)
+        if rc and nc and len(min(rc, nc, key=len)) >= 4 and (rc.startswith(nc) or nc.startswith(rc)):
+            return 1.0
+        nt = _title_tokens(n)
+        if rt and nt:
+            best = max(best, len(rt & nt) / min(len(rt), len(nt)))
+    return best
+
+
+def _sonarr_title_library():
+    """{title: {"title", "alt_titles"}} for every Sonarr series (all alternate titles, unlike the trimmed hints)."""
+    def _build():
+        return {x.get("title") or "": {"title": x.get("title") or "", "alt_titles": [a.get("title") for a in x.get("alternateTitles") or [] if a.get("title")]}
+                for x in clients.sonarr_series_list()}
+    return config.ttl_cached("sonarr_title_library", 600, _build)
+
+
+def release_names_other_show(release_title, target, library=None):
+    """Does a release name a different show than the series it was grabbed or imported for?
+    target / library entries: {"title", "alt_titles"}. -> (severity, reason): ('blatant'|'warn'|'', text)"""
+    rel_t = (parser.parse_anime_filename(release_title or "").get("title") or "").strip()
+    if len(_title_tokens(rel_t)) == 0:
+        return "", ""
+    names = [target.get("title") or ""] + list(target.get("alt_titles") or [])
+    mine = _title_score(rel_t, names)
+    if mine >= 0.5:
+        return "", ""
+    other, other_name = 0.0, ""
+    for s in library or []:
+        if (s.get("title") or "") == (target.get("title") or ""):
+            continue
+        sc = _title_score(rel_t, [s.get("title") or ""] + list(s.get("alt_titles") or []))
+        if sc > other:
+            other, other_name = sc, s.get("title") or ""
+    if other >= 0.8:
+        return "blatant", f"Release names '{rel_t}', which is your series '{other_name}', not '{target.get('title')}'"
+    if mine == 0 and len(_title_tokens(rel_t)) >= 2:
+        return "warn", f"Release title '{rel_t}' shares no words with '{target.get('title')}' or its alternate titles"
+    return "", ""
+
+
 def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None, target_ids=None, episodes=None, movie_meta=None):
     """Evaluate a pre-rename grab or queue item. Returns (severity, reason_str): '', 'warn', or 'blatant'."""
     rel = (release_title or "").strip()
@@ -93,6 +157,20 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                 cour_reset = bool(re.search(r"\b(part|cour|season|s)\s*[2-9]\b|2nd|3rd|4th", rel, re.I))
                 if e_rel not in (e_arr, abs_arr) and not cour_reset and (abs_arr is None or e_arr == abs_arr or e_rel > abs_arr):
                     warns.append(f"Release ep #{e_rel} disagrees with Sonarr S{s_arr:02d}E{e_arr:02d} (abs={abs_arr})")
+
+    # 4b. The release names another show (Sonarr grabbed or imported the wrong series and renamed it)
+    if arr_type == "sonarr":
+        try:
+            lib = _sonarr_title_library()
+            tgt = lib.get(target_title or "") or {"title": target_title, "alt_titles": []}
+            tgt = {"title": tgt["title"], "alt_titles": list(tgt["alt_titles"]) + list((target_ids or {}).get("alt_titles") or [])}
+            sev_t, why_t = release_names_other_show(rel, tgt, list(lib.values()))
+            if sev_t == "blatant":
+                blatant.append(why_t)
+            elif sev_t == "warn":
+                warns.append(why_t)
+        except Exception as tx:
+            print(f"[WARN] Release title check failed: {tx}")
 
     # 5. Year contradiction
     rel_yr = parser.extract_source_year(rel)
@@ -224,7 +302,7 @@ def _find_grab_history_ids(arr_type, parent_id, arr_file_id, ep_ids=None, file_b
             hraw = http_pool.arr_req(arr_type, "GET", path, timeout=15)
             recs = hraw.get("records", []) if isinstance(hraw, dict) else (hraw or [])
             return [int(r["id"]) for r in recs if str(r.get("eventType") or "").lower() in ("grabbed", "1") and r.get("id")
-                    and str(r.get("downloadId") or "") == known["download_id"]][:2]
+                    and str(r.get("downloadId") or "") == known["download_id"]][:1]   # one per download (a pack has one per episode)
         except Exception as ex:
             print(f"[WARN] Grab history lookup failed ({arr_type} #{arr_file_id}): {ex}")
             return []
