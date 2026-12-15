@@ -438,6 +438,29 @@ def title_overlap(a, b):
     return len(ta & tb) / min(len(ta), len(tb))
 
 
+def _find_titled_episode(ep_title, show_title, cache, record_series, record_eps, valid_eps):
+    """Local Shoko series named like the show whose episode carries the file's episode title (long shows continue as
+    separate AniDB series: Bleach -> Thousand-Year Blood War). Found episodes become valid answers. -> [(sid, eid)]"""
+    if not show_title:
+        return []
+    try:
+        series = clients.shoko_search_series(show_title, local_only=True, cache=cache)[:6]
+    except Exception:
+        return []
+    record_series(series)
+    hits = []
+    for s in series:
+        try:
+            eps = clients.shoko_list_episodes(s["series_id"], cache=cache)
+        except Exception:
+            continue
+        good = [e for e in eps if (title_overlap(ep_title, e.get("title")) or 0) >= 0.6]
+        if good:
+            record_eps(int(s["series_id"]), good)
+            hits += [(int(s["series_id"]), e["episode_id"]) for e in good]
+    return [h for h in hits if h in valid_eps][:2]
+
+
 def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, global_unadded, anilist_hits, mapping_idx, cache=None, trace_turns=None):
     valid_series, valid_eps, valid_anidb = {}, {}, {}
     today = datetime.date.today()
@@ -634,6 +657,8 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                         title_warned.add((int(p_sid), p_eids[0]))
                         alt = sorted(((title_overlap(file_ep_title, v[3]) or 0, k) for k, v in valid_eps.items()), reverse=True)
                         alt = [k for sc, k in alt if sc >= 0.6][:2]
+                        if not alt:
+                            alt = _find_titled_episode(file_ep_title, parsed_fn.get("title") or "", cache, record_series, record_eps, valid_eps)
                         reject_msg = (f"REJECTED (title check): the file's episode title is '{file_ep_title}' but episode {p_eids[0]} is "
                                       f"'{valid_eps[(int(p_sid), p_eids[0])][3]}'. "
                                       + (f"These known episodes match the title: " + "; ".join(f"series {k[0]} episode_id {k[1]} ({valid_eps[k][0]}: {valid_eps[k][1]})" for k in alt)
@@ -647,6 +672,11 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                         continue
                 t_rec["calls"].append({"fn": "submit_proposal", "args": args, "result_preview": "recorded"})
                 print(f"[AGENT #{file_id} t{turn+1}] submit_proposal({json.dumps(args)[:180]})")
+                if (file_ep_title and p_sid is not None and p_eids and (int(p_sid), p_eids[0]) in valid_eps
+                        and title_overlap(file_ep_title, valid_eps[(int(p_sid), p_eids[0])][3]) == 0):
+                    # kept an episode whose title shares nothing with the file's: never confident enough to skip review
+                    args["confidence"] = min(int(args.get("confidence") or 0), 60)
+                    args["reason"] = (str(args.get("reason") or "") + f" [episode title differs from the file's '{file_ep_title}']").strip()
                 proposal = args
                 messages.append({"role": "tool", "content": "recorded"})
                 break
