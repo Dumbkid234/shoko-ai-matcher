@@ -1624,9 +1624,11 @@ def _second_check(ctx, v, about=None, cast_note=None):
             f"move it into group {v['target']}" + next((f" ('{c['name']}')" for c in ctx.get("candidates", []) if c.get("group_id") == v["target"]), ""))
     extra = ""
     if cast_note:
-        extra = (f"CAST CHECK (from AniDB character lists, reliable): {cast_note}. Under the owner's rule a different main cast "
-                 "makes a separate show EVEN WHEN it is a direct sequel/prequel or set in the same world; a continuity link "
-                 "alone is NOT an argument against this split. Only argue against it if DATA shows the same leads continue.\n")
+        extra = (f"CAST CHECK (from AniDB character lists, reliable): {cast_note}. " +
+                 ("Under the owner's rule a different main cast makes a separate show EVEN WHEN it is a direct sequel/prequel "
+                  "or set in the same world; a continuity link alone is NOT an argument against this split. Only argue against "
+                  "it if DATA shows the same leads continue.\n" if v["action"] == "own" else
+                  "Under the owner's rule a series belongs with the show its main characters lead.\n"))
     j = _chat(_PRINCIPLES + _owner_block(about) + f"DATA: {json.dumps(ctx, ensure_ascii=False)[:6000]}\n" + extra +
               f"A first reviewer proposed to {what} for '{ctx.get('series')}', because: {v.get('reason')} (evidence: {v.get('evidence')}).\n"
               "Your job: argue the strongest case AGAINST that change using only DATA and the owner's rules (main cast first, "
@@ -1649,6 +1651,16 @@ def _run_second_check(lib, sid, ctx, v, split, about=None):
         d = _cast_differs(lib, list(split), rest)
         if d:
             note = f"only {len(d[0])} of {d[1]} main characters of the split series also lead the rest of the show"
+    elif v["action"] == "move" and v.get("target") is not None:
+        src = lib.series[sid]["group"]
+        try:
+            here, n = cast_overlap([sid], [y for y in lib.members.get(src, ()) if y != sid], lib)
+            there, _n = cast_overlap([sid], lib.members.get(v["target"], ()), lib)
+        except Exception:
+            here, there, n = [], [], 0
+        if n >= 2 and len(there) > len(here):
+            note = (f"{len(there)} of {n} main characters of this series also lead the target show, but only {len(here)} lead "
+                    "its current show. Where it sits now is not an owner decision unless THE OWNER'S PREFERENCES or notes say so")
     holds, against, conf = _second_check(ctx, v, about, note)
     v["second_check"] = {"holds": holds, "against": against, "confidence": conf, "cast_note": note}
     if not holds and conf >= SECOND_VETO_MIN:
