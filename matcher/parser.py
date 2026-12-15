@@ -140,7 +140,10 @@ def extract_path_ids(rel_path):
 
 def parse_anime_filename(filename):
     """Anitomy-style pure-Python tokenizer: safely parses numeric titles (86, Mob Psycho 100), S3_-_07, 2x11, 12.5, v2, etc."""
-    base = os.path.splitext(os.path.basename((filename or "").replace("\\", "/")))[0]
+    base = os.path.basename((filename or "").replace("\\", "/"))
+    root, ext = os.path.splitext(base)
+    if re.fullmatch(r"\.[A-Za-z0-9]{1,5}", ext or ""):
+        base = root   # a real extension; release names ("[grp.] Show S1-5 ...") have dots that aren't one
     crc_m = _RE_CRC_HASH.search(base)
     res_m = _RE_RES.search(base)
     grp_m = _RE_GROUP_LEAD.search(base) or _RE_GROUP_TAIL.search(base)

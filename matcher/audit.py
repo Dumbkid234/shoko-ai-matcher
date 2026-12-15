@@ -24,8 +24,10 @@ _RE_TITLE_NOISE = re.compile(
 
 def _title_tokens(t):
     t = parser.norm_title(t)
-    t = _RE_TITLE_NOISE.sub(" ", t)
-    return {w for w in t.split() if len(w) >= 2 or w.isdigit()}
+    words = [w for w in _RE_TITLE_NOISE.sub(" ", t).split() if len(w) >= 2 or w.isdigit()]
+    if any(not w.isdigit() for w in words):
+        words = [w for w in words if not w.isdigit()]   # "Ranma 1-2", "Mob Psycho 100": the number isn't the name ("86" is)
+    return set(words)
 
 
 def _compact(t):
@@ -51,10 +53,17 @@ def _title_score(rel_title, names, df=None):
             return 1.0
         nt = _title_tokens(n)
         if rt and nt:
+            if len(nt) == 1 and _word_weight(next(iter(nt)), df) < 1.0 and nt != rt:
+                continue   # a one-word name made of a common word ("咲日和 ANIMATION" -> "animation") identifies nothing
             shared = rt & nt
+            w_rt, w_nt = sum(_word_weight(w, df) for w in rt), sum(_word_weight(w, df) for w in nt)
+            short = rt if w_rt <= w_nt else nt
             wsh = sum(_word_weight(w, df) for w in shared)
-            wshort = min(sum(_word_weight(w, df) for w in rt), sum(_word_weight(w, df) for w in nt))
-            sc = wsh / wshort if wshort else 0.0
+            sc = wsh / min(w_rt, w_nt) if min(w_rt, w_nt) else 0.0
+            # the shorter title's most distinctive word must be shared ("World Conquest" alone doesn't make Mynoghra InuYasha)
+            key = max(short, key=lambda w: (_word_weight(w, df), len(w)))
+            if key not in shared:
+                sc *= 0.5
             # one shared word only counts for a one-word title ("Shoujo" alone doesn't make Jigoku Shoujo Kageki Shoujo)
             if len(shared) < 2 and min(len(rt), len(nt)) > 1:
                 sc *= 0.6
