@@ -218,16 +218,29 @@ def mem_available_gb():
     return avail, cap
 
 
+_installed = {}   # name -> (size_gb, when seen): Ollama answers slowly while it is busy generating
+
+
 def model_info(name):
-    """(installed, size_gb, loaded) for an Ollama model."""
+    """(installed, size_gb, loaded) for an Ollama model. installed is None when Ollama didn't answer (busy),
+    which callers treat as unknown, not as missing."""
+    loaded = False
     try:
-        tags = (http_pool.http_json("GET", f"{config.OLLAMA_URL}/api/tags", timeout=10) or {}).get("models") or []
-        hit = next((m for m in tags if m.get("name") in (name, f"{name}:latest") or m.get("model") == name), None)
-        ps = (http_pool.http_json("GET", f"{config.OLLAMA_URL}/api/ps", timeout=10) or {}).get("models") or []
+        ps = (http_pool.http_json("GET", f"{config.OLLAMA_URL}/api/ps", timeout=30) or {}).get("models") or []
         loaded = any((m.get("name") or m.get("model")) in (name, f"{name}:latest") for m in ps)
-        return bool(hit), (hit or {}).get("size", 0) / 1073741824, loaded
     except Exception:
-        return False, 0.0, False
+        pass
+    seen = _installed.get(name)
+    if seen and time.time() - seen[1] < 600:
+        return True, seen[0], loaded
+    try:
+        tags = (http_pool.http_json("GET", f"{config.OLLAMA_URL}/api/tags", timeout=30) or {}).get("models") or []
+    except Exception:
+        return (True, seen[0], loaded) if seen else (None, 0.0, loaded)
+    hit = next((m for m in tags if m.get("name") in (name, f"{name}:latest") or m.get("model") == name), None)
+    if hit:
+        _installed[name] = ((hit.get("size") or 0) / 1073741824, time.time())
+    return bool(hit), (hit or {}).get("size", 0) / 1073741824, loaded
 
 
 def reason_model_ok():
@@ -238,8 +251,10 @@ def reason_model_ok():
     if not name or name == config.OLLAMA_MODEL:
         return False, "no separate reasoning model configured"
     installed, size, loaded = model_info(name)
-    if not installed:
+    if installed is False:
         return False, f"{name} isn't downloaded yet"
+    if installed is None:
+        return False, "Ollama didn't answer (busy); trying again shortly"
     if loaded:
         return True, "already loaded"
     need = size + config.REASON_RAM_MARGIN_GB

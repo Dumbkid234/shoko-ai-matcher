@@ -1242,13 +1242,21 @@ def _chat(prompt, predict=220):
     clients.wait_for_vram_budget()
     model, think, why = _pick_model()
     _model_note.update(used=model, why=why)
-    opts = {"temperature": 0.05 if not think else 0.3, "num_ctx": config.LLM_NUM_CTX, "num_predict": predict if not think else predict + 3000}
-    if think:
-        opts["num_thread"] = clients.cpu_threads()   # the layers that don't fit the GPU run on the pinned cores
-    resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
-        "model": model, "stream": False, "think": think, "keep_alive": "2m", "format": "json", "options": opts,
-        "messages": [{"role": "user", "content": prompt}]}, timeout=180 if not think else 1200)
+    def ask(think_now):
+        opts = {"temperature": 0.05 if not think_now else 0.3, "num_ctx": config.LLM_NUM_CTX if not think_now else max(config.LLM_NUM_CTX, 16384),
+                "num_predict": predict if not think_now else predict + 8000}
+        if model == config.REASON_MODEL:
+            opts["num_thread"] = clients.cpu_threads()   # the layers that don't fit the GPU run on the pinned cores
+        return http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
+            "model": model, "stream": False, "think": think_now, "keep_alive": "2m", "format": "json", "options": opts,
+            "messages": [{"role": "user", "content": prompt}]}, timeout=180 if not think_now else 1500)
+    resp = ask(think)
     txt = ((resp or {}).get("message") or {}).get("content") or ""
+    if think and "{" not in txt:
+        # it spent its whole budget thinking and never wrote the answer: ask once more for the answer alone
+        _model_note["why"] = f"{model}: thinking ran out of room ({(resp or {}).get('eval_count')} tokens); answered without thinking"
+        resp = ask(False)
+        txt = ((resp or {}).get("message") or {}).get("content") or ""
     i = txt.find("{")
     j, _ = json.JSONDecoder().raw_decode(txt, i if i >= 0 else 0)
     return j
