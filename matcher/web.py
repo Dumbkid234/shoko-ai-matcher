@@ -507,6 +507,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
             elif self.path == "/set_setting":
                 k, v = (form.get("k") or [""])[0], (form.get("v") or [""])[0]
+                if k not in config.ALLOWED_SETTINGS:
+                    raise ValueError(f"Unsupported setting: {k}")
                 db.set_setting(k, v)
                 msg = f"Saved {k} = {v}"
                 if k == "group_big_model" and v == "true":
