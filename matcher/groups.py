@@ -707,9 +707,15 @@ def analyse(lib):
                               f"continuity relatives are in '{lib.gname(tgt)}'" + (f" (and {len(outside) - 1} other group(s))" if len(outside) > 1 else ""),
                               [t for t in lib.ties_to_group(x, tgt) if t[0] == "strong"][:4]))
         elif not lib.named(gid):
-            # a collection you named may be themed on purpose: strays are only flagged in automatic groups
-            fixes.append(("stray", x, 0, False, f"Nothing ties it to the rest of '{lib.gname(gid)}': no AniDB/AniList relation, shared TVDB show "
-                          f"or similar title", []))
+            # a collection you named may be themed on purpose: strays are only flagged in automatic groups. With nothing
+            # at all linking it (relation, AniList, TVDB show, title) it is its own show: no AI needed (Rose of Versailles
+            # inside a Nodame Cantabile group). When nothing in the group links to anything, the main entry keeps the group.
+            g = lib.groups.get(gid) or {}
+            main_sid = int(g.get("preferred") or g.get("main") or 0)
+            if x == main_sid and all(not lib.ties_to_group(y, gid) for y in lib.members[gid]):
+                continue
+            fixes.append(("stray", x, OWN, False, f"Nothing ties it to the rest of '{lib.gname(gid)}': no AniDB/AniList relation, shared TVDB show "
+                          f"or similar title, so it is its own show", []))
 
     # Main series: a film/special/music video represents the show while a main entry of the SAME story exists
     for gid, mem in lib.members.items():
@@ -753,9 +759,9 @@ def _ai_candidates(lib, fixes):
     def rels(x, ys):
         return ", ".join(sorted({lib.rtypes.get(x, {}).get(y, "related") for y in ys}))[:200]
     for kind, sid, tgt, safe, reason, ev in fixes:
-        if kind in ("ambiguous", "stray", "misplaced") and not skip(sid):
+        if kind in ("ambiguous", "misplaced") and not skip(sid):
             cands = {S[y]["group"] for y in lib.edges.get(sid, {})} | {S[y]["group"] for y in lib.al_links.get(sid, {})} | ({tgt} if tgt else set())
-            out[sid] = (kind, cands, reason, [sid] if kind in ("stray", "misplaced") else False)
+            out[sid] = (kind, cands, reason, [sid] if kind == "misplaced" else False)
     def why_txt(cats):
         return "; ".join(_CAT_TXT[c] for c in sorted(cats) if c in _CAT_TXT)
 
@@ -951,10 +957,10 @@ def _feedback_examples(limit=20, about=None):
         sc += 5 * sum(1 for g in gnames if g and f"|{g}|" in r["gnames"])
         sc += len(words & {w for w in _WORD.findall(r["note"].lower()) if w not in _STOP})
         return sc
-    n_rel = max(1, limit - max(1, limit // 4))   # most slots for related decisions, a few for the latest ones
-    relevant = [r for r in sorted(rows, key=lambda r: (-score(r), -r["id"])) if score(r) >= 2][:n_rel]
-    picked = relevant + [r for r in rows if r not in relevant][:limit - len(relevant)]
-    return [f"{r['decision']}: {r['note']}" for r in picked]
+    # only decisions about the same series, collections or franchise words: an unrelated ruling (a spin-off rejected
+    # elsewhere) must not decide this case (it kept The Rose of Versailles inside Nodame Cantabile)
+    relevant = [r for r in sorted(rows, key=lambda r: (-score(r), -r["id"])) if score(r) >= 2][:limit]
+    return [f"{r['decision']}: {r['note']}" for r in relevant]
 
 
 def _record_feedback(detail, decision, kind="", reason=""):
