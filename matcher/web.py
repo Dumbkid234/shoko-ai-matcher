@@ -621,11 +621,25 @@ class WebHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"msg": msg})
 
 
+def _origin_backfill_once():
+    """Remaps made before v10.14 left Sonarr without their files' origins: recover them once from Sonarr history."""
+    if db.get_setting("origin_backfill_v1", "") == "done" or not config.ANIME_SONARR_URL:
+        return
+    try:
+        from . import origin
+        n, skipped = origin.backfill_remaps()
+        db.set_setting("origin_backfill_v1", "done")
+        config.diag_log("REMAP", f"Recovered the origin of {n} previously remapped file(s) from Sonarr history ({skipped} skipped)")
+    except Exception as ex:
+        print(f"[WARN] Origin backfill failed (will retry next start): {ex}")
+
+
 def start_server():
     telemetry.install()
     db.init_db()
     threading.Thread(target=engine.scheduler_loop, daemon=True).start()
     threading.Thread(target=queue_watcher_loop, daemon=True).start()
+    threading.Thread(target=_origin_backfill_once, daemon=True).start()
     signalr.start_signalr_listener()
     print(f"shoko-ai-matcher v{config.VERSION} ready on http://0.0.0.0:{config.PORT} (model={config.OLLAMA_MODEL}, vram_budget={config.VRAM_PAUSE_MB}MiB, llm_threads={config.LLM_NUM_THREAD or 'ollama default'})")
     ThreadingHTTPServer(("0.0.0.0", config.PORT), WebHandler).serve_forever()

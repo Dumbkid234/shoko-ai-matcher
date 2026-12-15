@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.parse
 
-from . import llm_agent, clients, config, db, evidence, http_pool, jobs, mappings, parser
+from . import llm_agent, clients, config, db, evidence, http_pool, jobs, mappings, origin, parser
 
 _RE_TARGET_SLOT = re.compile(r"Actually belongs in Sonarr S(\d+)E(\d+)", re.I)
 _RE_SHOKO_ED2K_LBL = re.compile(r"Shoko ED2K:\s*.+?\|\s*(Episode|Special|Credits|Trailer|Parody|Other)\s+(\d+)\s*-\s*(.*?)\s*\[([0-9-]*)\]\s*\|\|", re.I)
@@ -214,6 +214,20 @@ def blocklist_arr_queue_item(arr_type, queue_id=None, download_id="", release_ti
 
 
 def _find_grab_history_ids(arr_type, parent_id, arr_file_id, ep_ids=None, file_bn=""):
+    known = origin.get(arr_type, arr_file_id)
+    if known:
+        # a file the matcher moved: its grab is the one with its own download id, never the grab of the slot it sits in now
+        if not known.get("download_id"):
+            return []
+        try:
+            path = f"/api/v3/history/series?seriesId={int(parent_id)}" if arr_type == "sonarr" else f"/api/v3/history/movie?movieId={int(parent_id)}"
+            hraw = http_pool.arr_req(arr_type, "GET", path, timeout=15)
+            recs = hraw.get("records", []) if isinstance(hraw, dict) else (hraw or [])
+            return [int(r["id"]) for r in recs if str(r.get("eventType") or "").lower() in ("grabbed", "1") and r.get("id")
+                    and str(r.get("downloadId") or "") == known["download_id"]][:2]
+        except Exception as ex:
+            print(f"[WARN] Grab history lookup failed ({arr_type} #{arr_file_id}): {ex}")
+            return []
     try:
         path = f"/api/v3/history/series?seriesId={int(parent_id)}" if arr_type == "sonarr" else f"/api/v3/history/movie?movieId={int(parent_id)}"
         hraw = http_pool.arr_req(arr_type, "GET", path, timeout=15)
@@ -1002,6 +1016,12 @@ def build_all_remap_preview():
     return {"all": True, "mount_ok": mount_ok, "mount_msg": mount_msg, "shows": shows, "total_safe": tot_safe, "total_skipped": tot_skip}
 
 
+def _slot_of(label_or_path):
+    """'S01E04' (or a file name containing it) -> (1, 4); None if absent."""
+    m = parser._RE_SE.search(os.path.basename(str(label_or_path or "")))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 def _wait_sonarr_cmd(cmd_id, timeout_s=180):
     t0 = time.time()
     while time.time() - t0 < timeout_s:
@@ -1034,6 +1054,17 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
             return False, f"0 safe remaps for {series_title} ({len(res['skipped'])} skipped)"
 
         spath, sid = res["path"], res["series_id"]
+        # Sonarr forgets where a moved file came from (release name, download, original path): record it first
+        origins = {}
+        try:
+            efs_now = {int(e["id"]): e for e in (http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=30) or [])}
+            imports = origin.import_records(sid)
+            for m in plan:
+                ef = efs_now.get(int(m["ef_id"]))
+                if ef:
+                    origins[m["audit_key"]] = origin.capture(sid, ef, imports)
+        except Exception as ox:
+            print(f"[WARN] Remap: could not record file origins for {series_title}: {ox}")
         tmp_dir = os.path.join(spath, "_remap_tmp")
         os.makedirs(tmp_dir, exist_ok=True)
         _rprog(2, f"Remapping {series_title}: moving {len(plan)} file(s) atomically...", f"Step 2/4: Atomic move ({len(plan)} files)")
@@ -1050,7 +1081,8 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
                 sc_staged.append((tmp_sc, sc_dst))
                 sc_journal.append([sc_src, sc_dst])
             staged.append((tmp_vid, m["dst_path"], sc_staged, m["audit_key"]))
-            journal.append({"src": m["src_path"], "dst": m["dst_path"], "sidecars": sc_journal, "audit_key": m["audit_key"]})
+            journal.append({"src": m["src_path"], "dst": m["dst_path"], "sidecars": sc_journal, "audit_key": m["audit_key"],
+                            "cur": m["cur"], "dst_slot": m["dst"], "origin": origins.get(m["audit_key"])})
 
         for tmp_vid, dst_path, sc_staged, _ in staged:
             os.makedirs(os.path.dirname(dst_path), exist_ok=True)
@@ -1068,6 +1100,11 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
         _rprog(4, f"Running Sonarr RenameSeries for {series_title}...", "Step 4/4: Sonarr RenameSeries")
         c2 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RenameSeries", "seriesIds": [sid]}, timeout=20)
         _wait_sonarr_cmd(c2["id"])
+        try:
+            kept = origin.rebind_by_slot(sid, [(j["origin"], _slot_of(j["dst_slot"])) for j in journal if j.get("origin")])
+            print(f"[REMAP] Kept the origin of {kept} moved file(s) for {series_title}")
+        except Exception as ox:
+            print(f"[WARN] Remap: could not re-attach file origins for {series_title}: {ox}")
 
         try:
             http_pool.shoko_req("GET", "/api/v3/Action/RemoveMissingFiles/true", timeout=30)
@@ -1161,6 +1198,11 @@ def undo_sonarr_remap(history_id):
         config.set_state(stage="remap", cur=2, total=3, sub="Sonarr RescanSeries...", progress=f"Reverted {len(staged)} files in {title} — rescanning Sonarr...")
         c1 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RescanSeries", "seriesId": sid}, timeout=20)
         _wait_sonarr_cmd(c1["id"])
+        try:
+            back = [(m["origin"], m.get("cur") and _slot_of(m["cur"]) or _slot_of(m["src"])) for m in moves if m.get("origin")]
+            origin.rebind_by_slot(sid, [(o, sl) for o, sl in back if sl], via="remap-undo")
+        except Exception as ox:
+            print(f"[WARN] Undo remap: could not re-attach file origins for {title}: {ox}")
         config.set_state(stage="remap", cur=3, total=3, sub="Cleaning Shoko paths...", progress=f"Syncing Shoko paths for {title}...")
         try:
             http_pool.shoko_req("GET", "/api/v3/Action/RemoveMissingFiles/true", timeout=30)

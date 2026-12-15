@@ -108,6 +108,23 @@ def init_db():
         )
         """)
         c.execute("""
+        CREATE TABLE IF NOT EXISTS arr_file_origin (
+            arr_type TEXT NOT NULL,
+            series_id INTEGER NOT NULL,
+            ep_file_id INTEGER NOT NULL,
+            file_name TEXT,
+            source_title TEXT,
+            download_id TEXT,
+            dropped_path TEXT,
+            scene_name TEXT,
+            original_file_path TEXT,
+            release_group TEXT,
+            via TEXT,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (arr_type, ep_file_id)
+        )
+        """)
+        c.execute("""
         CREATE TABLE IF NOT EXISTS feedback_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT, file_id INTEGER, action TEXT,
             rel_path TEXT, prev_series TEXT, prev_episode TEXT, prev_conf INTEGER, prev_source TEXT,
