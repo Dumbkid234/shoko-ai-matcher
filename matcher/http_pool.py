@@ -135,10 +135,14 @@ def http_json(method, url, headers=None, payload=None, timeout=60):
     if headers:
         hdrs.update(headers)
     body = None
+    is_llm = isinstance(payload, dict) and ("messages" in payload or "prompt" in payload) and url.rstrip("/").endswith(("/api/chat", "/api/generate"))
+    if is_llm and config.LLM_NUM_THREAD > 0 and url.startswith(config.OLLAMA_URL):
+        opts = dict(payload.get("options") or {})
+        opts.setdefault("num_thread", config.LLM_NUM_THREAD)   # match the CPU pinning (see config)
+        payload = dict(payload, options=opts)
     if payload is not None:
         hdrs["Content-Type"] = "application/json"
         body = json.dumps(payload).encode("utf-8")
-    is_llm = isinstance(payload, dict) and ("messages" in payload or "prompt" in payload) and url.rstrip("/").endswith(("/api/chat", "/api/generate"))
     t0 = time.monotonic()
     try:
         raw = http_bytes(method, url, headers=hdrs, body=body, timeout=timeout)
