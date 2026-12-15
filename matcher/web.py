@@ -608,5 +608,5 @@ def start_server():
     threading.Thread(target=engine.scheduler_loop, daemon=True).start()
     threading.Thread(target=queue_watcher_loop, daemon=True).start()
     signalr.start_signalr_listener()
-    print(f"shoko-ai-matcher v{config.VERSION} ready on http://0.0.0.0:{config.PORT} (model={config.OLLAMA_MODEL}, vram_budget={config.VRAM_PAUSE_MB}MiB)")
+    print(f"shoko-ai-matcher v{config.VERSION} ready on http://0.0.0.0:{config.PORT} (model={config.OLLAMA_MODEL}, vram_budget={config.VRAM_PAUSE_MB}MiB, llm_threads={config.LLM_NUM_THREAD or 'ollama default'})")
     ThreadingHTTPServer(("0.0.0.0", config.PORT), WebHandler).serve_forever()

@@ -22,6 +22,28 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:8b")
 # Every LLM call uses the same context size: Ollama reloads the model whenever num_ctx changes
 LLM_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "8192"))
+
+
+def _physical_cores_allowed():
+    """Physical cores this container may run on (CPU pinning / cpuset), counting hyperthread siblings once.
+    Ollama sizes its thread pool from the host's cores and ignores pinning; on a pinned container that
+    oversubscribes the allowed CPUs and slows CPU-side inference by an order of magnitude."""
+    try:
+        cpus = sorted(os.sched_getaffinity(0))
+    except Exception:
+        return 0
+    cores = set()
+    for c in cpus:
+        try:
+            with open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list") as fh:
+                cores.add(fh.read().strip())
+        except Exception:
+            cores.add(str(c))
+    return len(cores)
+
+
+_bundled = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").startswith(("http://127.0.0.1", "http://localhost"))
+LLM_NUM_THREAD = int(os.environ.get("OLLAMA_NUM_THREAD") or ((_physical_cores_allowed() or 0) if _bundled else 0))
 # Bigger model for the slow, reasoning-heavy jobs (Shoko Groups AI); file matching stays on OLLAMA_MODEL.
 REASON_MODEL = os.environ.get("OLLAMA_REASON_MODEL", "qwen3:30b").strip()
 REASON_RAM_MARGIN_GB = float(os.environ.get("REASON_RAM_MARGIN_GB", "3"))
