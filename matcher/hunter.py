@@ -302,6 +302,13 @@ def hunt_sonarr(budget, now, report):
             if (audit.release_title_score(t, tgt) or 0) >= 0.5:
                 mine.append(r)
         mine_ids = {id(r) for r in mine}
+        specials = []
+        if any(e.get("seasonNumber") == 0 for _, e in eps):
+            try:
+                specials = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=30) or []
+                            if e.get("seasonNumber") == 0]
+            except Exception:
+                specials = [e for _, e in eps if e.get("seasonNumber") == 0]
         seadex = _seadex_groups(tvdb_id=series.get("tvdbId"))
         report["searched"].append(title)
         covered = set()
@@ -311,8 +318,13 @@ def hunt_sonarr(budget, now, report):
             key = f"sonarr:ep:{ep['id']}"
             label = f"{title} S{int(ep['seasonNumber']):02d}E{int(ep['episodeNumber']):02d}" + (" (upgrade)" if kind == "cutoff" else "")
             special = ep.get("seasonNumber") == 0
+            by_title = set()
             if special:
-                pool = [r for r in usable if _special_match(r["title"], ep, id(r) in mine_ids)]
+                # specials: by their own numbering (S00E03, an S00 pack) or by their title. A release whose title
+                # matches more than one special of the series is a pack or ambiguous: Sonarr must map it itself.
+                by_title = {id(r) for r in usable if _special_match(r["title"], ep, id(r) in mine_ids)
+                            and sum(1 for sp in specials if _special_match(r["title"], sp, id(r) in mine_ids)) == 1}
+                pool = [r for r in mine if _covers(r["title"], ep)] + [r for r in usable if id(r) in by_title]
             else:
                 pool = [r for r in mine if _covers(r["title"], ep)]
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
@@ -328,7 +340,7 @@ def hunt_sonarr(budget, now, report):
                 if not _sonarr_maps_to(r["title"], sid, [int(ep["id"])]):
                     # Sonarr can't read this name, or reads it as another series: offer it under a clean name, but only
                     # when the release itself names exactly this one episode (a clean name never invents numbers)
-                    if not (special or _explicit_single(r["title"], ep)):
+                    if not ((special and id(r) in by_title) or _explicit_single(r["title"], ep)):
                         continue
                     clean = next((c for c in (_clean_title(r["title"], nm, ep["seasonNumber"], ep["episodeNumber"]) for nm in names[:2])
                                   if _sonarr_maps_to(c, sid, [int(ep["id"])])), None)
