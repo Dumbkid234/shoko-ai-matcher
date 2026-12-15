@@ -67,10 +67,11 @@ _CAT_ORDER = {"continuity": 0, "samecast": 1, "film": 2, "universe": 3, "newshow
 _AL_CAT = {"SPIN_OFF": "spinoff", "ALTERNATIVE": "remake", "CHARACTER": "crossover", "OTHER": "crossover"}
 _CAT_TXT = {"spinoff": "spin-off series are separate shows (their films go in the main show)", "remake": "remakes and alternate versions are separate shows",
             "altuniverse": "alternate universes are separate shows", "crossover": "crossovers and parodies stay separate",
-            "universe": "one show per universe", "samecast": "same-cast continuations are the same show", "film": "films and specials go in their show"}
+            "universe": "one show per universe", "samecast": "same-cast continuations are the same show", "film": "films and specials go in their show",
+            "setting": "same world with a different story and cast = separate shows"}
 RULES = {"spinoff": "group_rule_spinoffs", "remake": "group_rule_remakes", "crossover": "group_rule_crossovers",
          "altuniverse": "group_rule_crossovers", "universe": "group_rule_universe"}
-_SEPARATE = ("spinoff", "remake", "altuniverse", "crossover")
+_SEPARATE = ("spinoff", "remake", "altuniverse", "crossover", "setting")
 _FILMISH = {"movie", "ova", "tvspecial", "musicvideo", "other", "2", "3", "4"}
 
 
@@ -101,6 +102,8 @@ def verdict(cat, rules, versions_together=False):
     """What the owner's rules say about a link: 'together', 'separate' or 'ask' (taste: AI decides)."""
     if cat in ("continuity", "samecast", "film", "tvdb"):
         return "together"
+    if cat == "setting":
+        return "separate"   # same world, different story and cast: your answer (Burn the Witch, The Night Is Short, Mononoke)
     if cat == "universe":
         return "ask"   # titles match but casts may not (Garo/Macross yes, White Album 2/Wagnaria no): the AI decides with your past calls
     if cat == "remake" and versions_together:
@@ -129,6 +132,7 @@ def rules_text(rules=None):
     return "; ".join(parts) + "."
 
 
+_VS = re.compile(r"\bvs\.?\s|\s\u00d7\s", re.I)
 _NORM = re.compile(r"\(\d{4}\)|[^\w\s]")
 
 
@@ -452,6 +456,8 @@ class Library:
         """Same-cast continuations and films/specials of a franchise are part of a show, whatever AniDB calls the link
         (remakes excepted). AniDB 'same setting' only means one universe when the titles share a word."""
         filmish = self.typ(s1) in _FILMISH or self.typ(s2) in _FILMISH
+        if cat == "crossover" and any(_VS.search(self.series[x]["name"]) for x in (s1, s2)):
+            return cat   # 'LUPIN THE 3rd vs. CAT'S EYE' is a crossover, not a film of either show
         if cat in ("spinoff", "crossover", "universe") or (cat == "altuniverse" and filmish):
             if self.same_cast(s1, s2):
                 return "samecast"
@@ -1309,16 +1315,84 @@ def _rule_block(lib, sid, gid):
     return "your rule: " + "; ".join(_CAT_TXT[c] for c in sorted(cats) if c in _CAT_TXT)
 
 
+def _pair_cats(lib, x, y):
+    """Link categories between two entries, from AniDB, AniList and TVDB. AniList's SPIN_OFF wins over AniDB's
+    prequel/sequel for two series (Konosuba: An Explosion, A Certain Scientific Accelerator)."""
+    cats = set()
+    for c in (lib.cat.get(x, {}).get(y), lib.al_cat.get(x, {}).get(y), lib.cat.get(y, {}).get(x), lib.al_cat.get(y, {}).get(x)):
+        if c:
+            cats.add(c)
+    if lib.series[x].get("tvdb") and lib.series[x]["tvdb"] == lib.series[y].get("tvdb"):
+        cats.add("tvdb")
+    if cats & {"continuity", "newshow"} and lib.typ(x) in _SERIES_TYPES and lib.typ(y) in _SERIES_TYPES and lib.al_spinoff(x, y):
+        cats = (cats - {"continuity", "newshow"}) | {"spinoff"}
+    if "crossover" in cats and any(_VS.search(lib.series[z]["name"]) for z in (x, y)):
+        cats = {"crossover"}   # 'X vs Y' stays a crossover even when TVDB files it under one side (Lupin vs Cat's Eye)
+    return cats
+
+
+def ai_track_record():
+    """How the AI's suggestions fared with you, and how often the data checks stopped it (Debug Report)."""
+    with db.db_conn() as c:
+        fx = collections.Counter((r["kind"], r["status"]) for r in c.execute(
+            "SELECT kind, status FROM group_fixes WHERE kind IN ('ai', 'ai_split', 'show')"))
+        rows = [json.loads(r["verdict_json"]) for r in c.execute("SELECT verdict_json FROM group_ai")]
+    applied = sum(v for (k, s), v in fx.items() if s == "applied")
+    rejected = sum(v for (k, s), v in fx.items() if s == "dismissed")
+    blocked = collections.Counter((v.get("blocked") or "").split(":")[0][:60] for v in rows if v.get("blocked"))
+    return {"verdicts": len(rows), "suggested_changes_applied_by_you": applied, "suggested_changes_rejected_by_you": rejected,
+            "accuracy_pct": round(100 * applied / (applied + rejected)) if applied + rejected else None,
+            "stopped_by_data_checks": sum(blocked.values()), "stopped_why": dict(blocked.most_common(8)),
+            "open": sum(v for (k, s), v in fx.items() if s == "proposed")}
+
+
+def _move_check(lib, x, src, tgt, rules=None):
+    """Hard checks on any AI move of x from group src into tgt; returns why it is refused, or None.
+    The model often invents relations ('Gundam X is a sequel to Mobile Suit Gundam') and is overconfident, so a move
+    only stands when the app's own data backs it and it doesn't undo your own sorting."""
+    rules = rules or hard_rules()
+    if not tgt or tgt == src or tgt not in lib.members or lib.locked(tgt):
+        return "no valid target collection"
+    if x in lib.pins:
+        return "pinned by you"
+
+    def verdicts(gid):
+        out = {}
+        for y in lib.members.get(gid, ()):
+            if y != x:
+                for c in _pair_cats(lib, x, y):
+                    out[c] = verdict(c, rules, lib.versions(gid))
+        return out
+    to_v, here_v = verdicts(tgt), verdicts(src)
+    if not to_v:
+        return f"nothing in the data links it to '{lib.gname(tgt)}' (the reason given isn't backed by any relation or TVDB show)"
+    if all(v == "separate" for v in to_v.values()):
+        return "your rule: " + "; ".join(_CAT_TXT[c] for c in sorted(to_v) if c in _CAT_TXT)
+    if any(v == "together" for v in here_v.values()):
+        return f"it is continuity with its current show '{lib.gname(src)}' ({', '.join(sorted(c for c, v in here_v.items() if v == 'together'))})"
+    rank = {"together": 2, "ask": 1, "separate": 0}
+    best = lambda vs: max((rank[v] for v in vs.values()), default=-1)
+    if best(here_v) >= best(to_v):
+        return f"it is tied at least as closely to its current show '{lib.gname(src)}' as to '{lib.gname(tgt)}'; nothing gained by moving it"
+    strong_to = any(v == "together" for v in to_v.values())
+    if (lib.named(src) or lib.named(tgt)) and not ({c for c, v in to_v.items() if v == "together"} & {"continuity", "tvdb", "samecast"}):
+        return (f"you sorted it into '{lib.gname(src)}' yourself" if lib.named(src) else f"'{lib.gname(tgt)}' is a collection you named") \
+            + "; only a direct sequel/prequel link or the same TVDB show can justify the AI changing that"
+    if lib.named(src) and not strong_to:
+        return f"you sorted it into '{lib.gname(src)}' yourself; only a direct continuity link could justify moving it"
+    if lib.named(tgt) and not strong_to:
+        return f"'{lib.gname(tgt)}' is a collection you named; only a direct continuity link lets the AI add to it"
+    return None
+
+
 def _gate(lib, sid, v, cands, split):
     """Hard checks on a model verdict: it may not act on links the data doesn't have."""
     S = lib.series
     if v["action"] == "move":
         if v["target"] not in cands:
             v.update(action="keep", blocked="picked a collection outside the candidates")
-        elif not lib.real_ties_to_group(sid, v["target"]):
-            v.update(action="keep", blocked=f"no relation or shared TVDB show links it to '{lib.gname(v['target'])}': the claim isn't backed by data")
         else:
-            why = _rule_block(lib, sid, v["target"])
+            why = _move_check(lib, sid, S[sid]["group"], v["target"])
             if why:
                 v.update(action="keep", blocked=why)
     elif v["action"] == "own":
@@ -1466,12 +1540,9 @@ def _gate_show(lib, gid, j):
             v["blocked"] = "pinned by you"
         elif role == "wrong_show":
             tgt = int(m.get("target_group_id") or 0)
-            if tgt == gid or tgt not in lib.members or lib.locked(tgt):
-                v["blocked"] = "no valid target collection"
-            elif not lib.real_ties_to_group(x, tgt):
-                v["blocked"] = f"no relation or shared TVDB show links it to '{lib.gname(tgt)}'"
-            elif _rule_block(lib, x, tgt):
-                v["blocked"] = _rule_block(lib, x, tgt)
+            why = _move_check(lib, x, gid, tgt)
+            if why:
+                v["blocked"] = why
             else:
                 v["target"] = tgt
         out["members"][x] = v
