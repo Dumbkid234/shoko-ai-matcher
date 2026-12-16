@@ -1153,7 +1153,7 @@ def clean_stale_blocked():
     Downloads for episodes still missing are left alone (the import fix or you may still place them). -> removed"""
     if not config.ANIME_SONARR_URL:
         return 0
-    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500&includeEpisode=true", timeout=60) or {}
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000&includeEpisode=true", timeout=90) or {}
     by_dl = {}
     for x in q.get("records") or []:
         by_dl.setdefault(x.get("downloadId") or x["id"], []).append(x)
@@ -1267,7 +1267,7 @@ def import_blocked_regular():
     23, not 10). All files of a download go in one import. Shoko's hash audit checks them afterwards. -> imported"""
     if not config.ANIME_SONARR_URL:
         return 0
-    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500&includeEpisode=true", timeout=60) or {}
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000&includeEpisode=true", timeout=90) or {}
     by_dl = {}
     for x in q.get("records") or []:
         if x.get("downloadId"):
@@ -1309,6 +1309,8 @@ def import_blocked_regular():
         plan, used, ok = [], set(), bool(vids)
         for v in vids:
             ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}
+            if any(int(e.get("seasonNumber") or 0) == 0 for e in v.get("episodes") or []):
+                continue   # a special inside a season pack: left for the specials fix
             if ids and not ids <= set(eps):
                 if all(e.get("hasFile") for e in v.get("episodes") or []):
                     continue   # a pack file for an episode another download already filled
@@ -1317,8 +1319,6 @@ def import_blocked_regular():
             if not ids or not ids <= set(eps) or ids & used:
                 ok = False
                 break
-            if any(int(e.get("seasonNumber") or 0) == 0 for e in v.get("episodes") or []):
-                continue   # a special inside a season pack: left for the specials fix
             if ids & (filled | claimed):
                 # another download already filled (or is filling) this episode: only the still-empty episodes go in
                 continue
@@ -1360,7 +1360,7 @@ def decide_stalled_queue():
     for arr in ("sonarr", "radarr"):
         if not (config.ANIME_SONARR_URL if arr == "sonarr" else config.ANIME_RADARR_URL):
             continue
-        q = http_pool.arr_req(arr, "GET", f"/api/v3/queue?pageSize=500&{'includeEpisode' if arr == 'sonarr' else 'includeMovie'}=true", timeout=60) or {}
+        q = http_pool.arr_req(arr, "GET", f"/api/v3/queue?pageSize=2000&{'includeEpisode' if arr == 'sonarr' else 'includeMovie'}=true", timeout=60) or {}
         by_dl = {}
         for x in q.get("records") or []:
             by_dl.setdefault(x.get("downloadId") or f"id{x['id']}", []).append(x)
@@ -1495,7 +1495,7 @@ def fix_blocked_imports():
     if not config.ANIME_SONARR_URL:
         return 0
     _ensure_table()
-    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500&includeEpisode=true&includeUnknownSeriesItems=true", timeout=60) or {}
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000&includeEpisode=true&includeUnknownSeriesItems=true", timeout=60) or {}
     recs = q.get("records") or []
     by_dl = {}
     for x in recs:
