@@ -1322,7 +1322,11 @@ def scheduler_loop():
             jobs.submit("rearm", "Re-arm missed re-downloads", audit.restore_missed_researches)
             if db.get_setting("auto_sort_groups", "false").lower() == "true":
                 from . import groups as _groups
-                jobs.submit("groups_auto", "Auto-sort Shoko groups (safe moves only)", _groups.auto_sort)
+                # the AI review that Auto-Sort's 95%+ verdicts come from: once a day (cached cases cost nothing), then sort
+                if time.time() - float(db.get_setting("groups_ai_last", "0") or 0) > 86400:
+                    db.set_setting("groups_ai_last", str(int(time.time())))
+                    jobs.submit("groups_ai", "AI review of Shoko groups", _groups.ai_review)
+                jobs.submit("groups_auto", "Auto-sort Shoko groups", _groups.auto_sort)
             if db.get_setting("poster_auto", "true").lower() != "false":
                 from . import posters as _posters
                 jobs.submit("posters", "Find high-resolution posters (same artwork)", _posters.scan)
