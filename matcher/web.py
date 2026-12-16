@@ -166,6 +166,7 @@ def queue_watcher_loop():
                 from . import hunter
                 hunter.fix_blocked_imports()
                 hunter.import_blocked_regular()
+                hunter.fix_blocked_radarr()
                 hunter.clean_stale_blocked()
                 hunter.decide_stalled_queue()
         except Exception as e:
