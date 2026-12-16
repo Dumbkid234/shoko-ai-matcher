@@ -1342,6 +1342,8 @@ def scheduler_loop():
             jobs.submit("dupes_xapp", "Remove Sonarr copies of Radarr films (same file)",
                         lambda: (True, f"Removed {_h3.resolve_cross_app_duplicates()} identical and "
                                        f"{sum(1 for _, v in _h3.resolve_film_duplicates() if v.startswith('Radarr keeps'))} lesser Sonarr copies of films Radarr has"))
+            from . import adopt as _adopt
+            jobs.submit("adopt_auto", "Adopt hand-added folders into Sonarr/Radarr (weekly)", _adopt.auto_adopt)
             from . import maintenance as _maint
             jobs.submit("maintenance", "Weekly maintenance (prune caches, compact database)", _maint.run)
         except Exception as ex:   # one bad cycle must never stop the scheduler
