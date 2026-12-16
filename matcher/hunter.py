@@ -398,6 +398,33 @@ def _film_for_special(show, e):
     return {"tmdb": tmdb, "title": lk.get("title"), "aid": aid, "lookup": lk}
 
 
+def _shoko_files_for_aid(aid):
+    """How many files Shoko holds for an AniDB entry, wherever they are (hand-added packs outside Sonarr/Radarr too)."""
+    def _get():
+        try:
+            sid = int(http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}/Series", timeout=20)["IDs"]["ID"])
+            d = http_pool.shoko_req("GET", f"/api/v3/Series/{sid}/File?pageSize=1", timeout=20) or {}
+            return int(d.get("Total") or 0) if isinstance(d, dict) else len(d)
+        except Exception:
+            return 0
+    return config.ttl_cached(f"hunter_shoko_files_{int(aid)}", 3600, _get)
+
+
+def owned_outside_arr(series):
+    """A Sonarr series with no files of its own whose episodes Shoko already holds elsewhere (a hand-added pack in
+    the library): Sonarr thinks it's all missing, but downloading would only duplicate it. -> True/False"""
+    if "statistics" not in series and series.get("id"):
+        series = dict(series, **(http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(series['id'])}", timeout=30) or {}))
+    if int((series.get("statistics") or {}).get("episodeFileCount") or 0) > 0 or not series.get("tvdbId"):
+        return False
+    try:
+        mappings.MAPPINGS.refresh_if_needed()
+        aids = mappings.MAPPINGS.lookup(tvdb_id=series["tvdbId"], media_type="show")[:6]
+    except Exception:
+        return False
+    return sum(1 for a in aids if _shoko_files_for_aid(a)) >= max(1, len(aids) // 2)
+
+
 def _radarr_has_tmdb(tmdb):
     return any(int(m.get("tmdbId") or 0) == int(tmdb) for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or [])
 
@@ -423,6 +450,13 @@ def route_film(show, e, dry=False):
     film = _film_for_special(show, e)
     if not film:
         return None
+    if _shoko_files_for_aid(film["aid"]):
+        # already in the library outside Sonarr/Radarr (a hand-added pack): nothing to download
+        if not dry and e.get("monitored") and not e.get("hasFile"):
+            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(e["id"])], "monitored": False}, timeout=30)
+            config.diag_log("FILMS", f"'{show.get('title')}' S00E{int(e['episodeNumber']):02d} '{e.get('title')}' is already in your library "
+                                     f"outside Sonarr/Radarr: special unmonitored, nothing downloaded")
+        return "owned"
     have = _radarr_has_tmdb(film["tmdb"])
     if not dry:
         if not have:
@@ -482,7 +516,7 @@ def monitor_specials(dry=False):
                     r = None
                     print(f"[WARN] Films: {s.get('title')} S00E{e.get('episodeNumber')}: {str(ex)[:120]}")
                 if r:
-                    films.append(f"{s.get('title')}: {e.get('title')} ({'added' if r == 'added' else 'already in Radarr'})")
+                    films.append(f"{s.get('title')}: {e.get('title')} ({ {'added': 'added', 'in_radarr': 'already in Radarr'}.get(r, 'already in your library')})")
                     done_before.add(e["id"])
                     continue
             if e.get("seasonNumber") != 0 or e.get("monitored") or e.get("hasFile") or e["id"] in done_before or not _special_wanted(e, today):
@@ -596,6 +630,11 @@ def hunt_sonarr(budget, now, report):
         eps = by_series[sid]
         series = eps[0][1].get("series") or {}
         title = series.get("title") or ""
+        if owned_outside_arr(series):
+            for _, ep in eps:
+                _log(f"sonarr:ep:{ep['id']}", title, now, None, "in your library outside Sonarr (Shoko has it)")
+            report.setdefault("owned_outside", []).append(title)
+            continue
         tgt = lib.get(title) or {"title": title, "alt_titles": [], "tvdb_id": series.get("tvdbId")}
         names = _queries([title] + _main_titles(tvdb_id=series.get("tvdbId")))
         results = []
@@ -669,7 +708,7 @@ def hunt_sonarr(budget, now, report):
                 except Exception:
                     routed = None
                 if routed:
-                    _log(key, label, now, None, "a film: " + ("added to Radarr" if routed == "added" else "already in Radarr"))
+                    _log(key, label, now, None, "a film: " + {"added": "added to Radarr", "in_radarr": "already in Radarr"}.get(routed, "already in your library"))
                     continue
             for r in cands:
                 # while every refusal is only about the minimum score, look at a few more to find the best of them
