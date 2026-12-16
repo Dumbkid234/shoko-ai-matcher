@@ -21,25 +21,33 @@ from . import config, http_pool, mappings
 _VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm")
 
 
+def _shoko_index():
+    """Every Shoko file by its top folder, read once (42k files) and kept for half an hour."""
+    def _build():
+        idx, page = collections.defaultdict(list), 1
+        while True:
+            d = http_pool.shoko_req("GET", f"/api/v3/File?pageSize=1000&page={page}&include=XRefs&include=MediaInfo", timeout=180) or {}
+            rows = d.get("List") or []
+            for f in rows:
+                for loc in f.get("Locations") or []:
+                    rp = (loc.get("RelativePath") or "").strip("/")
+                    idx[rp.split("/", 1)[0]].append((rp, f))
+            if len(rows) < 1000:
+                break
+            page += 1
+        return idx
+    return config.ttl_cached("adopt_shoko_index", 1800, _build)
+
+
 def _shoko_files(folder):
-    out, page = [], 1
-    while True:
-        d = http_pool.shoko_req("GET", f"/api/v3/File?pageSize=1000&page={page}&include=XRefs&include=MediaInfo", timeout=180) or {}
-        rows = d.get("List") or []
-        for f in rows:
-            for loc in f.get("Locations") or []:
-                rp = (loc.get("RelativePath") or "").strip("/")
-                if rp.split("/", 1)[0] == folder:
-                    out.append((rp, f))
-        if len(rows) < 1000:
-            break
-        page += 1
-    return out
+    return _shoko_index().get(folder) or []
 
 
 def _ep_info(eid):
-    a = (http_pool.shoko_req("GET", f"/api/v3/Episode/{int(eid)}?includeDataFrom=AniDB", timeout=30) or {}).get("AniDB") or {}
-    return {"Normal": "Episode", "Episode": "Episode", "Special": "Special"}.get(a.get("Type"), a.get("Type")), a.get("EpisodeNumber")
+    def _get():
+        a = (http_pool.shoko_req("GET", f"/api/v3/Episode/{int(eid)}?includeDataFrom=AniDB", timeout=30) or {}).get("AniDB") or {}
+        return {"Normal": "Episode", "Episode": "Episode", "Special": "Special"}.get(a.get("Type"), a.get("Type")), a.get("EpisodeNumber")
+    return config.ttl_cached(f"adopt_ep_{int(eid)}", 86400, _get)
 
 
 def _anidb_type(aid):
