@@ -242,3 +242,52 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
     config.diag_log("ADOPT", f"'{folder}': {rep['episodes']} episode file(s) to Sonarr, {rep['movies']} film(s) to Radarr, "
                              f"{len(rep['deleted'])} duplicate film copy/copies deleted, {len(rep['left'])} left in place")
     return rep
+
+
+AUTO_PER_RUN = 5
+
+
+def unmanaged_folders():
+    """Top-level library folders Sonarr/Radarr don't know (hand-added packs)."""
+    son = {x["path"].rstrip("/").rsplit("/", 1)[-1] for x in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=120) or []}
+    try:
+        names = os.listdir("/anime")
+    except Exception:
+        return []
+    return sorted(d for d in names if os.path.isdir(os.path.join("/anime", d)) and d not in son and not d.startswith((".", "_"))
+                  and "[tvdb-" not in d and "[imdbid-" not in d)
+
+
+def auto_adopt():
+    """Weekly: adopt new hand-added folders, but only those where EVERY video file has a certain place (nothing would be
+    left behind); files are moved, never deleted. Others are listed for you. -> (ok, message)"""
+    from . import db
+    import time as _t
+    if db.get_setting("adopt_auto", "true").lower() != "true":
+        return True, "Auto-adopt is off"
+    now = int(_t.time())
+    if now - int(db.get_setting("adopt_last", "0") or 0) < 7 * 86400:
+        return True, "Auto-adopt ran this week"
+    db.set_setting("adopt_last", str(now))
+    done, waiting = [], []
+    for fo in unmanaged_folders():
+        if len(done) >= AUTO_PER_RUN:
+            break
+        try:
+            r = adopt_folder(fo, dry=True)
+        except Exception as ex:
+            waiting.append(f"{fo} (error: {str(ex)[:60]})")
+            continue
+        if r["episodes"] + r["movies"] == 0:
+            continue
+        if r["left"] or r["dupes"]:
+            waiting.append(f"{fo} ({len(r['left'])} file(s) without a certain place)")
+            continue
+        try:
+            adopt_folder(fo, dry=False)
+            done.append(fo)
+        except Exception as ex:
+            waiting.append(f"{fo} (error: {str(ex)[:60]})")
+    msg = f"Auto-adopt: moved {len(done)} hand-added folder(s) into Sonarr/Radarr" + (f"; {len(waiting)} need a look: " + "; ".join(waiting[:5]) if waiting else "")
+    config.diag_log("ADOPT", msg)
+    return True, msg

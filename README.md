@@ -50,6 +50,7 @@ AniDB/Shoko, TVDB/Sonarr and TMDB/Radarr often disagree on anime seasons, split 
   - Then: a download stalled for 24 h (no seeds or connections), still downloading after 7 days, failed, or blocked at import for 72 h is removed and blocklisted, and its still-missing episodes or movie are searched again.
 - **Adopting hand-added folders**
   - `matcher/adopt.py` moves a pack dropped straight into the library into Sonarr/Radarr using what Shoko proved by hash: films (an AniDB *Movie* with one TMDB id) go to Radarr, staged through Radarr's own share; every other file goes to the TVDB slot the mapping lists give its AniDB episode. Missing series/movies are added first (your profile and root folder, no search). Files are moved, never copied; anything without a certain slot, or whose slot already has a file, stays where it is. Film copies Radarr already holds at least as well can be deleted.
+  - Weekly, new hand-added folders are adopted automatically when every video in them has a certain place (moved, never deleted; at most 5 a week); the rest are listed in the log for you.
 - **Self-maintenance**
   - The scheduler and the job worker survive any error in a cycle; a weekly maintenance job drops poster fingerprints unused for 90 days, prunes old logs and compacts the database; the groups AI review runs daily when Auto-Sort is on; folders the app creates belong to the media user (nobody:users), so Sonarr/Radarr can always move files in and out.
 - **Housekeeping (automatic)**
