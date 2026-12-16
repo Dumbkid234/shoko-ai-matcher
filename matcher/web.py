@@ -524,7 +524,6 @@ class WebHandler(BaseHTTPRequestHandler):
                 db.set_setting(k, v)
                 msg = f"Saved {k} = {v}"
                 if k == "group_big_model" and v == "true":
-                    from . import clients
                     if not clients.model_info(config.REASON_MODEL)[0]:
                         _, jm = jobs.submit("pull_reason_model", f"Download {config.REASON_MODEL}",
                                             lambda: clients.pull_model(config.REASON_MODEL, lambda t: config.set_state(progress=t)))
