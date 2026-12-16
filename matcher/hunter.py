@@ -935,9 +935,11 @@ def clean_stale_blocked():
         except Exception:
             continue
         eps = [r.get("episode") for r in rows]
-        if now - added < STALE_BLOCKED_HOURS * 3600 or not eps or not all(e and e.get("hasFile") for e in eps):
+        msgs = "; ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
+        refused = bool(_re.search(r"not an? (?:custom format )?upgrade", msgs, _re.I))   # Sonarr itself said it adds nothing
+        if now - added < STALE_BLOCKED_HOURS * 3600 or not eps or not (refused or all(e and e.get("hasFile") for e in eps)):
             continue
-        msgs = "; ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])[:160]
+        msgs = msgs[:160]
         removed += _remove_queue(rows[0], blocklist=True, why=f"blocked {int((now - added) / 3600)} h, every episode already has a file: {msgs}")
     return removed
 
