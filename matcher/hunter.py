@@ -370,6 +370,7 @@ def _film_for_special(show, e):
     if rt and rt < FILM_MIN_MINUTES:
         return None
     try:
+        mappings.MAPPINGS.refresh_if_needed()
         hits = mappings.MAPPINGS.resolve_episode(tvdb_id=show.get("tvdbId"), season=0, episode=int(e["episodeNumber"]), media_type="show")
     except Exception:
         return None
