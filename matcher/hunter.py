@@ -338,6 +338,102 @@ _RE_SPECIAL_KEEP = _re.compile(r"\b(ova|oad|ona|movie|film|finale|gaiden|special
 SPECIAL_SEARCHES = 20         # newly monitored specials Sonarr searches per run (each search hits every indexer)
 
 
+# ------------------------------------------------------------------------------------- films -> Radarr
+FILMS_TO_RADARR_PER_RUN = 10   # Radarr searches each film it adds: kept low for indexer limits
+FILM_MIN_MINUTES = 45
+
+
+def _tmdb_movies_by_aid():
+    def _build():
+        out = {}
+        for k, v in mappings.MAPPINGS.by_tmdb_movie.items():
+            for a in (v if isinstance(v, (set, list, tuple)) else [v]):
+                out.setdefault(int(a), set()).add(int(k))
+        return out
+    return config.ttl_cached("hunter_tmdb_movies_by_aid", 3600, _build)
+
+
+def _anidb_type(aid):
+    def _get():
+        try:
+            return (http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}", timeout=20) or {}).get("Type") or ""
+        except Exception:
+            return ""
+    return config.ttl_cached(f"hunter_anidb_type_{int(aid)}", 86400, _get)
+
+
+def _film_for_special(show, e):
+    """A Sonarr special that is a theatrical film: the mapping lists tie its slot to an AniDB entry of type Movie with
+    exactly one TMDB movie id, it runs 45+ minutes (or has no runtime yet), and TMDB's title agrees with Sonarr's.
+    -> {"tmdb": id, "title": radarr lookup title, "aid": aid} or None. Short films and OVAs stay in Sonarr."""
+    rt = int(e.get("runtime") or 0)
+    if rt and rt < FILM_MIN_MINUTES:
+        return None
+    try:
+        mappings.MAPPINGS.refresh_if_needed()
+        hits = mappings.MAPPINGS.resolve_episode(tvdb_id=show.get("tvdbId"), season=0, episode=int(e["episodeNumber"]), media_type="show")
+    except Exception:
+        return None
+    aids = {int(h[0]) for h in hits or []}
+    if len(aids) != 1:
+        return None
+    aid = next(iter(aids))
+    tm = _tmdb_movies_by_aid().get(aid) or set()
+    if len(tm) != 1 or _anidb_type(aid) != "Movie":
+        return None
+    tmdb = next(iter(tm))
+    try:
+        lk = http_pool.arr_req("radarr", "GET", f"/api/v3/movie/lookup/tmdb?tmdbId={tmdb}", timeout=30) or {}
+    except Exception:
+        return None
+    names = [lk.get("title") or "", lk.get("originalTitle") or ""] + [a.get("title") or "" for a in lk.get("alternateTitles") or []]
+    t, df = e.get("title") or "", audit._title_df()
+    agree = any(_same_title(t, n, df) or _franchise_same(t, show.get("title") or "", n) for n in names if n)
+    if not agree:
+        ew = _stem_tokens(t) - _stem_tokens(show.get("title") or "") - _GENERIC_FILM
+        agree = len(ew) >= 2 and any(ew <= _stem_tokens(n) for n in names if n)
+    yr, ay = int(lk.get("year") or 0), str(e.get("airDate") or "")[:4]
+    if not agree or (yr and ay.isdigit() and abs(int(ay) - yr) > 1):
+        return None
+    return {"tmdb": tmdb, "title": lk.get("title"), "aid": aid, "lookup": lk}
+
+
+def _radarr_has_tmdb(tmdb):
+    return any(int(m.get("tmdbId") or 0) == int(tmdb) for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or [])
+
+
+def _add_to_radarr(film):
+    """Add a film to Radarr like the rest of the anime films (the root folder and quality profile most of them use)
+    and let Radarr search for it."""
+    movies = http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or []
+    def most(key):
+        c = {}
+        for m in movies:
+            c[m.get(key)] = c.get(m.get(key), 0) + 1
+        return max(c, key=c.get) if c else None
+    root = most("rootFolderPath") or (http_pool.arr_req("radarr", "GET", "/api/v3/rootfolder", timeout=30) or [{}])[0].get("path")
+    body = dict(film["lookup"], qualityProfileId=most("qualityProfileId"), rootFolderPath=root, monitored=True,
+                minimumAvailability="released", addOptions={"searchForMovie": True})
+    body.pop("id", None)
+    http_pool.arr_req("radarr", "POST", "/api/v3/movie", payload=body, timeout=60)
+
+
+def route_film(show, e, dry=False):
+    """-> 'added' | 'in_radarr' | None. Adds the film to Radarr (or finds it there) and unmonitors the Sonarr special."""
+    film = _film_for_special(show, e)
+    if not film:
+        return None
+    have = _radarr_has_tmdb(film["tmdb"])
+    if not dry:
+        if not have:
+            _add_to_radarr(film)
+        if e.get("monitored") and not e.get("hasFile"):
+            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(e["id"])], "monitored": False}, timeout=30)
+        config.diag_log("FILMS", f"'{show.get('title')}' S00E{int(e['episodeNumber']):02d} '{e.get('title')}' is the film '{film['title']}': "
+                                 + ("already in Radarr" if have else "added to Radarr (searching)") + "; Sonarr's special unmonitored")
+    return "in_radarr" if have else "added"
+
+
 def _special_wanted(e, today):
     """Real content worth keeping: aired, full length (20+ min) or untimed but called an OVA/movie, not a recap,
     preview, picture drama or other extra, and not 'TBA'."""
@@ -361,7 +457,7 @@ def monitor_specials(dry=False):
                   "monitored_at INTEGER, searched_at INTEGER, note TEXT)")
     today = time.strftime("%Y-%m-%d", time.gmtime(time.time() - _DAY))
     now = int(time.time())
-    newly, in_radarr, examples, undo = [], 0, [], []
+    newly, in_radarr, examples, undo, films = [], 0, [], [], []
     with db.db_conn() as c:
         # each special is monitored once: one that was unmonitored later (a mislabelled release, your choice) stays so
         done_before = {r[0] for r in c.execute("SELECT episode_id FROM specials_log")}
@@ -378,6 +474,17 @@ def monitor_specials(dry=False):
                     and _special_in_radarr(e, s.get("title"))):
                 undo.append(e["id"])   # monitored here earlier, but Radarr has this film: Sonarr would only duplicate it
                 continue
+            if (config.ANIME_RADARR_URL and e.get("seasonNumber") == 0 and not e.get("hasFile") and len(films) < FILMS_TO_RADARR_PER_RUN
+                    and (e.get("monitored") or (e["id"] not in done_before and _special_wanted(e, today)))):
+                try:
+                    r = route_film(s, e, dry)
+                except Exception as ex:
+                    r = None
+                    print(f"[WARN] Films: {s.get('title')} S00E{e.get('episodeNumber')}: {str(ex)[:120]}")
+                if r:
+                    films.append(f"{s.get('title')}: {e.get('title')} ({'added' if r == 'added' else 'already in Radarr'})")
+                    done_before.add(e["id"])
+                    continue
             if e.get("seasonNumber") != 0 or e.get("monitored") or e.get("hasFile") or e["id"] in done_before or not _special_wanted(e, today):
                 continue
             if _special_in_radarr(e, s.get("title")):
@@ -410,8 +517,9 @@ def monitor_specials(dry=False):
     msg = (f"Specials: {'would monitor' if dry else 'monitored'} {len(newly)} OVA/movie special(s)"
            + (f", skipped {in_radarr} already in Radarr" if in_radarr else "")
            + (f", unmonitored {len(undo)} earlier one(s) that Radarr has" if undo else "")
+           + (f", sent {len(films)} film(s) to Radarr" if films else "")
            + (f", Sonarr is searching {searched}" if searched else ""))
-    config.diag_log("SPECIALS", msg + (" | e.g. " + " ; ".join(examples[:6]) if examples else ""))
+    config.diag_log("SPECIALS", msg + (" | e.g. " + " ; ".join(examples[:6]) if examples else "") + (" | films: " + " ; ".join(films[:10]) if films else ""))
     return True, msg
 
 
@@ -555,6 +663,14 @@ def hunt_sonarr(budget, now, report):
             if special and _special_in_radarr(ep, title):
                 _log(key, label, now, None, "already a movie in Radarr")
                 continue
+            if special and config.ANIME_RADARR_URL:
+                try:
+                    routed = route_film(series, ep, dry=bool(report.get("dry")) or config.HUNT_DRY_RUN)
+                except Exception:
+                    routed = None
+                if routed:
+                    _log(key, label, now, None, "a film: " + ("added to Radarr" if routed == "added" else "already in Radarr"))
+                    continue
             for r in cands:
                 # while every refusal is only about the minimum score, look at a few more to find the best of them
                 if tries >= PUSH_TRIES + (4 if fallback and len(fallback) == tries else 0):
@@ -1064,6 +1180,44 @@ def decide_stalled_queue():
             except Exception as ex:
                 print(f"[WARN] Queue decide: {r0.get('title')}: {ex}")
     return len(decided)
+
+
+def resolve_film_duplicates(dry=False):
+    """A film kept twice, as a Sonarr special and in Radarr (different copies): films live in Radarr, so Sonarr's copy is
+    removed and its special unmonitored, but only when Radarr's copy scores at least as high on your custom formats
+    and isn't a lower resolution. Part of Auto-Guard (off = nothing deleted). -> [(label, verdict)]"""
+    if not (config.ANIME_SONARR_URL and config.ANIME_RADARR_URL) or (not dry and db.get_setting("guard_auto", "false").lower() != "true"):
+        return []
+    rad = {m["title"]: m for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or []}
+    out = []
+    for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
+        if not any(x.get("seasonNumber") == 0 and (x.get("statistics") or {}).get("episodeFileCount") for x in s.get("seasons") or []):
+            continue
+        for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}&seasonNumber=0", timeout=60) or []:
+            if not e.get("hasFile"):
+                continue
+            t = _special_in_radarr(e, s.get("title"))
+            m = rad.get(t) if t else None
+            if not m or not m.get("hasFile"):
+                continue
+            ef = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(e['episodeFileId'])}", timeout=30) or {}
+            mfs = http_pool.arr_req("radarr", "GET", f"/api/v3/moviefile?movieId={int(m['id'])}", timeout=30) or []
+            if not ef or not mfs:
+                continue
+            mf = mfs[0]
+            s_cf, r_cf = int(ef.get("customFormatScore") or 0), int(mf.get("customFormatScore") or 0)
+            s_res = int(((ef.get("quality") or {}).get("quality") or {}).get("resolution") or 0)
+            r_res = int(((mf.get("quality") or {}).get("quality") or {}).get("resolution") or 0)
+            label = f"{s.get('title')} S00E{int(e['episodeNumber']):02d} '{e.get('title')}' vs Radarr '{t}'"
+            if r_cf >= s_cf and r_res >= s_res:
+                out.append((label, f"Radarr keeps it (score {r_cf} vs {s_cf}, {r_res}p vs {s_res}p)"))
+                if not dry:
+                    http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(e["id"])], "monitored": False}, timeout=30)
+                    http_pool.arr_req("sonarr", "DELETE", f"/api/v3/episodefile/{int(ef['id'])}", timeout=60)
+                    config.diag_log("FILMS", f"{label}: removed Sonarr's copy, Radarr's is at least as good (score {r_cf} vs {s_cf}, {r_res}p vs {s_res}p)")
+            else:
+                out.append((label, f"both kept: Sonarr's copy scores higher ({s_cf} vs {r_cf}, {s_res}p vs {r_res}p)"))
+    return out
 
 
 def resolve_cross_app_duplicates():

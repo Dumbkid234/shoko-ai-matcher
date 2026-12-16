@@ -1335,7 +1335,8 @@ def scheduler_loop():
         from . import tmdb_links as _tl, hunter as _h3
         jobs.submit("tmdb_links", "Link series missing a TMDB link", _tl.run)
         jobs.submit("dupes_xapp", "Remove Sonarr copies of Radarr films (same file)",
-                    lambda: (True, f"Removed {_h3.resolve_cross_app_duplicates()} Sonarr copy/copies of films Radarr has"))
+                    lambda: (True, f"Removed {_h3.resolve_cross_app_duplicates()} identical and "
+                                   f"{sum(1 for _, v in _h3.resolve_film_duplicates() if v.startswith('Radarr keeps'))} lesser Sonarr copies of films Radarr has"))
         time.sleep(max(300, int(config.SCAN_HOURS * 3600)))
 
 

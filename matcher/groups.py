@@ -2079,6 +2079,16 @@ def check():
                          "Cosmetic: changes the show's poster and description" + ("" if lib.named(gid) else " (and its automatic name)"), json.dumps(d, ensure_ascii=False), 0))
     with db.db_conn() as c:
         dismissed = {r["fix_key"] for r in c.execute("SELECT fix_key FROM group_fixes WHERE status='dismissed'")}
+        # a group change already made (by you, the AI or Auto-Sort) isn't proposed back by another rule: Undo is the way back
+        settled = {}
+        for r in c.execute("SELECT detail_json FROM group_fixes WHERE status='applied' AND kind != 'main'"):
+            d0 = json.loads(r["detail_json"])
+            for x in d0.get("cluster_ids") or [d0.get("series_id")]:
+                if x is not None:
+                    settled[int(x)] = int(d0.get("from_group") or 0)
+    rows = [r for r in rows if not (r[1] != "main" and int((json.loads(r[4]) or {}).get("series_id") or -1) in settled
+                                    and int((json.loads(r[4]) or {}).get("to_group") or -1) == settled[int(json.loads(r[4])["series_id"])])]
+    with db.db_conn() as c:
         c.execute("DELETE FROM group_fixes WHERE status='proposed'")
         c.executemany("INSERT OR IGNORE INTO group_fixes (fix_key, kind, title, reason, detail_json, safe, status) VALUES (?, ?, ?, ?, ?, ?, 'proposed')",
                       [r for r in rows if r[0] not in dismissed])
@@ -2336,9 +2346,43 @@ def apply_all_safe():
     return True, f"Applied {done} safe group fix(es)" + (f", {failed} failed" if failed else "")
 
 
+AUTO_AI_MIN = 95          # AI verdicts at least this sure are applied by Auto-Sort
+AUTO_MAX_PER_RUN = 15
+
+
+def _auto_ok(r):
+    """Which suggestions Auto-Sort may apply by itself: the safe ones; a lone new entry joining the show your rules put it
+    in (same cast, its film/OVA/special, TVDB's own show); and AI verdicts at 95%+ that survived the second check.
+    Locked collections never get suggestions; anything Auto-Sort applies can be undone and counts as your feedback."""
+    d = r.get("detail") or {}
+    if r.get("safe"):
+        return True
+    if r["kind"] in ("join", "tvdb_move") and str(d.get("from_name")) == str(d.get("series")) and d.get("to_group"):
+        return True   # alone in a collection of its own (a new entry), moving into an existing show
+    ai = d.get("ai")
+    if isinstance(ai, str):
+        try:
+            import ast
+            ai = ast.literal_eval(ai)
+        except Exception:
+            ai = {}
+    return r["kind"].startswith("ai") and isinstance(ai, dict) and int(ai.get("confidence") or 0) >= AUTO_AI_MIN
+
+
 def auto_sort():
-    """Scheduled: check, then apply only the safe moves (when the setting is on)."""
+    """Scheduled: check, then apply what Auto-Sort may apply on its own (when the setting is on)."""
     if db.get_setting("auto_sort_groups", "false").lower() != "true":
         return True, "Auto-sort is off"
     check()
-    return apply_all_safe()
+    rows = [r for r in fix_rows() if r["status"] == "proposed" and _auto_ok(r)][:AUTO_MAX_PER_RUN]
+    done = []
+    for r in rows:
+        try:
+            ok, msg = apply_fix(r["fix_key"])
+            if ok:
+                done.append(msg)
+        except Exception as ex:
+            print(f"[WARN] Auto-sort {r['fix_key']}: {str(ex)[:120]}")
+    msg = f"Auto-sort applied {len(done)} group change(s)" + (": " + "; ".join(done[:6]) if done else "")
+    config.diag_log("GROUPS", msg)
+    return True, msg
