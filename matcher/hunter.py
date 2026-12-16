@@ -136,7 +136,32 @@ def _push(arr, release, extra):
     res = res[0] if isinstance(res, list) and res else (res or {})
     rej = res.get("rejections") or []
     rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in rej]
-    return (not res.get("rejected") and not rej), rej
+    return (not res.get("rejected") and not rej), rej, res
+
+
+FALLBACK_AFTER_DAYS = 14      # a missing item must have been out this long before a below-minimum release is taken
+_RE_CF_MIN = _re.compile(r"custom formats?.*?(?:have )?score (-?\d+).*?below .*?minimum", _re.I)
+
+
+def _fallback_score(rej, res):
+    """When the ONLY reason Sonarr/Radarr refused a release is the profile's minimum custom-format score, and the
+    score isn't negative (no raws, obfuscated or other penalised formats): its score; else None."""
+    if not rej:
+        return None
+    scores = []
+    for r in rej:
+        m = _RE_CF_MIN.search(r or "")
+        if not m:
+            return None   # refused for anything else (quality not wanted, size, language, blocklist): never forced
+        scores.append(int(m.group(1)))
+    sc = res.get("customFormatScore")
+    sc = int(sc) if isinstance(sc, (int, float)) else min(scores)
+    return sc if sc >= 0 else None
+
+
+def _grab_anyway(arr, res):
+    """Sonarr/Radarr's own 'download anyway' for a release it just evaluated (its decision is cached for 30 min)."""
+    http_pool.arr_req(arr, "POST", "/api/v3/release", payload={"guid": res.get("guid"), "indexerId": res.get("indexerId") or 0}, timeout=60)
 
 
 # ------------------------------------------------------------------------------------------------ Sonarr
@@ -212,6 +237,106 @@ def _special_match(rel_title, ep, named, show_title=""):
     rel = audit._title_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
     hit = len(words & rel) / len(words)
     return hit >= 0.75 if named else (len(words) >= 3 and hit >= 0.9)
+
+
+def _radarr_names():
+    """Every Radarr movie's titles, as word sets."""
+    def _build():
+        out = []
+        if not config.ANIME_RADARR_URL:
+            return out
+        for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or []:
+            names = [m.get("title") or "", m.get("originalTitle") or ""] + [a.get("title") or "" for a in m.get("alternateTitles") or []]
+            out.append((m.get("title"), [audit._title_tokens(n) for n in names if n]))
+        return out
+    return config.ttl_cached("radarr_title_words", 900, _build)
+
+
+def _special_in_radarr(ep, show_title=""):
+    """A Sonarr special that Radarr already has as a movie (a film listed as S00Exx): the special's title and a
+    movie title share nearly all their words. -> the Radarr title or None"""
+    w = audit._title_tokens(ep.get("title") or "")
+    if len(w) < 2:
+        return None
+    for title, word_sets in _radarr_names():
+        for nt in word_sets:
+            if len(nt) >= 2 and len(w & nt) / max(len(w), len(nt)) >= 0.8:
+                return title
+    return None
+
+
+# ------------------------------------------------------------------------------------------------ specials
+_RE_SPECIAL_JUNK = _re.compile(
+    r"\b(recap|preview|trailer|commercial|cm|pv|promo|creditless|nc ?op|nc ?ed|opening|ending|picture drama|making of|"
+    r"behind the scenes|interview|talk|event|live|stage|music video|amv|mv|character song|digest|summary|catch-?up|"
+    r"bonus|extras?|omake|mini|shorts?|chibi|corner|radio|drama cd|audio drama)\b", _re.I)
+_RE_SPECIAL_KEEP = _re.compile(r"\b(ova|oad|ona|movie|film|finale|gaiden|special episode|episode \d+)\b", _re.I)
+SPECIAL_SEARCHES = 40         # newly monitored specials Sonarr searches per run (each search hits every indexer)
+
+
+def _special_wanted(e, today):
+    """Real content worth keeping: aired, full length (20+ min) or untimed but called an OVA/movie, not a recap,
+    preview, picture drama or other extra, and not 'TBA'."""
+    t = (e.get("title") or "").strip()
+    if not t or t.upper() in ("TBA", "TBD") or not e.get("airDate") or e["airDate"] > today:
+        return False
+    if _RE_SPECIAL_JUNK.search(t):
+        return False
+    rt = int(e.get("runtime") or 0)
+    return rt >= 20 or (rt == 0 and bool(_RE_SPECIAL_KEEP.search(t)))
+
+
+def monitor_specials(dry=False):
+    """Monitor the real specials (OVAs, OADs, movies, finales) of every monitored series, except films Radarr
+    already has, and let Sonarr search a few of the newly monitored ones each run. -> (ok, message)"""
+    if not config.ANIME_SONARR_URL:
+        return False, "Sonarr not configured"
+    _ensure_table()
+    with db.db_conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS specials_log (episode_id INTEGER PRIMARY KEY, series_id INTEGER, label TEXT, "
+                  "monitored_at INTEGER, searched_at INTEGER, note TEXT)")
+    today = time.strftime("%Y-%m-%d", time.gmtime(time.time() - _DAY))
+    now = int(time.time())
+    newly, in_radarr, examples = [], 0, []
+    for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
+        if not s.get("monitored"):
+            continue
+        try:
+            eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={s['id']}", timeout=60) or []
+        except Exception:
+            continue
+        ids = []
+        for e in eps:
+            if e.get("seasonNumber") != 0 or e.get("monitored") or e.get("hasFile") or not _special_wanted(e, today):
+                continue
+            if _special_in_radarr(e, s.get("title")):
+                in_radarr += 1
+                continue
+            ids.append(e["id"])
+            label = f"{s.get('title')} S00E{int(e['episodeNumber']):02d} '{(e.get('title') or '')[:50]}'"
+            if len(examples) < 12:
+                examples.append(label)
+            newly.append((e["id"], s["id"], label))
+        if ids and not dry:
+            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ids, "monitored": True}, timeout=60)
+    if not dry and newly:
+        with db.db_conn() as c:
+            c.executemany("INSERT OR IGNORE INTO specials_log (episode_id, series_id, label, monitored_at) VALUES (?,?,?,?)",
+                          [(i, sid, lb, now) for i, sid, lb in newly])
+    searched = 0
+    if not dry:
+        with db.db_conn() as c:
+            todo = [r[0] for r in c.execute("SELECT episode_id FROM specials_log WHERE searched_at IS NULL ORDER BY monitored_at LIMIT ?", (SPECIAL_SEARCHES,))]
+        if todo:
+            http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": todo}, timeout=60)
+            with db.db_conn() as c:
+                c.executemany("UPDATE specials_log SET searched_at=? WHERE episode_id=?", [(now, i) for i in todo])
+            searched = len(todo)
+    msg = (f"Specials: {'would monitor' if dry else 'monitored'} {len(newly)} OVA/movie special(s)"
+           + (f", skipped {in_radarr} already in Radarr" if in_radarr else "")
+           + (f", Sonarr is searching {searched}" if searched else ""))
+    config.diag_log("SPECIALS", msg + (" | e.g. " + " ; ".join(examples[:6]) if examples else ""))
+    return True, msg
 
 
 def _sonarr_maps_to(rel_title, series_id, ep_ids):
@@ -348,11 +473,15 @@ def hunt_sonarr(budget, now, report):
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
                            key=lambda r: _rank(r, seadex), reverse=True)
             pushed, why, sent_title = None, "nothing found on your indexers", ""
-            tries = 0
+            tries, fallback = 0, []
             if len(report["sent"]) >= MAX_PUSHES:
                 break
+            if special and _special_in_radarr(ep, title):
+                _log(key, label, now, None, "already a movie in Radarr")
+                continue
             for r in cands:
-                if tries >= PUSH_TRIES:
+                # while every refusal is only about the minimum score, look at a few more to find the best of them
+                if tries >= PUSH_TRIES + (4 if fallback and len(fallback) == tries else 0):
                     break
                 send = r
                 if not _sonarr_maps_to(r["title"], sid, [int(ep["id"])]):
@@ -367,15 +496,29 @@ def hunt_sonarr(budget, now, report):
                     send = dict(r, title=clean)
                 tries += 1
                 if not config.HUNT_DRY_RUN:
-                    ok, rej = _push("sonarr", send, {"tvdbId": series.get("tvdbId")})
+                    ok, rej, res = _push("sonarr", send, {"tvdbId": series.get("tvdbId")})
                 else:
-                    ok, rej = True, []
+                    ok, rej, res = True, [], {}
                 if ok:
                     sent_title = send["title"]
                     pushed = sent_title + (f"  (released as: {r['title']})" if send is not r else "")
                     why = "sent to Sonarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
                     break
                 why = "Sonarr rejected: " + "; ".join(rej)[:200]
+                fs = _fallback_score(rej, res)
+                if fs is not None:
+                    fallback.append((fs, _rank(r, seadex), send, r, res))
+            old_enough = str(ep.get("airDateUtc") or "9") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
+            if (not pushed and fallback and kind == "missing" and old_enough
+                    and db.get_setting("hunt_fallback", "true").lower() == "true" and not config.HUNT_DRY_RUN):
+                fs, _rk, send, r, res = max(fallback, key=lambda f: (f[0], f[1]))
+                try:
+                    _grab_anyway("sonarr", res)
+                    sent_title = send["title"]
+                    pushed = sent_title + (f"  (released as: {r['title']})" if send is not r else "")
+                    why = f"next best: no release meets your minimum score, this one scores {fs}; Sonarr will upgrade it when a better one appears"
+                except Exception as ex:
+                    why += f" | next-best grab failed: {str(ex)[:80]}"
             if cands and not tries and not pushed:
                 why = f"{len(cands)} release(s) found, but Sonarr maps none of them to this episode"
             if config.HUNT_DRY_RUN and not pushed:
@@ -516,9 +659,9 @@ def hunt_radarr(budget, now, report):
                 continue
             cands.append(r)
         cands.sort(key=lambda r: _rank(r, seadex), reverse=True)
-        pushed, why, tries = None, "nothing found on your indexers", 0
+        pushed, why, tries, fallback = None, "nothing found on your indexers", 0, []
         for r in cands:
-            if tries >= PUSH_TRIES:
+            if tries >= PUSH_TRIES + (4 if fallback and len(fallback) == tries else 0):
                 break
             send = None
             tries_t = [r["title"]] + ([f"{_clean_title(r['title'], title)} {year or ''}".strip()] if r.get("_score", 0) >= 0.9 else [])
@@ -533,12 +676,25 @@ def hunt_radarr(budget, now, report):
             if not send:
                 continue
             tries += 1
-            ok, rej = (True, []) if config.HUNT_DRY_RUN else _push("radarr", send, {"tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId")})
+            ok, rej, res = (True, [], {}) if config.HUNT_DRY_RUN else _push("radarr", send, {"tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId")})
             if ok:
                 pushed = send["title"] + (f"  (released as: {r['title']})" if send is not r else "")
                 why = "sent to Radarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
                 break
             why = "Radarr rejected: " + "; ".join(rej)[:200]
+            fs = _fallback_score(rej, res)
+            if fs is not None:
+                fallback.append((fs, _rank(r, seadex), send, r, res))
+        added_old = str(m.get("added") or "9") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
+        if (not pushed and fallback and kind == "missing" and added_old
+                and db.get_setting("hunt_fallback", "true").lower() == "true" and not config.HUNT_DRY_RUN):
+            fs, _rk, send, r, res = max(fallback, key=lambda f: (f[0], f[1]))
+            try:
+                _grab_anyway("radarr", res)
+                pushed = send["title"] + (f"  (released as: {r['title']})" if send is not r else "")
+                why = f"next best: no release meets your minimum score, this one scores {fs}; Radarr will upgrade it when a better one appears"
+            except Exception as ex:
+                why += f" | next-best grab failed: {str(ex)[:80]}"
         if cands and not tries and not pushed:
             why = f"{len(cands)} release(s) found, but Radarr maps none of them to this movie"
         if config.HUNT_DRY_RUN and not pushed:
