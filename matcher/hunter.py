@@ -159,9 +159,28 @@ def _fallback_score(rej, res):
     return sc if sc >= 0 else None
 
 
-def _grab_anyway(arr, res):
-    """Sonarr/Radarr's own 'download anyway' for a release it just evaluated (its decision is cached for 30 min)."""
-    http_pool.arr_req(arr, "POST", "/api/v3/release", payload={"guid": res.get("guid"), "indexerId": res.get("indexerId") or 0}, timeout=60)
+FALLBACK_SEARCHES = 6         # Sonarr/Radarr interactive searches per run for next-best releases (each hits every indexer)
+
+
+def _next_best(arr, query, want, season=None):
+    """Sonarr/Radarr's own interactive search, then 'download anyway' for the best release refused ONLY for the
+    minimum custom-format score (score >= 0). want(r) says whether a result is for the wanted item.
+    -> (title, score) or None"""
+    res = http_pool.arr_req(arr, "GET", f"/api/v3/release?{query}", timeout=240) or []
+    best = None
+    for r in res:
+        rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+        fs = _fallback_score(rej, r)
+        if fs is None or not want(r):
+            continue
+        key = (fs, int(r.get("qualityWeight") or 0), -int(r.get("ageHours") or 0))
+        if best is None or key > best[0]:
+            best = (key, r)
+    if not best:
+        return None
+    r = best[1]
+    http_pool.arr_req(arr, "POST", "/api/v3/release", payload={"guid": r.get("guid"), "indexerId": r.get("indexerId") or 0}, timeout=60)
+    return r.get("title"), best[0][0]
 
 
 # ------------------------------------------------------------------------------------------------ Sonarr
@@ -289,7 +308,7 @@ _RE_SPECIAL_JUNK = _re.compile(
     r"behind the scenes|interview|talk|event|live|stage|music video|amv|mv|character song|digest|summary|catch-?up|"
     r"bonus|extras?|omake|mini|shorts?|chibi|corner|radio|drama cd|audio drama)\b", _re.I)
 _RE_SPECIAL_KEEP = _re.compile(r"\b(ova|oad|ona|movie|film|finale|gaiden|special episode|episode \d+)\b", _re.I)
-SPECIAL_SEARCHES = 40         # newly monitored specials Sonarr searches per run (each search hits every indexer)
+SPECIAL_SEARCHES = 20         # newly monitored specials Sonarr searches per run (each search hits every indexer)
 
 
 def _special_wanted(e, today):
@@ -527,16 +546,33 @@ def hunt_sonarr(budget, now, report):
                 if fs is not None:
                     fallback.append((fs, _rank(r, seadex), send, r, res))
             old_enough = str(ep.get("airDateUtc") or "9") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
-            if (not pushed and fallback and kind == "missing" and old_enough
-                    and db.get_setting("hunt_fallback", "true").lower() == "true" and not config.HUNT_DRY_RUN):
-                fs, _rk, send, r, res = max(fallback, key=lambda f: (f[0], f[1]))
+            if (not pushed and kind == "missing" and old_enough and report["fallback_left"] > 0 and not config.HUNT_DRY_RUN
+                    and db.get_setting("hunt_fallback", "true").lower() == "true"):
+                # nothing went through: ask Sonarr itself, and take the best release refused only for the score.
+                # When most of the season is missing, search the season so a season pack is judged as one.
+                sn = ep["seasonNumber"]
+                same = [e2 for k2, e2 in eps if k2 == "missing" and e2["seasonNumber"] == sn and int(e2["id"]) not in covered]
+                season_mode = sn > 0 and len(same) >= 3 and len(same) >= 0.5 * max(1, _season_size(sid, sn))
+                report["fallback_left"] -= 1
                 try:
-                    _grab_anyway("sonarr", res)
-                    sent_title = send["title"]
-                    pushed = sent_title + (f"  (released as: {r['title']})" if send is not r else "")
-                    why = f"next best: no release meets your minimum score, this one scores {fs}; Sonarr will upgrade it when a better one appears"
+                    if season_mode:
+                        got = _next_best("sonarr", f"seriesId={sid}&seasonNumber={sn}",
+                                         lambda r: r.get("fullSeason") and r.get("mappedSeasonNumber") == sn and int(r.get("mappedSeriesId") or 0) == sid)
+                    else:
+                        got = _next_best("sonarr", f"episodeId={ep['id']}",
+                                         lambda r: int(r.get("mappedSeriesId") or 0) == sid and not r.get("fullSeason")
+                                         and ep["episodeNumber"] in (r.get("mappedEpisodeNumbers") or []) and r.get("mappedSeasonNumber") == sn)
                 except Exception as ex:
-                    why += f" | next-best grab failed: {str(ex)[:80]}"
+                    got, why = None, why + f" | next-best search failed: {str(ex)[:80]}"
+                if got:
+                    sent_title, pushed = got[0], got[0]
+                    why = (f"next best: nothing reaches your minimum score; this {'season pack' if season_mode else 'release'} "
+                           f"scores {got[1]}. Sonarr upgrades it when a better one appears")
+                    if season_mode:
+                        for e2 in same:
+                            if e2["id"] != ep["id"]:
+                                covered.add(int(e2["id"]))
+                                _log(f"sonarr:ep:{e2['id']}", label, now, pushed, "covered by the next-best season pack sent for " + label)
             if cands and not tries and not pushed:
                 why = f"{len(cands)} release(s) found, but Sonarr maps none of them to this episode"
             if config.HUNT_DRY_RUN and not pushed:
@@ -555,6 +591,11 @@ def hunt_sonarr(budget, now, report):
                         covered.add(int(e2["id"]))
                         _log(f"sonarr:ep:{e2['id']}", label, now, pushed, "covered by a pack sent for " + label)
     return budget
+
+
+def _season_size(series_id, season):
+    eps = config.ttl_cached(f"sonarr_eps:{series_id}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}", timeout=60) or [])
+    return sum(1 for e in eps if e.get("seasonNumber") == season)
 
 
 def _last_hunt(key):
@@ -704,15 +745,16 @@ def hunt_radarr(budget, now, report):
             if fs is not None:
                 fallback.append((fs, _rank(r, seadex), send, r, res))
         added_old = str(m.get("added") or "9") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
-        if (not pushed and fallback and kind == "missing" and added_old
-                and db.get_setting("hunt_fallback", "true").lower() == "true" and not config.HUNT_DRY_RUN):
-            fs, _rk, send, r, res = max(fallback, key=lambda f: (f[0], f[1]))
+        if (not pushed and kind == "missing" and added_old and report["fallback_left"] > 0 and not config.HUNT_DRY_RUN
+                and db.get_setting("hunt_fallback", "true").lower() == "true"):
+            report["fallback_left"] -= 1
             try:
-                _grab_anyway("radarr", res)
-                pushed = send["title"] + (f"  (released as: {r['title']})" if send is not r else "")
-                why = f"next best: no release meets your minimum score, this one scores {fs}; Radarr will upgrade it when a better one appears"
+                got = _next_best("radarr", f"movieId={m['id']}", lambda r: int(r.get("movieId") or m["id"]) == int(m["id"]))
             except Exception as ex:
-                why += f" | next-best grab failed: {str(ex)[:80]}"
+                got, why = None, why + f" | next-best search failed: {str(ex)[:80]}"
+            if got:
+                pushed = got[0]
+                why = f"next best: nothing reaches your minimum score; this release scores {got[1]}. Radarr upgrades it when a better one appears"
         if cands and not tries and not pushed:
             why = f"{len(cands)} release(s) found, but Radarr maps none of them to this movie"
         if config.HUNT_DRY_RUN and not pushed:
@@ -735,7 +777,7 @@ def run(force=False):
         return True, f"Release Hunter ran {int((now - last) / 3600)} h ago; next run after {MIN_HOURS_BETWEEN_RUNS} h"
     db.set_setting("hunt_last_run", str(now))
     budget = int(db.get_setting("hunt_budget", str(SEARCH_BUDGET)) or SEARCH_BUDGET)
-    report = {"searched": [], "sent": [], "missed": [], "errors": []}
+    report = {"searched": [], "sent": [], "missed": [], "errors": [], "fallback_left": FALLBACK_SEARCHES}
     config.set_state(progress="Release Hunter: looking for missing episodes...")
     if config.ANIME_SONARR_URL:
         try:
@@ -751,7 +793,7 @@ def run(force=False):
     msg = (f"Release Hunter: searched {len(report['searched'])} show(s)/movie(s), sent {len(report['sent'])} release(s)"
            + (f", {len(report['errors'])} error(s)" if report["errors"] else ""))
     config.diag_log("HUNT", msg + (" | sent: " + " | ".join(report["sent"][:10]) if report["sent"] else ""))
-    db.set_setting("hunt_last_report", json.dumps({k: v for k, v in report.items() if k != "audit"}, ensure_ascii=False)[:20000])
+    db.set_setting("hunt_last_report", json.dumps({k: v for k, v in report.items() if k not in ("audit", "fallback_left")}, ensure_ascii=False)[:20000])
     if report.get("audit"):
         try:
             with open("/tmp/hunt_audit.json", "w") as fh:
