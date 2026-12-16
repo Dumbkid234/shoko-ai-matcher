@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "10.25"
+VERSION = "10.26"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -59,6 +59,16 @@ SEARXNG_URL = os.environ.get("SEARXNG_URL", "").rstrip("/")
 PROWLARR_URL = os.environ.get("PROWLARR_URL", "").rstrip("/")
 PROWLARR_KEY = os.environ.get("PROWLARR_API_KEY", "")
 HUNT_DRY_RUN = os.environ.get("HUNT_DRY_RUN", "").lower() in ("1", "true", "yes")
+# Private trackers with a minimum seeding time: a download from one is never deleted from the download client by
+# the app (only taken out of Sonarr/Radarr's queue), so it keeps seeding. Indexer names, '|'-separated, case-insensitive.
+SEED_PROTECT_TRACKERS = os.environ.get("SEED_PROTECT_TRACKERS", "torrentleech|bakabt")
+
+
+def seed_protected(indexer):
+    """True when a queue item's indexer is one of SEED_PROTECT_TRACKERS ('TorrentLeech (Prowlarr)')."""
+    pats = [p.strip().lower() for p in SEED_PROTECT_TRACKERS.split("|") if p.strip()]
+    name = str(indexer or "").lower().replace(" ", "")
+    return any(p.replace(" ", "") in name for p in pats)
 # Container paths of your media library mounts, shown in System Health / Debug Report (comma-separated)
 MEDIA_PATHS = [p.strip() for p in os.environ.get("MEDIA_PATHS", "").split(",") if p.strip()]
 VRAM_PAUSE_MB = int(os.environ.get("VRAM_PAUSE_THRESHOLD_MB", "1100"))
