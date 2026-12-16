@@ -1246,8 +1246,11 @@ def import_blocked_regular():
         plan, used, ok = [], set(), bool(vids)
         for v in vids:
             ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}
-            if ids and not ids <= set(eps) and _pack_extra_ok(v, r0.get("title") or ""):
-                eps.update({int(e["id"]): e for e in v.get("episodes") or [] if e.get("id")})
+            if ids and not ids <= set(eps):
+                if all(e.get("hasFile") for e in v.get("episodes") or []):
+                    continue   # a pack file for an episode another download already filled
+                if _pack_extra_ok(v, r0.get("title") or ""):
+                    eps.update({int(e["id"]): e for e in v.get("episodes") or [] if e.get("id")})
             if not ids or not ids <= set(eps) or ids & used:
                 ok = False
                 break
