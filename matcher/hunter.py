@@ -1333,7 +1333,7 @@ def import_blocked_regular():
         claimed_by.add(parser.norm_title(r0.get("title") or ""))
         http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": plan}, timeout=60)
         config.diag_log("QUEUE_DECIDE", f"Imported '{r0.get('title')}' ({len(plan)} file(s)"
-                                        + (f"; {len(vids) - len(plan)} left out, those episodes already have files" if len(plan) < len(vids) else "")
+                                        + (f"; {len(vids) - len(plan)} left out: already filled, or a special" if len(plan) < len(vids) else "")
                                         + "): Sonarr's reading of the files matches the "
                                         f"episodes it was grabbed for, all still empty")
         done += 1
