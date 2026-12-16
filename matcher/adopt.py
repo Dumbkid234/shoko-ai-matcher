@@ -171,8 +171,14 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
                 rep["left"].append((name, f"TVDB {tvdb} not found in Sonarr's lookup"))
             continue
         if s["id"] not in slots_cache:
-            slots_cache[s["id"]] = {(int(e["seasonNumber"]), int(e["episodeNumber"])): e for e in
-                                    http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}", timeout=120) or []}
+            eps_all = []
+            for _ in range(12):   # a series Sonarr just added gets its episode list a few seconds later
+                eps_all = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}", timeout=120) or []
+                if eps_all:
+                    break
+                import time as _t
+                _t.sleep(10)
+            slots_cache[s["id"]] = {(int(e["seasonNumber"]), int(e["episodeNumber"])): e for e in eps_all}
         eps = [slots_cache[s["id"]].get((ss, e1)) for _, ss, e1 in sorted(slots)]
         keys = {(s["id"], ss, e1) for _, ss, e1 in slots}
         if not all(eps) or any(e.get("hasFile") for e in eps) or keys & used:
