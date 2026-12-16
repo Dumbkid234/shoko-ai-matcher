@@ -1286,6 +1286,9 @@ def scheduler_loop():
         if db.get_setting("hunt_auto", "false").lower() == "true" and config.PROWLARR_URL:
             from . import hunter as _hunter
             jobs.submit("hunt", "Release Hunter: missing episodes & movies", _hunter.run)   # runs at most every 12 h
+        if db.get_setting("specials_auto", "false").lower() == "true" and config.ANIME_SONARR_URL:
+            from . import hunter as _hunter2
+            jobs.submit("specials", "Monitor OVA/movie specials", _hunter2.monitor_specials)
         time.sleep(max(300, int(config.SCAN_HOURS * 3600)))
 
 
