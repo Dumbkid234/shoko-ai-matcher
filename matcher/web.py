@@ -88,7 +88,7 @@ def get_api_state(tab="pending", since_sig=""):
             "hunt_fallback": db.get_setting("hunt_fallback", "true").lower() == "true",
             "specials_auto": db.get_setting("specials_auto", "false").lower() == "true",
             "seadex_auto": db.get_setting("seadex_auto", "true").lower() == "true",
-            "guard_auto": db.get_setting("guard_auto", "true").lower() == "true",
+            "guard_auto": db.get_setting("guard_auto", "false").lower() == "true",
             "group_preferences": groups.preferences(),
             "group_big_model": groups.big_model_wanted(),
             **{k: db.get_setting(k, "true").lower() != "false" for k in ("group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",

@@ -2204,7 +2204,7 @@ def auto_guard():
     tasks (remaps, alt-order dismissals), and carry out deletes ONLY when every file they remove is proven by Shoko's
     hash to be a copy of an episode that already has a file in another slot ('Wrong Duplicate Episode!', 'Exact ED2K
     duplicate'), at 90%+ confidence and at most 3 files. Anything else stays for you to review. -> (ok, message)"""
-    if db.get_setting("guard_auto", "true").lower() != "true":
+    if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     with db.db_conn() as c:
         if not c.execute("SELECT 1 FROM arr_audits WHERE status='open' LIMIT 1").fetchone():
