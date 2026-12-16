@@ -327,8 +327,10 @@ def make_textless(sid, aid=None, auto=True):
     status, nd = assess(sid, aid, d.get("v6"), ours=cur.get("key"))
     now = int(time.time())
     best = nd.get("best") if status == "candidate" else None
-    switch = (auto and best and not best.get("alt") and not best.get("text") and (best.get("sim") or 0) >= AUTO_SIM
-              and (best.get("gain") or 0) >= MIN_GAIN and best["key"] != cur.get("key"))
+    # an AniList cover isn't a Shoko image yet (it has to be uploaded first): never auto-switched here, it stays a
+    # suggestion that Apply uploads properly
+    switch = (auto and best and not best.get("alt") and not best.get("text") and not best.get("upload")
+              and (best.get("sim") or 0) >= AUTO_SIM and (best.get("gain") or 0) >= MIN_GAIN and best["key"] != cur.get("key"))
     if switch:
         _set_preferred(int(sid), best, d.get("v6"))
         ensure_available(int(sid), best["key"], d.get("v6"))
