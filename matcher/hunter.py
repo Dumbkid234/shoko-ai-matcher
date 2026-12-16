@@ -896,7 +896,8 @@ def _grab_record(download_id):
     recs = [r for r in (h.get("records") if isinstance(h, dict) else h) or [] if r.get("episodeId") and r.get("seriesId")]
     if len({int(r["episodeId"]) for r in recs}) != 1:
         return None
-    return {"seriesId": int(recs[0]["seriesId"]), "episodeId": int(recs[0]["episodeId"]), "episode": recs[0].get("episode") or {}}
+    return {"seriesId": int(recs[0]["seriesId"]), "episodeId": int(recs[0]["episodeId"]), "episode": recs[0].get("episode") or {},
+            "quality": recs[0].get("quality"), "languages": recs[0].get("languages") or []}
 
 
 def _note_radarr_duplicate(ep_id, radarr_title, rel_title):
@@ -935,7 +936,7 @@ def fix_blocked_imports():
         if dl in handled or x.get("trackedDownloadState") not in ("importBlocked", "importPending"):
             continue
         msgs = " ".join(" ".join(m.get("messages") or []) for m in x.get("statusMessages") or []).lower()
-        if not any(k in msgs for k in ("invalid season or episode", "unable to parse", "unknown")):
+        if not any(k in msgs for k in ("invalid season or episode", "unable to parse", "unknown", "was not found in the grabbed release")):
             continue
         handled.add(dl)
         title = x.get("title") or ""
@@ -953,6 +954,8 @@ def fix_blocked_imports():
                 if not g:
                     continue
                 x = dict(x, seriesId=g["seriesId"])
+                if not (((x.get("quality") or {}).get("quality") or {}).get("id")):
+                    x["quality"], x["languages"] = g.get("quality"), x.get("languages") or g.get("languages")
                 eps = {int(g["episodeId"])}
                 rows = [{"episode": g.get("episode") or {}}]
             if len(eps) != 1 or (rows[0].get("episode") or {}).get("seasonNumber") != 0:
