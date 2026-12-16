@@ -335,6 +335,9 @@ def monitor_specials(dry=False):
     today = time.strftime("%Y-%m-%d", time.gmtime(time.time() - _DAY))
     now = int(time.time())
     newly, in_radarr, examples = [], 0, []
+    with db.db_conn() as c:
+        # each special is monitored once: one that was unmonitored later (a mislabelled release, your choice) stays so
+        done_before = {r[0] for r in c.execute("SELECT episode_id FROM specials_log")}
     for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
         if not s.get("monitored"):
             continue
@@ -344,7 +347,7 @@ def monitor_specials(dry=False):
             continue
         ids = []
         for e in eps:
-            if e.get("seasonNumber") != 0 or e.get("monitored") or e.get("hasFile") or not _special_wanted(e, today):
+            if e.get("seasonNumber") != 0 or e.get("monitored") or e.get("hasFile") or e["id"] in done_before or not _special_wanted(e, today):
                 continue
             if _special_in_radarr(e, s.get("title")):
                 in_radarr += 1
