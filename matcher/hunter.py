@@ -447,6 +447,11 @@ def _add_to_radarr(film):
 
 def route_film(show, e, dry=False):
     """-> 'added' | 'in_radarr' | None. Adds the film to Radarr (or finds it there) and unmonitors the Sonarr special."""
+    queued = config.ttl_cached("hunter_sonarr_queued_eps", 300, lambda: {
+        int(x["episodeId"]) for x in (http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=1000", timeout=60) or {}).get("records") or []
+        if x.get("episodeId")})
+    if int(e["id"]) in queued:
+        return None   # Sonarr is already downloading it: let that finish
     film = _film_for_special(show, e)
     if not film:
         return None
