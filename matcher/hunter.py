@@ -165,6 +165,28 @@ def _fallback_score(rej, res):
     return sc if sc >= 0 else None
 
 
+_GATED = {}
+
+
+def _language_gated(arr, profile_id):
+    """A profile whose minimum custom-format score can only be reached through an audio-language format ('Dubs Only',
+    'Dual Audio' worth 5000 against a 5000 minimum) asks for that language, not for a better release: nothing below
+    its minimum is ever taken as 'next best' (a Japanese-only release for a dub-only show). -> bool"""
+    key = (arr, int(profile_id or 0))
+    if key not in _GATED:
+        gated = False
+        try:
+            p = http_pool.arr_req(arr, "GET", f"/api/v3/qualityprofile/{int(profile_id)}", timeout=30) or {}
+            need = int(p.get("minFormatScore") or 0)
+            if need > 0:
+                lang = [int(f.get("score") or 0) for f in p.get("formatItems") or [] if _re.search(r"\bdub|dual", str(f.get("name") or ""), _re.I)]
+                gated = bool(lang) and max(lang) >= need
+        except Exception:
+            gated = False
+        _GATED[key] = gated
+    return _GATED[key]
+
+
 FALLBACK_SEARCHES = 6         # Sonarr/Radarr interactive searches per run for next-best releases (each hits every indexer)
 
 
@@ -770,7 +792,8 @@ def hunt_sonarr(budget, now, report):
                     fallback.append((fs, _rank(r, seadex), send, r, res))
             old_enough = str(ep.get("airDateUtc") or "9") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
             if (not pushed and kind == "missing" and old_enough and report["fallback_left"] > 0 and not config.HUNT_DRY_RUN
-                    and db.get_setting("hunt_fallback", "true").lower() == "true"):
+                    and db.get_setting("hunt_fallback", "true").lower() == "true"
+                    and not _language_gated("sonarr", series.get("qualityProfileId"))):
                 # nothing went through: ask Sonarr itself, and take the best release refused only for the score.
                 # When most of the season is missing, search the season so a season pack is judged as one.
                 sn = ep["seasonNumber"]
@@ -969,7 +992,8 @@ def hunt_radarr(budget, now, report):
                 fallback.append((fs, _rank(r, seadex), send, r, res))
         added_old = str(m.get("added") or "9") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
         if (not pushed and kind == "missing" and added_old and report["fallback_left"] > 0 and not config.HUNT_DRY_RUN
-                and db.get_setting("hunt_fallback", "true").lower() == "true"):
+                and db.get_setting("hunt_fallback", "true").lower() == "true"
+                and not _language_gated("radarr", m.get("qualityProfileId"))):
             report["fallback_left"] -= 1
             try:
                 got = _next_best("radarr", f"movieId={m['id']}", lambda r: int(r.get("movieId") or m["id"]) == int(m["id"]))
