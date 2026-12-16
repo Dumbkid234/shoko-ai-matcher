@@ -122,8 +122,8 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
     slots_cache, used = {}, set()
     for rp, f in _shoko_files(folder):
         name = rp.rsplit("/", 1)[-1]
-        if not name.lower().endswith(_VIDEO):
-            continue
+        if not name.lower().endswith(_VIDEO) or not os.path.exists(os.path.join("/anime", rp)):
+            continue   # not a video, or already moved/deleted (Shoko's list can lag behind)
         refs = [(x["SeriesID"].get("AniDB"), e["ID"]) for x in f.get("SeriesIDs") or [] for e in x.get("EpisodeIDs") or []]
         aids = {a for a, _ in refs if a}
         if not refs or len(aids) != 1:
