@@ -897,9 +897,7 @@ def _ai_candidates(lib, fixes):
                 continue
             others = {S[y]["group"] for y in sids if S[y]["group"] != S[x]["group"] and not lib.locked(S[y]["group"])}
             cats = {lib.cat.get(x, {}).get(y) for y in sids if y in lib.edges.get(x, {})} - {None}
-            # a 'crossover' link doesn't stop it when TVDB files it under the one show everything in that collection is
-            # (FLCL: Shoegaze is TVDB's FLCL season 5); real crossovers (Lupin vs. Cat's Eye) have a TVDB show of their own
-            if len(others) == 1 and "remake" not in cats:
+            if len(others) == 1 and not (cats & {"remake", "crossover"}):
                 tgt = next(iter(others))
                 if any(r[0] == "join" and r[1] == x and r[2] == tgt for r in lib.rule_rows):
                     continue   # already proposed as a join to the same show: one card, not two
@@ -2081,6 +2079,16 @@ def check():
                          "Cosmetic: changes the show's poster and description" + ("" if lib.named(gid) else " (and its automatic name)"), json.dumps(d, ensure_ascii=False), 0))
     with db.db_conn() as c:
         dismissed = {r["fix_key"] for r in c.execute("SELECT fix_key FROM group_fixes WHERE status='dismissed'")}
+        # a group change already made (by you, the AI or Auto-Sort) isn't proposed back by another rule: Undo is the way back
+        settled = {}
+        for r in c.execute("SELECT detail_json FROM group_fixes WHERE status='applied' AND kind != 'main'"):
+            d0 = json.loads(r["detail_json"])
+            for x in d0.get("cluster_ids") or [d0.get("series_id")]:
+                if x is not None:
+                    settled[int(x)] = int(d0.get("from_group") or 0)
+    rows = [r for r in rows if not (r[1] != "main" and int((json.loads(r[4]) or {}).get("series_id") or -1) in settled
+                                    and int((json.loads(r[4]) or {}).get("to_group") or -1) == settled[int(json.loads(r[4])["series_id"])])]
+    with db.db_conn() as c:
         c.execute("DELETE FROM group_fixes WHERE status='proposed'")
         c.executemany("INSERT OR IGNORE INTO group_fixes (fix_key, kind, title, reason, detail_json, safe, status) VALUES (?, ?, ?, ?, ?, ?, 'proposed')",
                       [r for r in rows if r[0] not in dismissed])
