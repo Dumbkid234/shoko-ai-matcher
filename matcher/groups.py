@@ -897,7 +897,9 @@ def _ai_candidates(lib, fixes):
                 continue
             others = {S[y]["group"] for y in sids if S[y]["group"] != S[x]["group"] and not lib.locked(S[y]["group"])}
             cats = {lib.cat.get(x, {}).get(y) for y in sids if y in lib.edges.get(x, {})} - {None}
-            if len(others) == 1 and not (cats & {"remake", "crossover"}):
+            # a 'crossover' link doesn't stop it when TVDB files it under the one show everything in that collection is
+            # (FLCL: Shoegaze is TVDB's FLCL season 5); real crossovers (Lupin vs. Cat's Eye) have a TVDB show of their own
+            if len(others) == 1 and "remake" not in cats:
                 tgt = next(iter(others))
                 if any(r[0] == "join" and r[1] == x and r[2] == tgt for r in lib.rule_rows):
                     continue   # already proposed as a join to the same show: one card, not two
@@ -2336,9 +2338,43 @@ def apply_all_safe():
     return True, f"Applied {done} safe group fix(es)" + (f", {failed} failed" if failed else "")
 
 
+AUTO_AI_MIN = 95          # AI verdicts at least this sure are applied by Auto-Sort
+AUTO_MAX_PER_RUN = 15
+
+
+def _auto_ok(r):
+    """Which suggestions Auto-Sort may apply by itself: the safe ones; a lone new entry joining the show your rules put it
+    in (same cast, its film/OVA/special, TVDB's own show); and AI verdicts at 95%+ that survived the second check.
+    Locked collections never get suggestions; anything Auto-Sort applies can be undone and counts as your feedback."""
+    d = r.get("detail") or {}
+    if r.get("safe"):
+        return True
+    if r["kind"] in ("join", "tvdb_move") and str(d.get("from_name")) == str(d.get("series")) and d.get("to_group"):
+        return True   # alone in a collection of its own (a new entry), moving into an existing show
+    ai = d.get("ai")
+    if isinstance(ai, str):
+        try:
+            import ast
+            ai = ast.literal_eval(ai)
+        except Exception:
+            ai = {}
+    return r["kind"].startswith("ai") and isinstance(ai, dict) and int(ai.get("confidence") or 0) >= AUTO_AI_MIN
+
+
 def auto_sort():
-    """Scheduled: check, then apply only the safe moves (when the setting is on)."""
+    """Scheduled: check, then apply what Auto-Sort may apply on its own (when the setting is on)."""
     if db.get_setting("auto_sort_groups", "false").lower() != "true":
         return True, "Auto-sort is off"
     check()
-    return apply_all_safe()
+    rows = [r for r in fix_rows() if r["status"] == "proposed" and _auto_ok(r)][:AUTO_MAX_PER_RUN]
+    done = []
+    for r in rows:
+        try:
+            ok, msg = apply_fix(r["fix_key"])
+            if ok:
+                done.append(msg)
+        except Exception as ex:
+            print(f"[WARN] Auto-sort {r['fix_key']}: {str(ex)[:120]}")
+    msg = f"Auto-sort applied {len(done)} group change(s)" + (": " + "; ".join(done[:6]) if done else "")
+    config.diag_log("GROUPS", msg)
+    return True, msg
