@@ -2196,6 +2196,50 @@ def execute_all_safe_nondestructive_tasks():
     return True, done_msg
 
 
+_PROVEN_DUP = ("Wrong Duplicate Episode!", "Exact ED2K duplicate")
+
+
+def auto_guard():
+    """Scheduled Arr Guard pass, so fixes don't wait for a click: plan open findings, apply the safe non-destructive
+    tasks (remaps, alt-order dismissals), and carry out deletes ONLY when every file they remove is proven by Shoko's
+    hash to be a copy of an episode that already has a file in another slot ('Wrong Duplicate Episode!', 'Exact ED2K
+    duplicate'), at 90%+ confidence and at most 3 files. Anything else stays for you to review. -> (ok, message)"""
+    if db.get_setting("guard_auto", "true").lower() != "true":
+        return True, "Automatic Arr Guard is off"
+    with db.db_conn() as c:
+        if not c.execute("SELECT 1 FROM arr_audits WHERE status='open' LIMIT 1").fetchone():
+            return True, "Arr Guard: nothing open"
+    try:
+        run_ai_task_planner()
+    except Exception as ex:
+        print(f"[WARN] Auto guard planner: {ex}")
+    _, safe_msg = execute_all_safe_nondestructive_tasks()
+    done, skipped = [], 0
+    with db.db_conn() as c:
+        tasks = [dict(r) for r in c.execute("SELECT * FROM ai_tasks WHERE status='proposed' AND confidence >= 90 AND action IN "
+                                            "('delete_blocklist_search','delete_unmonitor','delete_extra_dup')")]
+    for t in tasks:
+        targets = (json.loads(t["payload_json"] or "{}").get("targets") or [])
+        keys = [x.get("audit_key") for x in targets if x.get("audit_key")]
+        if not targets or len(targets) > 3 or len(keys) != len(targets):
+            skipped += 1
+            continue
+        with db.db_conn() as c:
+            rows = [dict(r) for r in c.execute(f"SELECT reason, status FROM arr_audits WHERE audit_key IN ({','.join('?' * len(keys))})", keys)]
+        if len(rows) != len(keys) or not all(r["status"] == "open" and any(k in (r["reason"] or "") for k in _PROVEN_DUP) for r in rows):
+            skipped += 1
+            continue
+        try:
+            execute_approved_ai_task(t["task_key"])
+            done.append(t["title"])
+        except Exception as ex:
+            print(f"[WARN] Auto guard: {t['title']}: {ex}")
+    msg = f"Arr Guard (automatic): {safe_msg} Removed proven duplicate copies for {len(done)} show(s)" + (f" ({', '.join(done[:5])})" if done else "") \
+        + (f"; {skipped} task(s) left for review" if skipped else "")
+    config.diag_log("ARR_GUARD", msg)
+    return True, msg
+
+
 def _score_arr_vs_shoko_ep(arr_hint, shoko_aid, shoko_ep, shoko_tmdb_movies, mapping_idx):
     """Score how well an *Arr slot matches the Shoko episode (>=50 = matches intended episode, <20 = wrong episode)."""
     if not arr_hint or arr_hint.get("arr") == "path_tags":
