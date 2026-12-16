@@ -1113,9 +1113,12 @@ def _remove_queue(rec, blocklist, why):
     """Take a download that can never be imported out of Sonarr's queue and delete its data from the download client
     (it never reached the library). Blocklisted when Sonarr would otherwise grab the same release again."""
     try:
-        http_pool.arr_req("sonarr", "DELETE", f"/api/v3/queue/{int(rec['id'])}?removeFromClient=true&blocklist={'true' if blocklist else 'false'}",
+        keep = config.seed_protected(rec.get("indexer"))
+        http_pool.arr_req("sonarr", "DELETE", f"/api/v3/queue/{int(rec['id'])}?removeFromClient={'false' if keep else 'true'}"
+                          f"&blocklist={'true' if blocklist else 'false'}",
                           timeout=60)
-        config.diag_log("QUEUE_CLEAN", f"Removed '{rec.get('title')}' from Sonarr's queue ({why})" + (", blocklisted" if blocklist else ""))
+        config.diag_log("QUEUE_CLEAN", f"Removed '{rec.get('title')}' from Sonarr's queue ({why})" + (", blocklisted" if blocklist else "")
+                        + (f"; still seeding ({rec.get('indexer')} has a minimum seeding time)" if keep else ""))
         return True
     except Exception as ex:
         print(f"[WARN] Queue clean: could not remove {rec.get('title')}: {ex}")
@@ -1380,7 +1383,9 @@ def decide_stalled_queue():
             if not why:
                 continue
             try:
-                http_pool.arr_req(arr, "DELETE", f"/api/v3/queue/{int(r0['id'])}?removeFromClient=true&blocklist=true", timeout=60)
+                keep = config.seed_protected(r0.get("indexer"))
+                http_pool.arr_req(arr, "DELETE", f"/api/v3/queue/{int(r0['id'])}?removeFromClient={'false' if keep else 'true'}&blocklist=true",
+                                  timeout=60)
                 if arr == "sonarr":
                     missing = sorted({int(r["episodeId"]) for r in rows if r.get("episodeId") and not (r.get("episode") or {}).get("hasFile")
                                       and (r.get("episode") or {}).get("monitored", True)})

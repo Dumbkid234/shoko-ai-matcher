@@ -385,7 +385,14 @@ def blocklist_arr_queue_item(arr_type, queue_id=None, download_id="", release_ti
     qid = int(queue_id) if queue_id else find_queue_item_id(arr_type, download_id, release_title)
     if not qid:
         raise RuntimeError(f"Item is no longer in {arr_type} queue (may have already finished importing)")
-    http_pool.arr_req(arr_type, "DELETE", f"/api/v3/queue/{qid}?removeFromClient=true&blocklist=true&skipRedownload=false", timeout=20)
+    keep = False
+    try:
+        q = http_pool.arr_req(arr_type, "GET", "/api/v3/queue?pageSize=2000", timeout=30) or {}
+        keep = any(int(r.get("id") or 0) == qid and config.seed_protected(r.get("indexer")) for r in q.get("records") or [])
+    except Exception:
+        keep = True   # unsure where it came from: keep it seeding rather than risk a private tracker's rules
+    http_pool.arr_req(arr_type, "DELETE", f"/api/v3/queue/{qid}?removeFromClient={'false' if keep else 'true'}&blocklist=true&skipRedownload=false",
+                      timeout=20)
     if audit_key:
         with db.db_conn() as c:
             c.execute("UPDATE arr_audits SET status='blocklisted', queue_id=?, updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (qid, audit_key))
