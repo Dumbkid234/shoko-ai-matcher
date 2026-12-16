@@ -1121,6 +1121,28 @@ def _remove_queue(rec, blocklist, why):
         return False
 
 
+def _same_release_imported(rec):
+    """This download is another copy of something Sonarr already imported in the last 3 days: its release name, or
+    every one of its video files' names, is in the series' import history. -> bool"""
+    try:
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history/series?seriesId={int(rec['seriesId'])}&eventType=3", timeout=30) or []
+    except Exception:
+        return False
+    h = h.get("records", []) if isinstance(h, dict) else h
+    cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 3 * _DAY))
+    done = {parser.norm_title(os.path.splitext(str(x.get("sourceTitle") or ""))[0]) for x in h if str(x.get("date") or "") >= cutoff}
+    if parser.norm_title(rec.get("title") or "") in done:
+        return True
+    try:
+        items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(str(rec.get('downloadId')))}"
+                                  f"&seriesId={int(rec['seriesId'])}&filterExistingFiles=false", timeout=60) or []
+    except Exception:
+        return False
+    names = [parser.norm_title(os.path.splitext(os.path.basename(str(i.get("path") or "")))[0]) for i in items
+             if str(i.get("path") or "").lower().endswith(_VIDEO)]
+    return bool(names) and all(n in done for n in names)
+
+
 STALE_BLOCKED_HOURS = 48
 
 
@@ -1148,11 +1170,15 @@ def clean_stale_blocked():
                 # its files are gone (imported one by one, then cleaned up by the client): a dead queue entry
                 removed += _remove_queue(rows[0], blocklist=False, why="no files left in the download to import")
                 continue
+        eps = [r.get("episode") for r in rows]
+        if eps and all(e and e.get("hasFile") for e in eps) and rows[0].get("seriesId") and _same_release_imported(rows[0]):
+            # a second download of a release whose files Sonarr already imported (parallel searches grabbed it twice)
+            removed += _remove_queue(rows[0], blocklist=False, why="the same release was already imported from another download")
+            continue
         try:
             added = time.mktime(time.strptime(str(rows[0].get("added"))[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
         except Exception:
             continue
-        eps = [r.get("episode") for r in rows]
         msgs = "; ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
         refused = bool(_re.search(r"not an? (?:custom format )?upgrade", msgs, _re.I))   # Sonarr itself said it adds nothing
         if now - added < STALE_BLOCKED_HOURS * 3600 or not eps or not (refused or all(e and e.get("hasFile") for e in eps)):
@@ -1160,6 +1186,22 @@ def clean_stale_blocked():
         msgs = msgs[:160]
         removed += _remove_queue(rows[0], blocklist=True, why=f"blocked {int((now - added) / 3600)} h, every episode already has a file: {msgs}")
     return removed
+
+
+def _pack_extra_ok(item, rel_title):
+    """A pack's file for episodes Sonarr didn't list in the grab ('E01-04' grabbed for E04, 'Seasons 01-02' grabbed for
+    S01E01-02) still goes in when those episodes are empty and monitored and the name says so plainly: the file is
+    named SxxEyy for exactly them, or the release's 'a-b' range covers them."""
+    epl = item.get("episodes") or []
+    if not epl or any(e.get("hasFile") or not e.get("monitored", True) or int(e.get("seasonNumber") or 0) == 0 for e in epl):
+        return False
+    name = os.path.basename(str(item.get("path") or ""))
+    if all(_re.search(rf"\bS0*{int(e['seasonNumber'])}E0*{int(e['episodeNumber'])}\b", name, _re.I) for e in epl):
+        return True
+    t = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title)
+    t = _re.sub(r"(?i)\b\d{3,4}p\b|\b(?:19|20)\d\d\b", " ", t)
+    rng = [(int(a), int(b)) for a, b in _re.findall(r"(?<![\d.])(\d{1,3})\s*(?:-|~)\s*(\d{1,3})(?![\d.])", t) if int(a) < int(b)]
+    return len(rng) == 1 and all(rng[0][0] <= int(e["episodeNumber"]) <= rng[0][1] for e in epl)
 
 
 _RE_NO_IMPORT = _re.compile(r"not an? (?:custom format )?upgrade|sample|already imported|existing file on disk|no files found|"
@@ -1179,21 +1221,22 @@ def import_blocked_regular():
     for x in q.get("records") or []:
         if x.get("downloadId"):
             by_dl.setdefault(x["downloadId"], []).append(x)
-    done, claimed = 0, set()
+    done, claimed, claimed_by = 0, set(), set()
     for dl, rows in by_dl.items():
         r0 = rows[0]
         if any(r.get("trackedDownloadState") != "importBlocked" for r in rows) or not r0.get("seriesId"):
             continue
         eps = {int(r["episodeId"]): r.get("episode") or {} for r in rows if r.get("episodeId")}
-        if eps and set(eps) <= claimed:
+        if eps and set(eps) <= claimed and parser.norm_title(r0.get("title") or "") in claimed_by:
             # the same episodes grabbed again (parallel searches can each grab one batch): one copy is being
             # imported, so this one only wastes space; nothing is blocklisted, it is the same release
             done += _remove_queue(r0, blocklist=False, why="a second copy of a download already being imported for the same episodes")
             continue
         msgs = " ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
-        if (not eps or any(int(e.get("seasonNumber") or 0) == 0 for e in eps.values()) or any(e.get("hasFile") for e in eps.values())
+        if (not eps or any(int(e.get("seasonNumber") or 0) == 0 for e in eps.values()) or all(e.get("hasFile") for e in eps.values())
                 or _RE_NO_IMPORT.search(msgs) or _RE_COUR.search(r0.get("title") or "")):
             continue
+        filled = {i for i, e in eps.items() if e.get("hasFile")}
         try:
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(r0['seriesId'])}"
                                       "&filterExistingFiles=false", timeout=60) or []
@@ -1203,19 +1246,30 @@ def import_blocked_regular():
         plan, used, ok = [], set(), bool(vids)
         for v in vids:
             ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}
+            if ids and not ids <= set(eps):
+                if all(e.get("hasFile") for e in v.get("episodes") or []):
+                    continue   # a pack file for an episode another download already filled
+                if _pack_extra_ok(v, r0.get("title") or ""):
+                    eps.update({int(e["id"]): e for e in v.get("episodes") or [] if e.get("id")})
             if not ids or not ids <= set(eps) or ids & used:
                 ok = False
                 break
+            if ids & (filled | claimed):
+                # another download already filled (or is filling) this episode: only the still-empty episodes go in
+                continue
             used |= ids
             qual = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else r0.get("quality")
             plan.append({"path": v["path"], "seriesId": int(r0["seriesId"]), "episodeIds": sorted(ids), "quality": qual,
                          "languages": v.get("languages") or r0.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "",
                          "downloadId": dl, "indexerFlags": 0})
-        if not ok:
+        if not ok or not plan:
             continue
         claimed |= used
+        claimed_by.add(parser.norm_title(r0.get("title") or ""))
         http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": plan}, timeout=60)
-        config.diag_log("QUEUE_DECIDE", f"Imported '{r0.get('title')}' ({len(plan)} file(s)): Sonarr's reading of the files matches the "
+        config.diag_log("QUEUE_DECIDE", f"Imported '{r0.get('title')}' ({len(plan)} file(s)"
+                                        + (f"; {len(vids) - len(plan)} left out, those episodes already have files" if len(plan) < len(vids) else "")
+                                        + "): Sonarr's reading of the files matches the "
                                         f"episodes it was grabbed for, all still empty")
         done += 1
     return done
