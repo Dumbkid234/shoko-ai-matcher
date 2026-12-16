@@ -816,6 +816,34 @@ def recent(limit=50):
 _VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm")
 
 
+def _stem_tokens(text):
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in audit._title_tokens(text)}
+
+
+def _verify_special(series_id, ep_id, rel_title):
+    """-> the special (S00) episode id a film/OVA-named release really is: Sonarr's pick when the release names it and
+    names no other special as well, another special when that one is clearly named instead; None when unclear."""
+    series = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(series_id)}", timeout=30) or {}
+    show = series.get("title") or ""
+    rel = _stem_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
+    if _RE_REGULAR_EP.search(rel_title):
+        return None
+    scores = {}
+    for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or []:
+        words = _stem_tokens(e.get("title") or "") - _stem_tokens(show)
+        if words:
+            scores[int(e["id"])] = (len(words & rel) / len(words), len(words & rel))
+    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    if not ranked or ranked[0][1][1] == 0:
+        return None
+    best, (ratio, hits) = ranked[0]
+    if len(ranked) > 1 and ranked[1][1] == ranked[0][1]:
+        return None   # two specials named equally
+    if best == ep_id and ratio >= 0.5:
+        return ep_id
+    return best if ratio >= 0.75 and hits >= 2 else None
+
+
 def fix_blocked_imports():
     """Specials are released under their own title (a film's name, not S00E07), so Sonarr can grab one for the right
     special yet refuse to import it: 'Unable to parse file' / 'Invalid season or episode'. The episode it was grabbed
@@ -853,7 +881,12 @@ def fix_blocked_imports():
             eps = {int(r["episodeId"]) for r in rows if r.get("episodeId")}
             if len(eps) != 1 or (rows[0].get("episode") or {}).get("seasonNumber") != 0:
                 continue   # several episodes, or a regular episode: Sonarr's own parsing has to decide
-            ep_id = next(iter(eps))
+            # Sonarr's own pick for a special can be the wrong special ('The Enchanted Parade' grabbed for the
+            # S00E01 OVA): the release has to name that special, and no other special better
+            ep_id = _verify_special(int(x["seriesId"]), next(iter(eps)), title)
+            if not ep_id:
+                print(f"[IMPORT] Left for review: '{title}' doesn't clearly name the special Sonarr grabbed it for")
+                continue
         try:
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(x['seriesId'])}&filterExistingFiles=false", timeout=60) or []
         except Exception as ex:
