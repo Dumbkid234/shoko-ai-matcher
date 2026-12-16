@@ -1221,13 +1221,13 @@ def import_blocked_regular():
     for x in q.get("records") or []:
         if x.get("downloadId"):
             by_dl.setdefault(x["downloadId"], []).append(x)
-    done, claimed = 0, set()
+    done, claimed, claimed_by = 0, set(), set()
     for dl, rows in by_dl.items():
         r0 = rows[0]
         if any(r.get("trackedDownloadState") != "importBlocked" for r in rows) or not r0.get("seriesId"):
             continue
         eps = {int(r["episodeId"]): r.get("episode") or {} for r in rows if r.get("episodeId")}
-        if eps and set(eps) <= claimed:
+        if eps and set(eps) <= claimed and parser.norm_title(r0.get("title") or "") in claimed_by:
             # the same episodes grabbed again (parallel searches can each grab one batch): one copy is being
             # imported, so this one only wastes space; nothing is blocklisted, it is the same release
             done += _remove_queue(r0, blocklist=False, why="a second copy of a download already being imported for the same episodes")
@@ -1254,8 +1254,8 @@ def import_blocked_regular():
             if not ids or not ids <= set(eps) or ids & used:
                 ok = False
                 break
-            if ids & filled:
-                # another download already filled this episode: only the still-empty episodes of a pack go in
+            if ids & (filled | claimed):
+                # another download already filled (or is filling) this episode: only the still-empty episodes go in
                 continue
             used |= ids
             qual = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else r0.get("quality")
@@ -1265,6 +1265,7 @@ def import_blocked_regular():
         if not ok or not plan:
             continue
         claimed |= used
+        claimed_by.add(parser.norm_title(r0.get("title") or ""))
         http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": plan}, timeout=60)
         config.diag_log("QUEUE_DECIDE", f"Imported '{r0.get('title')}' ({len(plan)} file(s)"
                                         + (f"; {len(vids) - len(plan)} left out, those episodes already have files" if len(plan) < len(vids) else "")
