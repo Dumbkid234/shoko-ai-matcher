@@ -135,7 +135,7 @@ def _abbrev_of(token, title):
 
 def _release_show_title(release_title):
     """The show title a release/file name carries, or '' when it carries none ('23. Paradise', '[WBDP] 10 - Title')."""
-    base = os.path.basename(str(release_title or "").replace("\\", "/"))
+    base = parser.basename(str(release_title or ""))
     if _RE_NO_SHOW_TITLE.match(base):
         return ""
     rel_t = (parser.parse_anime_filename(release_title or "").get("title") or "").strip()

@@ -234,6 +234,20 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
         if s_obj:
             all_s_eps = clients.shoko_list_episodes(s_obj["series_id"], ep_type=etype, cache=cache)
             matched_shoko = [e for e in all_s_eps if e["number"] in ep_nums and not e["has_file"]]
+            if len(matched_shoko) == len(ep_nums) and matched_shoko and mtype != "movie" and len(arr_eps) == 1:
+                # AniBridge's coordinate can be wrong (MHA S00E01 -> 'Hero Notebook' when it is the OVA 'Rescue!
+                # Rescue Training!'): when Sonarr's episode title AND air date both disagree with it, it is not trusted
+                # and the date/title tiers below (or the AI) decide
+                a_t = aep.get("title") or ""
+                a_dt = parser.parse_date(aep.get("air_date"))
+                e_dt = parser.parse_date(matched_shoko[0].get("air_date"))
+                t_bad = bool(parser.norm_title(a_t) not in ("", "tba", "tbd") and len(matched_shoko) == 1
+                             and not parser.titles_agree(parser.norm_title(a_t), matched_shoko[0].get("title") or ""))
+                d_bad = bool(a_dt and e_dt and abs((a_dt - e_dt).days) > 14)
+                if t_bad and d_bad:
+                    print(f"[MATCH] {src_lbl} coordinate AniDB #{aid} {etype} {ep_nums} ignored: Sonarr's '{a_t}' ({a_dt}) "
+                          f"disagrees with '{matched_shoko[0].get('title')}' ({e_dt}) on title and date")
+                    matched_shoko = []
             if len(matched_shoko) == len(ep_nums) and matched_shoko:
                 e0 = matched_shoko[0]
                 rt_warn = _check_runtime_flag(mi, e0.get("duration_min"))

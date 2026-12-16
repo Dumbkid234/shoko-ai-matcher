@@ -138,9 +138,16 @@ def extract_path_ids(rel_path):
     return ids
 
 
+def basename(name):
+    """The file part of a path. A '/' inside (...) or [...] is part of the name ('(Japanese, Italian/Deutsch Dubs)'),
+    not a folder separator."""
+    s = re.sub(r"[(\[][^)\]]*[)\]]", lambda m: m.group(0).replace("/", " "), (name or "").replace("\\", "/"))
+    return os.path.basename(s)
+
+
 def parse_anime_filename(filename):
     """Anitomy-style pure-Python tokenizer: safely parses numeric titles (86, Mob Psycho 100), S3_-_07, 2x11, 12.5, v2, etc."""
-    base = os.path.basename((filename or "").replace("\\", "/"))
+    base = basename(filename)
     root, ext = os.path.splitext(base)
     if re.fullmatch(r"\.[A-Za-z0-9]{1,5}", ext or ""):
         base = root   # a real extension; release names ("[grp.] Show S1-5 ...") have dots that aren't one
