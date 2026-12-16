@@ -87,6 +87,7 @@ def get_api_state(tab="pending", since_sig=""):
             "hunt_auto": db.get_setting("hunt_auto", "false").lower() == "true",
             "hunt_fallback": db.get_setting("hunt_fallback", "true").lower() == "true",
             "specials_auto": db.get_setting("specials_auto", "false").lower() == "true",
+            "seadex_auto": db.get_setting("seadex_auto", "true").lower() == "true",
             "group_preferences": groups.preferences(),
             "group_big_model": groups.big_model_wanted(),
             **{k: db.get_setting(k, "true").lower() != "false" for k in ("group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",
@@ -161,9 +162,8 @@ def queue_watcher_loop():
                 telemetry.bump("queue_watch_stuck", st)
                 if fl or bl or st:
                     config.diag_log("QUEUE_WATCH", f"2m watcher: {fl} bad grab(s), {bl} auto-blocklisted, {st} stuck")
-                if config.PROWLARR_URL:
-                    from . import hunter
-                    hunter.fix_blocked_imports()
+                from . import hunter
+                hunter.fix_blocked_imports()
         except Exception as e:
             telemetry.record_error("queue_watcher", e)
             print(f"[WARN] Queue watcher error: {e}")

@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "10.20"
+VERSION = "10.21"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -78,7 +78,7 @@ ANIME_IDS_URL = "https://raw.githubusercontent.com/Kometa-Team/Anime-IDs/master/
 TIER1_SOURCES = {"AniBridge+Arr", "Override+Arr", "IDs+Arr", "IDs+Arr ±1d", "Arr Title", "Auto-Import+Arr"}
 ALLOWED_SETTINGS = {"auto_approve_tier1", "auto_blocklist_arr", "auto_sort_groups", "group_preferences",
                     "group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",
-                    "poster_auto", "poster_jf_refresh", "group_big_model", "hunt_auto", "hunt_budget", "hunt_fallback", "specials_auto"}
+                    "poster_auto", "poster_jf_refresh", "group_big_model", "hunt_auto", "hunt_budget", "hunt_fallback", "specials_auto", "seadex_auto"}
 # written by the app itself, never from the UI
 INTERNAL_SETTINGS = {"origin_backfill_v1", "hunt_last_run", "hunt_last_report"}
 

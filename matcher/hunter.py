@@ -73,9 +73,15 @@ def _seadex_groups(tvdb_id=None, tmdb_id=None, movie=False):
         return {}
 
 
+_RE_DUAL = _re.compile(r"dual[\s._-]*audio|\bdual\b|multi[\s._-]*audio|\bEng(?:lish)?[\s._+&/-]+(?:Jap|Jpn|JP)|\b(?:Jap|Jpn|JP)[\s._+&/-]+Eng", _re.I)
+
+
 def _rank(r, seadex):
-    grp = (parser.parse_anime_filename(r.get("title") or "").get("group") or "").lower()
-    return (seadex.get(grp, 0), r.get("protocol") == "usenet", int(r.get("seeders") or 0), str(r.get("publishDate") or ""))
+    """Best first: SeaDex Best, SeaDex Alt, then an English dub, then usenet (no seeding), seeders, newest.
+    Sonarr/Radarr still judge each one against the profile; this only decides which is offered first."""
+    title = r.get("title") or ""
+    grp = (parser.parse_anime_filename(title).get("group") or "").lower()
+    return (seadex.get(grp, 0), bool(_RE_DUAL.search(title)), r.get("protocol") == "usenet", int(r.get("seeders") or 0), str(r.get("publishDate") or ""))
 
 
 def _queries(names):
@@ -793,6 +799,15 @@ def run(force=False):
             budget = hunt_radarr(budget, now, report)
         except Exception as ex:
             report["errors"].append(f"Radarr: {str(ex)[:120]}")
+    if db.get_setting("seadex_auto", "true").lower() == "true":
+        config.set_state(progress="Release Hunter: comparing the library with SeaDex's best releases...")
+        try:
+            from . import seadex_upgrade
+            sx = seadex_upgrade.run()
+            report["seadex"] = {k: v for k, v in sx.items() if k != "items"}
+            report["sent"] += [f"SeaDex upgrade: {i['release']} ({i['name']})" for i in sx["items"] if i["status"] in ("pushed", "would_push")]
+        except Exception as ex:
+            report["errors"].append(f"SeaDex: {str(ex)[:120]}")
     msg = (f"Release Hunter: searched {len(report['searched'])} show(s)/movie(s), sent {len(report['sent'])} release(s)"
            + (f", {len(report['errors'])} error(s)" if report["errors"] else ""))
     config.diag_log("HUNT", msg + (" | sent: " + " | ".join(report["sent"][:10]) if report["sent"] else ""))
@@ -816,49 +831,94 @@ def recent(limit=50):
 _VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm")
 
 
+def _stem_tokens(text):
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in audit._title_tokens(text)}
+
+
+def _verify_special(series_id, ep_id, rel_title):
+    """-> the special (S00) episode id a film/OVA-named release really is: Sonarr's pick when the release names it and
+    names no other special as well, another special when that one is clearly named instead; None when unclear."""
+    series = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(series_id)}", timeout=30) or {}
+    show = series.get("title") or ""
+    rel = _stem_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
+    if _RE_REGULAR_EP.search(rel_title):
+        return None
+    scores = {}
+    for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or []:
+        words = _stem_tokens(e.get("title") or "") - _stem_tokens(show)
+        if words:
+            scores[int(e["id"])] = (len(words & rel) / len(words), len(words & rel))
+    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    if not ranked or ranked[0][1][1] == 0:
+        return None
+    best, (ratio, hits) = ranked[0]
+    if len(ranked) > 1 and ranked[1][1] == ranked[0][1]:
+        return None   # two specials named equally
+    if best == ep_id and ratio >= 0.5:
+        return ep_id
+    return best if ratio >= 0.75 and hits >= 2 else None
+
+
 def fix_blocked_imports():
-    """A release the hunter sent under a clean name downloads with its original file names (a special's file is
-    named after the film, not S00E07), so Sonarr can't place it at import ('Invalid season or episode'). The hunter
-    knows which episode it sent the release for — Sonarr's own parser already confirmed it — so it imports the
-    download's main video file to exactly that episode. Single-episode releases with one main video file only.
-    -> number of downloads imported"""
+    """Specials are released under their own title (a film's name, not S00E07), so Sonarr can grab one for the right
+    special yet refuse to import it: 'Unable to parse file' / 'Invalid season or episode'. The episode it was grabbed
+    for is known — the hunter's own record, or Sonarr's queue entry for a single special — so the download's main video
+    file is imported to exactly that episode. One episode, one main video file only; Shoko's hash audit still checks
+    the content afterwards. -> number of downloads imported"""
     if not config.ANIME_SONARR_URL:
         return 0
     _ensure_table()
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500&includeEpisode=true", timeout=60) or {}
+    recs = q.get("records") or []
+    by_dl = {}
+    for x in recs:
+        by_dl.setdefault(x.get("downloadId") or "", []).append(x)
     with db.db_conn() as c:
-        if not c.execute("SELECT 1 FROM hunt_log WHERE pushed_at > ? LIMIT 1", (int(time.time()) - 30 * _DAY,)).fetchone():
-            return 0   # nothing sent lately: nothing of ours can be waiting
-    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500", timeout=60) or {}
-    done = 0
-    for x in q.get("records") or []:
-        if x.get("trackedDownloadState") not in ("importBlocked", "importPending"):
+        pushed = [dict(r) for r in c.execute("SELECT item_key, pushed_title FROM hunt_log WHERE pushed_title IS NOT NULL AND item_key LIKE 'sonarr:ep:%' "
+                                             "AND pushed_at > ?", (int(time.time()) - 30 * _DAY,))]
+    done, handled = 0, set()
+    for x in recs:
+        dl = x.get("downloadId") or ""
+        if dl in handled or x.get("trackedDownloadState") not in ("importBlocked", "importPending"):
             continue
-        msgs = " ".join(" ".join(m.get("messages") or []) for m in x.get("statusMessages") or [])
-        if "invalid season or episode" not in msgs.lower() and "unknown" not in msgs.lower() and "unable to parse" not in msgs.lower():
+        msgs = " ".join(" ".join(m.get("messages") or []) for m in x.get("statusMessages") or []).lower()
+        if not any(k in msgs for k in ("invalid season or episode", "unable to parse", "unknown")):
             continue
+        handled.add(dl)
         title = x.get("title") or ""
         want = parser.norm_title(title)
-        with db.db_conn() as c:
-            rows = [dict(r) for r in c.execute("SELECT item_key, pushed_title FROM hunt_log WHERE pushed_title IS NOT NULL AND item_key LIKE 'sonarr:ep:%' "
-                                               "AND pushed_at > ?", (int(time.time()) - 30 * _DAY,))]
         # Sonarr tidies the title it shows (':' becomes ' -'), so compare normalised names
-        ep_keys = {r["item_key"] for r in rows if parser.norm_title((r["pushed_title"] or "").split("  (released as:")[0]) == want}
-        if len(ep_keys) != 1:
-            continue
-        ep_id = int(next(iter(ep_keys)).rsplit(":", 1)[1])
-        dl = x.get("downloadId") or ""
+        ep_keys = {r["item_key"] for r in pushed if parser.norm_title((r["pushed_title"] or "").split("  (released as:")[0]) == want}
+        if len(ep_keys) == 1:
+            ep_id = int(next(iter(ep_keys)).rsplit(":", 1)[1])
+        else:
+            rows = by_dl.get(dl) or []
+            eps = {int(r["episodeId"]) for r in rows if r.get("episodeId")}
+            if len(eps) != 1 or (rows[0].get("episode") or {}).get("seasonNumber") != 0:
+                continue   # several episodes, or a regular episode: Sonarr's own parsing has to decide
+            # Sonarr's own pick for a special can be the wrong special ('The Enchanted Parade' grabbed for the
+            # S00E01 OVA): the release has to name that special, and no other special better
+            ep_id = _verify_special(int(x["seriesId"]), next(iter(eps)), title)
+            if not ep_id:
+                print(f"[IMPORT] Left for review: '{title}' doesn't clearly name the special Sonarr grabbed it for")
+                continue
         try:
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(x['seriesId'])}&filterExistingFiles=false", timeout=60) or []
         except Exception as ex:
-            print(f"[WARN] Release Hunter import: manual import list failed for {title}: {ex}")
+            print(f"[WARN] Import fix: manual import list failed for {title}: {ex}")
             continue
         vids = sorted((i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)), key=lambda i: -int(i.get("size") or 0))
         if not vids or (len(vids) > 1 and int(vids[1].get("size") or 0) > 0.3 * int(vids[0].get("size") or 1)):
             continue   # several main files: a pack, not one episode
         v = vids[0]
-        files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [ep_id], "quality": v.get("quality"),
-                  "languages": v.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "", "downloadId": dl, "indexerFlags": 0}]
+        # an unparsable name gives no quality, and Sonarr's renamer crashes without one: use the grabbed release's
+        quality = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
+        if not ((quality or {}).get("quality") or {}).get("id"):
+            continue
+        files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [ep_id], "quality": quality,
+                  "languages": v.get("languages") or x.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "",
+                  "downloadId": dl, "indexerFlags": 0}]
         http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
-        config.diag_log("HUNT", f"Imported {os.path.basename(v['path'])} to the episode it was sent for ({title})")
+        config.diag_log("IMPORT", f"Imported {os.path.basename(v['path'])} to the episode it was grabbed for ({title})")
         done += 1
     return done

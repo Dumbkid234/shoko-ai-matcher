@@ -899,6 +899,8 @@ def _ai_candidates(lib, fixes):
             cats = {lib.cat.get(x, {}).get(y) for y in sids if y in lib.edges.get(x, {})} - {None}
             if len(others) == 1 and not (cats & {"remake", "crossover"}):
                 tgt = next(iter(others))
+                if any(r[0] == "join" and r[1] == x and r[2] == tgt for r in lib.rule_rows):
+                    continue   # already proposed as a join to the same show: one card, not two
                 son = lib.arr_titles()[0].get(int(tv))
                 show = f'"{son}"' if son else f"TVDB #{tv}"
                 lib.rule_rows.append(("tvdb_move", x, tgt, None, f"Sonarr/TVDB lists it as part of the same show ({show}) as everything in "

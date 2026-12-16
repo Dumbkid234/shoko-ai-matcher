@@ -1292,12 +1292,20 @@ def scheduler_loop():
         time.sleep(max(300, int(config.SCAN_HOURS * 3600)))
 
 
+def _seadex_summary():
+    try:
+        from . import seadex_upgrade
+        return seadex_upgrade.summary()
+    except Exception as ex:
+        return {"error": str(ex)[:200]}
+
+
 def _hunter_summary():
     try:
         from . import hunter
         last = json.loads(db.get_setting("hunt_last_report", "{}") or "{}")
         return {"enabled": bool(config.PROWLARR_URL), "auto": db.get_setting("hunt_auto", "false"),
-                "last_run": last, "recent_items": hunter.recent(30)}
+                "last_run": last, "recent_items": hunter.recent(30), "seadex": _seadex_summary()}
     except Exception as ex:
         return {"error": str(ex)[:200]}
 
