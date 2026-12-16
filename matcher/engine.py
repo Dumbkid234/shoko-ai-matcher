@@ -1331,6 +1331,10 @@ def scheduler_loop():
         if db.get_setting("specials_auto", "false").lower() == "true" and config.ANIME_SONARR_URL:
             from . import hunter as _hunter2
             jobs.submit("specials", "Monitor OVA/movie specials", _hunter2.monitor_specials)
+        from . import tmdb_links as _tl, hunter as _h3
+        jobs.submit("tmdb_links", "Link series missing a TMDB link", _tl.run)
+        jobs.submit("dupes_xapp", "Remove Sonarr copies of Radarr films (same file)",
+                    lambda: (True, f"Removed {_h3.resolve_cross_app_duplicates()} Sonarr copy/copies of films Radarr has"))
         time.sleep(max(300, int(config.SCAN_HOURS * 3600)))
 
 
