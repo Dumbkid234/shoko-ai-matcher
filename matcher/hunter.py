@@ -240,28 +240,46 @@ def _special_match(rel_title, ep, named, show_title=""):
 
 
 def _radarr_names():
-    """Every Radarr movie's titles, as word sets."""
+    """Every Radarr movie's titles."""
     def _build():
         out = []
         if not config.ANIME_RADARR_URL:
             return out
         for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or []:
             names = [m.get("title") or "", m.get("originalTitle") or ""] + [a.get("title") or "" for a in m.get("alternateTitles") or []]
-            out.append((m.get("title"), [audit._title_tokens(n) for n in names if n]))
+            out.append((m.get("title"), [n for n in names if n]))
         return out
     return config.ttl_cached("radarr_title_words", 900, _build)
 
 
+def _numbers(t):
+    t = _re.sub(r"\b(19|20)\d\d\b", " ", t or "")
+    nums = {int(x) for x in _re.findall(r"\b\d{1,3}\b", t)}
+    nums |= {_ROMAN[x.lower()] for x in _re.findall(r"\b(ii|iii|iv|vi|vii|viii|ix)\b", t, _re.I)}
+    return nums
+
+
+def _same_title(a, b, df):
+    """Two titles name the same work: their distinctive words agree (no rare word on only one side) and so do their
+    numbers ('Part 1' is not 'Part 3', 'Konoha Who Leapt' is not 'The Girl Who Leapt')."""
+    wa, wb = audit._title_tokens(a), audit._title_tokens(b)
+    if len(wa) < 2 or len(wb) < 2 or _numbers(a) != _numbers(b):
+        return False
+    if any(audit._word_weight(t, df) >= 1.0 for t in wa ^ wb):
+        return False
+    shared = sum(audit._word_weight(t, df) for t in wa & wb)
+    return shared / max(sum(audit._word_weight(t, df) for t in wa), sum(audit._word_weight(t, df) for t in wb)) >= 0.8
+
+
 def _special_in_radarr(ep, show_title=""):
-    """A Sonarr special that Radarr already has as a movie (a film listed as S00Exx): the special's title and a
-    movie title share nearly all their words. -> the Radarr title or None"""
-    w = audit._title_tokens(ep.get("title") or "")
-    if len(w) < 2:
+    """A Sonarr special that Radarr already has as a movie (a film listed as S00Exx). -> the Radarr title or None"""
+    t = ep.get("title") or ""
+    if len(audit._title_tokens(t)) < 2:
         return None
-    for title, word_sets in _radarr_names():
-        for nt in word_sets:
-            if len(nt) >= 2 and len(w & nt) / max(len(w), len(nt)) >= 0.8:
-                return title
+    df = audit._title_df()
+    for title, names in _radarr_names():
+        if any(_same_title(t, n, df) for n in names):
+            return title
     return None
 
 
