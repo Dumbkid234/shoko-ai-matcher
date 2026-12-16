@@ -1122,15 +1122,25 @@ def _remove_queue(rec, blocklist, why):
 
 
 def _same_release_imported(rec):
-    """Sonarr's history shows this release's name imported into the series in the last 3 days. -> bool"""
+    """This download is another copy of something Sonarr already imported in the last 3 days: its release name, or
+    every one of its video files' names, is in the series' import history. -> bool"""
     try:
         h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history/series?seriesId={int(rec['seriesId'])}&eventType=3", timeout=30) or []
     except Exception:
         return False
     h = h.get("records", []) if isinstance(h, dict) else h
     cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 3 * _DAY))
-    want = parser.norm_title(rec.get("title") or "")
-    return any(str(x.get("date") or "") >= cutoff and parser.norm_title(x.get("sourceTitle") or "") == want for x in h)
+    done = {parser.norm_title(os.path.splitext(str(x.get("sourceTitle") or ""))[0]) for x in h if str(x.get("date") or "") >= cutoff}
+    if parser.norm_title(rec.get("title") or "") in done:
+        return True
+    try:
+        items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(str(rec.get('downloadId')))}"
+                                  f"&seriesId={int(rec['seriesId'])}&filterExistingFiles=false", timeout=60) or []
+    except Exception:
+        return False
+    names = [parser.norm_title(os.path.splitext(os.path.basename(str(i.get("path") or "")))[0]) for i in items
+             if str(i.get("path") or "").lower().endswith(_VIDEO)]
+    return bool(names) and all(n in done for n in names)
 
 
 STALE_BLOCKED_HOURS = 48
@@ -1178,6 +1188,22 @@ def clean_stale_blocked():
     return removed
 
 
+def _pack_extra_ok(item, rel_title):
+    """A pack's file for episodes Sonarr didn't list in the grab ('E01-04' grabbed for E04, 'Seasons 01-02' grabbed for
+    S01E01-02) still goes in when those episodes are empty and monitored and the name says so plainly: the file is
+    named SxxEyy for exactly them, or the release's 'a-b' range covers them."""
+    epl = item.get("episodes") or []
+    if not epl or any(e.get("hasFile") or not e.get("monitored", True) or int(e.get("seasonNumber") or 0) == 0 for e in epl):
+        return False
+    name = os.path.basename(str(item.get("path") or ""))
+    if all(_re.search(rf"\bS0*{int(e['seasonNumber'])}E0*{int(e['episodeNumber'])}\b", name, _re.I) for e in epl):
+        return True
+    t = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title)
+    t = _re.sub(r"(?i)\b\d{3,4}p\b|\b(?:19|20)\d\d\b", " ", t)
+    rng = [(int(a), int(b)) for a, b in _re.findall(r"(?<![\d.])(\d{1,3})\s*(?:-|~)\s*(\d{1,3})(?![\d.])", t) if int(a) < int(b)]
+    return len(rng) == 1 and all(rng[0][0] <= int(e["episodeNumber"]) <= rng[0][1] for e in epl)
+
+
 _RE_NO_IMPORT = _re.compile(r"not an? (?:custom format )?upgrade|sample|already imported|existing file on disk|no files found|"
                            r"unpack|password|not enough free space", _re.I)
 _RE_COUR = _re.compile(r"\b(?:part|cour)\s*\d|\b\d+(?:st|nd|rd|th)\s+(?:season|cour)\b", _re.I)
@@ -1220,6 +1246,8 @@ def import_blocked_regular():
         plan, used, ok = [], set(), bool(vids)
         for v in vids:
             ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}
+            if ids and not ids <= set(eps) and _pack_extra_ok(v, r0.get("title") or ""):
+                eps.update({int(e["id"]): e for e in v.get("episodes") or [] if e.get("id")})
             if not ids or not ids <= set(eps) or ids & used:
                 ok = False
                 break
