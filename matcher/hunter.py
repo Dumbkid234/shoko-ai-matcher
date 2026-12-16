@@ -863,8 +863,13 @@ def fix_blocked_imports():
         if not vids or (len(vids) > 1 and int(vids[1].get("size") or 0) > 0.3 * int(vids[0].get("size") or 1)):
             continue   # several main files: a pack, not one episode
         v = vids[0]
-        files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [ep_id], "quality": v.get("quality"),
-                  "languages": v.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "", "downloadId": dl, "indexerFlags": 0}]
+        # an unparsable name gives no quality, and Sonarr's renamer crashes without one: use the grabbed release's
+        quality = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
+        if not ((quality or {}).get("quality") or {}).get("id"):
+            continue
+        files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [ep_id], "quality": quality,
+                  "languages": v.get("languages") or x.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "",
+                  "downloadId": dl, "indexerFlags": 0}]
         http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
         config.diag_log("IMPORT", f"Imported {os.path.basename(v['path'])} to the episode it was grabbed for ({title})")
         done += 1
