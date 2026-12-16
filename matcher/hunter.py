@@ -303,13 +303,13 @@ def _franchise_same(ep_title, show_title, radarr_title):
     """Sonarr names a film by its own title ('Fade to Black'), Radarr with the franchise ('Bleach the Movie: Fade to
     Black'). Same work when the Radarr title names the franchise and, without the show's words and generic film words,
     both carry the same distinctive words (2+); numbers must agree when the special has any ('Part 1' is not 'Part 3')."""
-    show = audit._title_tokens(show_title or "")
+    show = _stem_tokens(show_title or "")
     if not show:
         return False
-    rw = audit._title_tokens(radarr_title)
+    rw = _stem_tokens(radarr_title)
     if not (rw & show):
         return False
-    ew = audit._title_tokens(ep_title) - show - _GENERIC_FILM
+    ew = _stem_tokens(ep_title) - show - _GENERIC_FILM
     rw = rw - show - _GENERIC_FILM
     if len(ew) < 2 or ew != rw:
         return False
@@ -900,6 +900,86 @@ def _grab_record(download_id):
             "quality": recs[0].get("quality"), "languages": recs[0].get("languages") or []}
 
 
+def _remove_queue(rec, blocklist, why):
+    """Take a download that can never be imported out of Sonarr's queue and delete its data from the download client
+    (it never reached the library). Blocklisted when Sonarr would otherwise grab the same release again."""
+    try:
+        http_pool.arr_req("sonarr", "DELETE", f"/api/v3/queue/{int(rec['id'])}?removeFromClient=true&blocklist={'true' if blocklist else 'false'}",
+                          timeout=60)
+        config.diag_log("QUEUE_CLEAN", f"Removed '{rec.get('title')}' from Sonarr's queue ({why})" + (", blocklisted" if blocklist else ""))
+        return True
+    except Exception as ex:
+        print(f"[WARN] Queue clean: could not remove {rec.get('title')}: {ex}")
+        return False
+
+
+STALE_BLOCKED_HOURS = 48
+
+
+def clean_stale_blocked():
+    """A download blocked at import for 2+ days whose episodes all already have files can't add anything: Sonarr refused
+    it as no upgrade, or matched it to the wrong episode ('Part 2 - 10' read as 1x10). It is removed and blocklisted.
+    Downloads for episodes still missing are left alone (the import fix or you may still place them). -> removed"""
+    if not config.ANIME_SONARR_URL:
+        return 0
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500&includeEpisode=true", timeout=60) or {}
+    by_dl = {}
+    for x in q.get("records") or []:
+        by_dl.setdefault(x.get("downloadId") or x["id"], []).append(x)
+    now, removed = time.time(), 0
+    for dl, rows in by_dl.items():
+        if any(r.get("trackedDownloadState") != "importBlocked" for r in rows):
+            continue
+        try:
+            added = time.mktime(time.strptime(str(rows[0].get("added"))[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+        except Exception:
+            continue
+        eps = [r.get("episode") for r in rows]
+        msgs = "; ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
+        refused = bool(_re.search(r"not an? (?:custom format )?upgrade", msgs, _re.I))   # Sonarr itself said it adds nothing
+        if now - added < STALE_BLOCKED_HOURS * 3600 or not eps or not (refused or all(e and e.get("hasFile") for e in eps)):
+            continue
+        msgs = msgs[:160]
+        removed += _remove_queue(rows[0], blocklist=True, why=f"blocked {int((now - added) / 3600)} h, every episode already has a file: {msgs}")
+    return removed
+
+
+def resolve_cross_app_duplicates():
+    """The same file (same hash) in Radarr's movie folder and as a Sonarr special: Sonarr's copy is removed and its
+    special unmonitored, so the film lives once, in Radarr. Byte-identical, so nothing is lost. -> removed"""
+    if not (config.ANIME_SONARR_URL and config.ANIME_RADARR_URL):
+        return 0
+    data = http_pool.shoko_req("GET", "/api/v3/File?include_only=Duplicates&pageSize=200", timeout=60) or {}
+    files = data.get("List", data) if isinstance(data, dict) else data
+    removed = 0
+    series = None
+    for f in files or []:
+        locs = f.get("Locations") or []
+        movie = [l for l in locs if _re.search(r"\[(?:imdbid|tmdbid)-", l.get("RelativePath") or "", _re.I)]
+        show = [l for l in locs if _re.search(r"\bS00E\d+\b", (l.get("RelativePath") or "").rsplit("/", 1)[-1])]
+        if not movie or len(show) != 1:
+            continue
+        rel = show[0]["RelativePath"].strip("/")
+        if series is None:
+            series = {x["path"].rstrip("/").rsplit("/", 1)[-1]: x for x in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []}
+        s = series.get(rel.split("/", 1)[0])
+        if not s:
+            continue
+        ef = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={int(s['id'])}", timeout=60) or []
+              if (e.get("path") or "").endswith(rel.rsplit("/", 1)[-1]) and int(e.get("size") or 0) == int(f.get("Size") or -1)]
+        if len(ef) != 1:
+            continue
+        eps = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}&seasonNumber=0", timeout=60) or []
+               if e.get("episodeFileId") == ef[0]["id"]]
+        if eps:
+            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [e["id"] for e in eps], "monitored": False}, timeout=30)
+        http_pool.arr_req("sonarr", "DELETE", f"/api/v3/episodefile/{int(ef[0]['id'])}", timeout=60)
+        config.diag_log("DUPLICATES", f"'{rel.rsplit('/', 1)[-1]}' was the same file as Radarr's "
+                                      f"'{movie[0]['RelativePath'].strip('/').split('/', 1)[0]}': removed Sonarr's copy and unmonitored its special")
+        removed += 1
+    return removed
+
+
 def _note_radarr_duplicate(ep_id, radarr_title, rel_title):
     """A special Sonarr grabbed that Radarr already has: unmonitor it in Sonarr (so it isn't grabbed again) and say so.
     The blocked download is left in the queue for you to remove."""
@@ -978,6 +1058,7 @@ def fix_blocked_imports():
                 # a film Radarr already has: importing it into Sonarr too would only duplicate it
                 print(f"[IMPORT] Not imported: '{title}' is '{in_radarr}', which Radarr already has")
                 _note_radarr_duplicate(int(ep_id), in_radarr, title)
+                _remove_queue(x, blocklist=False, why=f"'{in_radarr}' is already in Radarr")
                 continue
         try:
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(x['seriesId'])}&filterExistingFiles=false", timeout=60) or []
