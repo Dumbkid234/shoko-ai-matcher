@@ -71,6 +71,22 @@ def _public(rel):
 
 
 # ----------------------------------------------------------------------------------------------- library
+def _arr_folders():
+    """Folder name -> ('sonarr', tvdbId) / ('radarr', imdbId), for folders whose name carries no id tag."""
+    def _build():
+        out = {}
+        if config.ANIME_SONARR_URL:
+            for x in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
+                if x.get("path") and x.get("tvdbId"):
+                    out[x["path"].rstrip("/").rsplit("/", 1)[-1].lower()] = ("sonarr", int(x["tvdbId"]))
+        if config.ANIME_RADARR_URL:
+            for x in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or []:
+                if x.get("path") and x.get("imdbId"):
+                    out[x["path"].rstrip("/").rsplit("/", 1)[-1].lower()] = ("radarr", x["imdbId"])
+        return out
+    return config.ttl_cached("seadex_arr_folders", 1800, _build)
+
+
 def _library(shoko_id):
     """Shoko's files for a series: sizes, dub, Sonarr/Radarr target."""
     data = http_pool.shoko_req("GET", f"/api/v3/Series/{int(shoko_id)}/File?include=MediaInfo&pageSize=1000", timeout=60)
@@ -82,8 +98,12 @@ def _library(shoko_id):
         rel = ((f.get("Locations") or [{}])[0].get("RelativePath")) or ""
         out["files"].append({"size": int(f.get("Size") or 0), "dual": dual, "known": bool(langs), "path": rel})
         m = _RE_TVDB.search(rel)
-        if m:
-            out["tvdb"] = int(m.group(1))
+        folder = rel.strip("/").split("/", 1)[0].lower()
+        arr_id = _arr_folders().get(folder) if not (m or _RE_IMDB.search(rel)) else None
+        if arr_id and arr_id[0] == "radarr":
+            out["imdb"] = arr_id[1]
+        if m or (arr_id and arr_id[0] == "sonarr"):
+            out["tvdb"] = int(m.group(1)) if m else arr_id[1]
             s = _RE_SLOT.search(rel.rsplit("/", 1)[-1])
             if s:
                 out["slots"].add((int(s.group(1)), int(s.group(2))))
@@ -115,13 +135,16 @@ def decide(ent, lib, name=""):
     if not rels:
         return "skip", None, "SeaDex lists no releases"
     lib_dual = sum(f["dual"] for f in lib["files"]) >= 0.8 * len(lib["files"])
+    # audio languages Shoko hasn't read: it may well have a dub, so only a dual-audio release may replace it
+    lib_unknown = sum(not f["known"] for f in lib["files"]) > 0.2 * len(lib["files"])
     held = sorted(((_held(lib, r), r) for r in rels), key=lambda x: -x[0])
     have = held[0][1] if held and held[0][0] >= 0.5 else None
     usable = [r for r in rels if _public(r)]
-    if lib_dual:
+    if lib_dual or lib_unknown:
         usable = [r for r in usable if r["dual"]]   # never trade an English dub away
     if not usable:
         why = ("the library copy has an English dub and no downloadable SeaDex release does" if lib_dual
+               else "the library's audio languages are unknown and no downloadable SeaDex release has a dub" if lib_unknown
                else "no SeaDex release is on a public tracker")
         return "keep", have, why
     top = max(_key(r) for r in usable)

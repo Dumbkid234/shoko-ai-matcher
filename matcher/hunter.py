@@ -793,6 +793,15 @@ def run(force=False):
             budget = hunt_radarr(budget, now, report)
         except Exception as ex:
             report["errors"].append(f"Radarr: {str(ex)[:120]}")
+    if db.get_setting("seadex_auto", "true").lower() == "true":
+        config.set_state(progress="Release Hunter: comparing the library with SeaDex's best releases...")
+        try:
+            from . import seadex_upgrade
+            sx = seadex_upgrade.run()
+            report["seadex"] = {k: v for k, v in sx.items() if k != "items"}
+            report["sent"] += [f"SeaDex upgrade: {i['release']} ({i['name']})" for i in sx["items"] if i["status"] in ("pushed", "would_push")]
+        except Exception as ex:
+            report["errors"].append(f"SeaDex: {str(ex)[:120]}")
     msg = (f"Release Hunter: searched {len(report['searched'])} show(s)/movie(s), sent {len(report['sent'])} release(s)"
            + (f", {len(report['errors'])} error(s)" if report["errors"] else ""))
     config.diag_log("HUNT", msg + (" | sent: " + " | ".join(report["sent"][:10]) if report["sent"] else ""))
