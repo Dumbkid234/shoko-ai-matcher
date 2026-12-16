@@ -225,6 +225,39 @@ def _downloads_free_gb():
     return None
 
 
+def _arr_item(arr, lib):
+    """The Sonarr series / Radarr movie the library files belong to."""
+    def _build():
+        if arr == "sonarr":
+            return {int(x["tvdbId"]): x for x in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or [] if x.get("tvdbId")}
+        return {x["imdbId"]: x for x in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or [] if x.get("imdbId")}
+    return config.ttl_cached(f"seadex_{arr}_items", 1800, _build).get(lib["tvdb"] if arr == "sonarr" else lib["imdb"])
+
+
+def _profile_verdict(arr, item, target, lib):
+    """Before spending a search: would the quality profile take this release at all? -> (ok, why).
+    Unmonitored items are never upgraded. When the library copy has the same quality and a custom-format score at
+    least as high as the SeaDex release's file name scores, the profile keeps the library copy (TRaSH's tier lists
+    don't include every SeaDex muxer), so it is not sent: grabbing past the profile would make Sonarr upgrade back."""
+    if not item.get("monitored"):
+        return False, "not monitored in " + arr.title()
+    if arr == "sonarr":
+        efs = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={int(item['id'])}", timeout=60) or []
+               if (lambda m: m and (int(m.group(1)), int(m.group(2))) in lib["slots"])(_RE_SLOT.search(str(e.get("relativePath") or "")))]
+    else:
+        efs = [item["movieFile"]] if item.get("movieFile") else []
+    if not efs or not target["names"]:
+        return True, ""
+    p = http_pool.arr_req(arr, "GET", f"/api/v3/parse?title={urllib.parse.quote(target['names'][0])}", timeout=30) or {}
+    score = p.get("customFormatScore")
+    qual = (((p.get("parsedEpisodeInfo") or p.get("parsedMovieInfo") or {}).get("quality") or {}).get("quality") or {}).get("name")
+    cur_q = {((e.get("quality") or {}).get("quality") or {}).get("name") for e in efs}
+    cur_s = min(int(e.get("customFormatScore") or 0) for e in efs)
+    if score is not None and cur_q == {qual} and int(score) <= cur_s:
+        return False, f"your profile scores the library copy higher ({cur_s} vs {score} for {target['group']}, both {qual})"
+    return True, ""
+
+
 def _maps_ok(arr, rel_title, lib):
     """Sonarr/Radarr must map the release to this show's episodes (or this movie) before it is pushed."""
     p = http_pool.arr_req(arr, "GET", f"/api/v3/parse?title={urllib.parse.quote(rel_title)}", timeout=30) or {}
@@ -263,7 +296,7 @@ def run(dry=None, check=CHECK_PER_RUN, searches=SEARCH_PER_RUN):
         return now - int(r.get("checked_at") or 0) >= wait * _DAY
     series = [s for s in shoko_list_all("/api/v3/Series") if (s.get("IDs") or {}).get("AniDB") and due(int(s["IDs"]["AniDB"]))]
     series.sort(key=lambda s: (int((seen.get(int(s["IDs"]["AniDB"])) or {}).get("checked_at") or 0), int(s["IDs"]["AniDB"])))
-    rep = {"checked": 0, "no_entry": 0, "keep": 0, "upgrade": 0, "pushed": 0, "not_found": 0, "rejected": 0, "unmapped": 0, "too_big": 0,
+    rep = {"checked": 0, "no_entry": 0, "keep": 0, "upgrade": 0, "pushed": 0, "not_found": 0, "rejected": 0, "unmapped": 0, "too_big": 0, "profile_keeps": 0,
            "dry": dry, "items": [], "gb": 0.0}
     for s in series[:check]:
         aid, name = int(s["IDs"]["AniDB"]), s.get("Name") or ""
@@ -284,6 +317,10 @@ def run(dry=None, check=CHECK_PER_RUN, searches=SEARCH_PER_RUN):
                     arr = "sonarr" if lib["tvdb"] else ("radarr" if lib["imdb"] else None)
                     if not arr:
                         status, detail["why"] = "unmapped", "files aren't in a Sonarr or Radarr folder"
+                    elif not _arr_item(arr, lib):
+                        status, detail["why"] = "unmapped", f"not found in {arr.title()}"
+                    elif not (pv := _profile_verdict(arr, _arr_item(arr, lib), target, lib))[0]:
+                        status, detail["why"] = "profile_keeps", f"{detail['why']} — {pv[1]}"
                     elif searches <= 0 or rep["gb"] >= MAX_GB_PER_RUN:
                         status = "upgrade_later"
                     else:
