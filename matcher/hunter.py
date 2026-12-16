@@ -930,6 +930,16 @@ def clean_stale_blocked():
     for dl, rows in by_dl.items():
         if any(r.get("trackedDownloadState") != "importBlocked" for r in rows):
             continue
+        if rows[0].get("seriesId") and isinstance(dl, str):
+            try:
+                left = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(rows[0]['seriesId'])}"
+                                         "&filterExistingFiles=false", timeout=60) or []
+            except Exception:
+                left = None
+            if left == []:
+                # its files are gone (imported one by one, then cleaned up by the client): a dead queue entry
+                removed += _remove_queue(rows[0], blocklist=False, why="no files left in the download to import")
+                continue
         try:
             added = time.mktime(time.strptime(str(rows[0].get("added"))[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
         except Exception:
