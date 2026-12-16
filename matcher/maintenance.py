@@ -29,6 +29,15 @@ def run(force=False):
                     notes.append(f"{n} {table} row(s) older than {days} days dropped")
             except Exception:
                 pass
+    # empty staging folders left after Radarr imported adopted films
+    for root in ("/Anime Movies/_adopt",):
+        try:
+            for d in os.listdir(root):
+                p = os.path.join(root, d)
+                if os.path.isdir(p) and not os.listdir(p):
+                    os.rmdir(p)
+        except Exception:
+            pass
     try:
         with db.db_conn() as c:
             c.execute("PRAGMA wal_checkpoint(TRUNCATE)")

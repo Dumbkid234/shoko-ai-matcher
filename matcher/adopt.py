@@ -21,6 +21,16 @@ from . import config, http_pool, mappings
 _VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm")
 
 
+def _media_owner(*paths):
+    """Folders this app creates belong to the media user (Unraid nobody:users), like everything else in the library,
+    so Sonarr/Radarr can move files in and out of them."""
+    for p in paths:
+        try:
+            os.chown(p, int(os.environ.get("PUID", 99)), int(os.environ.get("PGID", 100)))
+        except Exception:
+            pass
+
+
 def _shoko_index():
     """Every Shoko file by its top folder, read once (42k files) and kept for half an hour."""
     def _build():
@@ -194,6 +204,7 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
         roots = [r.get("path") for r in http_pool.arr_req("radarr", "GET", "/api/v3/rootfolder", timeout=30) or [] if r.get("path")]
         stage = os.path.join(roots[0] if roots else "/Anime Movies", "_adopt", folder)
         os.makedirs(stage, exist_ok=True)
+        _media_owner(os.path.dirname(stage), stage)
         for mid in list(mv_plan):
             dst = os.path.join(stage, os.path.basename(mv_plan[mid]))
             shutil.move(mv_plan[mid], dst)

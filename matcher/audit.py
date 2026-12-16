@@ -921,6 +921,22 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
 # ATOMIC LOSSLESS REMAPPER
 # ==============================================================================
 
+def _mkdirs(path):
+    """makedirs whose new folders belong to the media user (Unraid nobody:users): this app runs as root, and a root-owned
+    season folder would stop Sonarr importing into it later."""
+    missing = []
+    p = path
+    while p and not os.path.isdir(p):
+        missing.append(p)
+        p = os.path.dirname(p)
+    os.makedirs(path, exist_ok=True)
+    for d in reversed(missing):
+        try:
+            os.chown(d, int(os.environ.get("PUID", 99)), int(os.environ.get("PGID", 100)))
+        except Exception:
+            pass
+
+
 def _remap_build_name(src_base, series_title, dst_s, dst_e):
     stem, ext = os.path.splitext(src_base)
     if _RE_SE_STRIP.search(stem):
@@ -1258,7 +1274,7 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
         except Exception as ox:
             print(f"[WARN] Remap: could not record file origins for {series_title}: {ox}")
         tmp_dir = os.path.join(spath, "_remap_tmp")
-        os.makedirs(tmp_dir, exist_ok=True)
+        _mkdirs(tmp_dir)
         _rprog(2, f"Remapping {series_title}: moving {len(plan)} file(s) atomically...", f"Step 2/4: Atomic move ({len(plan)} files)")
         staged, journal = [], []
         for idx, m in enumerate(plan):
@@ -1277,7 +1293,7 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
                             "cur": m["cur"], "dst_slot": m["dst"], "origin": origins.get(m["audit_key"])})
 
         for tmp_vid, dst_path, sc_staged, _ in staged:
-            os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+            _mkdirs(os.path.dirname(dst_path))
             os.rename(tmp_vid, dst_path)
             for tmp_sc, dst_sc in sc_staged:
                 os.rename(tmp_sc, dst_sc)
@@ -1373,14 +1389,14 @@ def undo_sonarr_remap(history_id):
 
         config.set_state(running=True, stage="remap", cur=1, total=3, op_started=time.time(), sub=f"Reverting {len(resolved)} files in {title}", progress=f"Undoing remap for {title} ({len(resolved)} files)...")
         tmp_dir = os.path.join(spath, "_remap_undo_tmp")
-        os.makedirs(tmp_dir, exist_ok=True)
+        _mkdirs(tmp_dir)
         staged = []
         for idx, (cur_p, orig_p, ak) in enumerate(resolved):
             tmp_p = os.path.join(tmp_dir, f"{idx:04d}_{os.path.basename(orig_p)}")
             os.rename(cur_p, tmp_p)
             staged.append((tmp_p, orig_p, ak))
         for tmp_p, orig_p, _ in staged:
-            os.makedirs(os.path.dirname(orig_p), exist_ok=True)
+            _mkdirs(os.path.dirname(orig_p))
             os.rename(tmp_p, orig_p)
         try:
             os.rmdir(tmp_dir)
@@ -1673,7 +1689,7 @@ def execute_cross_series_move(source_title, payload):
                 raise RuntimeError(f"Source missing on disk: {m['src_path']}")
             if os.path.exists(m["dst_path"]):
                 raise RuntimeError(f"Destination already exists: {m['dst_path']}")
-            os.makedirs(os.path.dirname(m["dst_path"]), exist_ok=True)
+            _mkdirs(os.path.dirname(m["dst_path"]))
             sidecars = _remap_find_sidecars(m["src_path"])
             os.rename(m["src_path"], m["dst_path"])
             for sc_src, suf in sidecars:
