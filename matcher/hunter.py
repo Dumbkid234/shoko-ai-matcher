@@ -1155,12 +1155,17 @@ def import_blocked_regular():
     for x in q.get("records") or []:
         if x.get("downloadId"):
             by_dl.setdefault(x["downloadId"], []).append(x)
-    done = 0
+    done, claimed = 0, set()
     for dl, rows in by_dl.items():
         r0 = rows[0]
         if any(r.get("trackedDownloadState") != "importBlocked" for r in rows) or not r0.get("seriesId"):
             continue
         eps = {int(r["episodeId"]): r.get("episode") or {} for r in rows if r.get("episodeId")}
+        if eps and set(eps) <= claimed:
+            # the same episodes grabbed again (parallel searches can each grab one batch): one copy is being
+            # imported, so this one only wastes space; nothing is blocklisted, it is the same release
+            done += _remove_queue(r0, blocklist=False, why="a second copy of a download already being imported for the same episodes")
+            continue
         msgs = " ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
         if (not eps or any(int(e.get("seasonNumber") or 0) == 0 for e in eps.values()) or any(e.get("hasFile") for e in eps.values())
                 or _RE_NO_IMPORT.search(msgs) or _RE_COUR.search(r0.get("title") or "")):
@@ -1184,6 +1189,7 @@ def import_blocked_regular():
                          "downloadId": dl, "indexerFlags": 0})
         if not ok:
             continue
+        claimed |= used
         http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": plan}, timeout=60)
         config.diag_log("QUEUE_DECIDE", f"Imported '{r0.get('title')}' ({len(plan)} file(s)): Sonarr's reading of the files matches the "
                                         f"episodes it was grabbed for, all still empty")
@@ -1410,7 +1416,16 @@ def fix_blocked_imports():
             print(f"[WARN] Import fix: manual import list failed for {title}: {ex}")
             continue
         vids = sorted((i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)), key=lambda i: -int(i.get("size") or 0))
-        if not vids or (len(vids) > 1 and int(vids[1].get("size") or 0) > 0.3 * int(vids[0].get("size") or 1)):
+        if not vids:
+            continue
+        mains = [v for v in vids if int(v.get("size") or 0) > 0.3 * int(vids[0].get("size") or 1)]
+        if len(mains) > 1:
+            if int(ep.get("seasonNumber") or 0) == 0 and len(mains) <= 6 and not ep.get("hasFile"):
+                # one special (a film) delivered as several parts: Sonarr keeps a special as one file, so these
+                # can never be imported; replaced now with a search for a single-file release
+                if _remove_queue(x, blocklist=True, why=f"the special is one file, this release splits it into {len(mains)} parts"):
+                    http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": [int(ep_id)]}, timeout=60)
+                    done += 1
             continue   # several main files: a pack, not one episode
         v = vids[0]
         # an unparsable name gives no quality, and Sonarr's renamer crashes without one: use the grabbed release's
@@ -1422,5 +1437,100 @@ def fix_blocked_imports():
                   "downloadId": dl, "indexerFlags": 0}]
         http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
         config.diag_log("IMPORT", f"Imported {os.path.basename(v['path'])} to the episode it was grabbed for ({title})")
+        done += 1
+    return done
+
+
+_RE_RADARR_FIXABLE = _re.compile(r"matched to movie by id|manual import required|unable to parse|unknown movie|not found in the grabbed release", _re.I)
+
+
+def _small_numbers(text):
+    """Instalment-like numbers in a title or file name: tags in brackets, years, resolutions and codecs left out."""
+    t = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", text or "")
+    t = _re.sub(r"(?i)\b(?:\d{3,4}p|[xh][ ._]?26[45]|hi10p?|10[ ._-]?bit|8[ ._-]?bit|aac|flac|ac3|dts|ddp?|opus|truehd)[\d.]*\b", " ", t)
+    t = _re.sub(r"\b(?:19|20)\d\d\b", " ", t)
+    return {int(n) for n in _re.findall(r"(?<![\d.])(\d{1,2})(?![\d.])", t) if 0 < int(n) < 60}
+
+
+def _radarr_names_for(m):
+    names = [m.get("title") or "", m.get("originalTitle") or ""] + [a.get("title") or "" for a in m.get("alternateTitles") or []]
+    return [n for n in dict.fromkeys(names) if n]
+
+
+def _names_cover(rel, names):
+    """Share of a movie's distinctive title words found in a release/file name, best over the movie's names."""
+    df = audit._title_df()
+    rel_tok = _stem_tokens(rel)
+    best = 0.0
+    for n in names:
+        nt = _stem_tokens(n)
+        if nt:
+            w = {t: audit._word_weight(t, df) for t in nt}
+            best = max(best, sum(w[t] for t in nt if t in rel_tok) / (sum(w.values()) or 1))
+    return best
+
+
+def _radarr_file_fits(fname, m):
+    """A file is this movie when it names it and any instalment number in the movie's title is in the file's name."""
+    if _names_cover(fname, _radarr_names_for(m)) < 0.6:
+        return False
+    want = _small_numbers(m.get("title") or "")
+    return not want or bool(want & _small_numbers(fname))
+
+
+def fix_blocked_radarr():
+    """Radarr grabs a film by its own search and then refuses it: 'matched to movie by ID, manual import required',
+    'unable to parse file'. The movie it was grabbed for is known, so its main video file is imported to it when the
+    file names that movie (and its instalment number, if the title has one). A pack of numbered films ('Akito the
+    Exiled 01-05') goes in file by file, each to the Radarr movie with that number, only when every main file has
+    exactly one such movie still without a file. -> downloads imported"""
+    if not config.ANIME_RADARR_URL:
+        return 0
+    q = http_pool.arr_req("radarr", "GET", "/api/v3/queue?pageSize=500&includeMovie=true", timeout=60) or {}
+    movies = None
+    done = 0
+    for x in q.get("records") or []:
+        if x.get("trackedDownloadState") not in ("importBlocked", "importPending") or not x.get("movieId") or not x.get("downloadId"):
+            continue
+        msgs = " ".join(m for st in x.get("statusMessages") or [] for m in st.get("messages") or [])
+        if not _RE_RADARR_FIXABLE.search(msgs) or _RE_NO_IMPORT.search(msgs):
+            continue
+        m = x.get("movie") or {}
+        try:
+            items = http_pool.arr_req("radarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(x['downloadId'])}"
+                                      "&filterExistingFiles=false", timeout=120) or []
+        except Exception as ex:
+            print(f"[WARN] Radarr import fix: manual import list failed for {x.get('title')}: {ex}")
+            continue
+        vids = sorted((i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)), key=lambda i: -int(i.get("size") or 0))
+        if not vids:
+            continue
+        mains = [v for v in vids if int(v.get("size") or 0) > 0.3 * int(vids[0].get("size") or 1)]
+        quality = lambda v: v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
+        plan = []
+        if len(mains) == 1:
+            v = mains[0]
+            if m.get("hasFile") or not (_radarr_file_fits(os.path.basename(v["path"]), m) or _radarr_file_fits(x.get("title") or "", m)):
+                print(f"[IMPORT] Left for review (Radarr): '{x.get('title')}' doesn't clearly name '{m.get('title')}'")
+                continue
+            plan.append((v, m))
+        else:
+            if movies is None:
+                movies = http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or []
+            coll = (m.get("collection") or {}).get("tmdbId")
+            pool = [c for c in movies if not c.get("hasFile") and (c["id"] == m.get("id") or (coll and (c.get("collection") or {}).get("tmdbId") == coll))]
+            for v in mains:
+                fits = [c for c in pool if _radarr_file_fits(os.path.basename(v["path"]), c)]
+                if len(fits) == 1:
+                    plan.append((v, fits[0]))
+            if not plan or len({c["id"] for _, c in plan}) != len(plan) or m.get("id") not in {c["id"] for _, c in plan}:
+                print(f"[IMPORT] Left for review (Radarr): pack '{x.get('title')}' doesn't map file by file to your movies")
+                continue
+        files = [{"path": v["path"], "movieId": int(c["id"]), "quality": quality(v), "languages": v.get("languages") or x.get("languages") or [],
+                  "releaseGroup": v.get("releaseGroup") or "", "downloadId": x["downloadId"], "indexerFlags": 0} for v, c in plan]
+        if any(not ((f["quality"] or {}).get("quality") or {}).get("id") for f in files):
+            continue
+        http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
+        config.diag_log("IMPORT", f"Radarr: imported '{x.get('title')}' to " + ", ".join(f"'{c.get('title')}'" for _, c in plan))
         done += 1
     return done
