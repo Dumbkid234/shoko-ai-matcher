@@ -512,7 +512,7 @@ def monitor_specials(dry=False):
                   "monitored_at INTEGER, searched_at INTEGER, note TEXT)")
     today = time.strftime("%Y-%m-%d", time.gmtime(time.time() - _DAY))
     now = int(time.time())
-    newly, in_radarr, examples, undo, films = [], 0, [], [], []
+    newly, in_radarr, examples, undo, films, n_partial = [], 0, [], [], [], 0
     with db.db_conn() as c:
         # each special is monitored once: one that was unmonitored later (a mislabelled release, your choice) stays so
         done_before = {r[0] for r in c.execute("SELECT episode_id FROM specials_log")}
@@ -526,7 +526,9 @@ def monitor_specials(dry=False):
             continue
         if partial:
             # you picked which seasons you want: take back the specials this app monitored here, and touch nothing else
-            undo += [e["id"] for e in eps if e.get("seasonNumber") == 0 and e.get("monitored") and not e.get("hasFile") and e["id"] in done_before]
+            back = [e["id"] for e in eps if e.get("seasonNumber") == 0 and e.get("monitored") and not e.get("hasFile") and e["id"] in done_before]
+            undo += back
+            n_partial += len(back)
             continue
         ids = []
         for e in eps:
@@ -576,7 +578,8 @@ def monitor_specials(dry=False):
             searched = len(todo)
     msg = (f"Specials: {'would monitor' if dry else 'monitored'} {len(newly)} OVA/movie special(s)"
            + (f", skipped {in_radarr} already in Radarr" if in_radarr else "")
-           + (f", unmonitored {len(undo)} earlier one(s) that Radarr has" if undo else "")
+           + (f", unmonitored {len(undo) - n_partial} earlier one(s) that Radarr has" if len(undo) > n_partial else "")
+           + (f", took back {n_partial} in series you monitor only partly" if n_partial else "")
            + (f", sent {len(films)} film(s) to Radarr" if films else "")
            + (f", Sonarr is searching {searched}" if searched else ""))
     config.diag_log("SPECIALS", msg + (" | e.g. " + " ; ".join(examples[:6]) if examples else "") + (" | films: " + " ; ".join(films[:10]) if films else ""))
