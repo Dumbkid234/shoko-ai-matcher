@@ -126,7 +126,8 @@ def verify_recent_fixes(days=7, max_shows=60):
                     else:
                         for h in hits[:2]:
                             res["mismatches"].append({"slot": slot_of.get(int(ef["id"]), "?"), "severity": h.get("severity"), "stage": h.get("stage"),
-                                                      "target": (h.get("target_label") or "")[:90], "shoko_says": (h.get("actual_label") or "")[:140], "reason": (h.get("reason") or "")[:200]})
+                                                      "target": (h.get("target_label") or "")[:90], "shoko_says": (h.get("actual_label") or "")[:140], "reason": (h.get("reason") or "")[:200],
+                                                      "same_episode": "no other slot fits better" in (h.get("reason") or "")})
                 # Slots whose wrong file was deleted: re-downloaded yet?
                 by_slot = {f"S{int(e.get('seasonNumber') or 0):02d}E{int(e.get('episodeNumber') or 0):02d}": e for e in eps}
                 for lbl in g["deleted_slots"]:
@@ -158,6 +159,9 @@ def verify_recent_fixes(days=7, max_shows=60):
             continue
         if alt_only:
             res["verdict"] = "dismissed as alternate ordering (differences expected)" if res["mismatches"] else "OK"
+        elif res["mismatches"] and all(m.get("severity") != "blatant" and m.get("same_episode")
+                                       for m in res["mismatches"]):
+            res["verdict"] = "OK (dates or titles differ, but it is the same episode and no other slot fits better)"
         elif res["mismatches"]:
             res["verdict"] = "PROBLEM: files still disagree with Shoko"
         elif res["files_checked"] and res["ok"] == 0:

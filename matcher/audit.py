@@ -842,7 +842,19 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
                         severity = "blatant"
                         reasons.append(f"Shoko ED2K already aired {shoko_dt.isoformat()} ({shoko_ep['type']} {shoko_ep['number']} - {shoko_ep['title']}), but Sonarr filed it in future slot {arr_dt.isoformat()} (S{s_arr:02d}E{e_arr:02d} — {gap}d gap!)")
                     elif not title_same:
-                        if gap > 30 and (not ep_num_same or s_arr > 1 or gap > 180 or bool(expected_tvdb_slots)):
+                        better = None
+                        if (gap > 30 and ep_num_same and gap <= 180 and not expected_tvdb_slots and arr_hint.get("sonarr_series_id")
+                                and arr_idx.sonarr_ep_cache.get(arr_hint["sonarr_series_id"])):
+                            # same episode number, dates apart (a premiere screening vs the release, a translated title):
+                            # only wrong when another slot of the show fits the file better
+                            better = arr_idx.find_matching_sonarr_slot(arr_hint["sonarr_series_id"], shoko_ep, expected_tvdb_slots=[]) or {}
+                            if (int(better.get("seasonNumber") or -1), int(better.get("episodeNumber") or -1)) in ((s_arr, e_arr), (-1, -1)):
+                                reasons.append(f"Shoko ED2K ({shoko_dt.isoformat()}, {shoko_ep['type']} {shoko_ep['number']} '{shoko_ep['title']}') is dated {gap}d from Sonarr "
+                                               f"S{s_arr:02d}E{e_arr:02d} ({arr_dt.isoformat()}, '{aep.get('title')}'), but the episode number agrees and no other slot fits better")
+                                better = "same"
+                        if better == "same":
+                            pass
+                        elif gap > 30 and (not ep_num_same or s_arr > 1 or gap > 180 or bool(expected_tvdb_slots)):
                             severity = "blatant"
                             reasons.append(f"Shoko ED2K aired {shoko_dt.isoformat()} ({shoko_ep['type']} {shoko_ep['number']} - {shoko_ep['title']}), but Sonarr filed it under {arr_dt.isoformat()} (S{s_arr:02d}E{e_arr:02d} '{aep.get('title')}' — {gap}d gap)")
                         elif gap >= 5 and not ep_num_same and not (arr_dt > today and (arr_dt - today).days <= 21):
