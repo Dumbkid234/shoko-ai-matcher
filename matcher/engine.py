@@ -507,6 +507,16 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
     arr_dt_guard = None if arr_warning else arr_dt_chk
 
     ep_hint, abs_hint = parsed_fn["episode"], parsed_fn["absolute"]
+    arr_is_special = len(arr_eps_chk) == 1 and int(arr_eps_chk[0].get("season") or 0) == 0
+
+    def _titled_special(sid_, eid_):
+        """A Season 0 film/OVA whose title the file carries: theatrical and streaming dates are often months apart
+        (Zombie Land Saga: Yumeginga Paradise, 2025-10-24 in Japan, 2026-01-19 on TVDB), so the date guard doesn't apply."""
+        if not arr_is_special or (sid_, eid_) not in valid_eps:
+            return False
+        want = file_ep_title or arr_title_chk
+        sname, _lbl, _dt, ep_t, _has = valid_eps[(sid_, eid_)]
+        return max(title_overlap(want, sname) or 0, title_overlap(want, ep_t) or 0, title_overlap(want, valid_series.get(sid_) or "") or 0) >= 0.6
     file_ep_title = file_episode_title(filename)
     title_warned = set()
     preloaded = []
@@ -663,7 +673,8 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                         reject_msg = f"REJECTED: episode_ids {p_eids} are NOT valid Shoko episode_ids! Pass the FIRST number before '|' (valid IDs for series {p_sid}: {', '.join(sample)})."
                     elif p_sid is not None and p_eids and (int(p_sid), p_eids[0]) in valid_eps and arr_dt_guard:
                         cand_ep_dt = parser.parse_date(valid_eps[(int(p_sid), p_eids[0])][2])
-                        if cand_ep_dt and cand_ep_dt <= today and abs((cand_ep_dt - arr_dt_guard).days) > 60:
+                        if (cand_ep_dt and cand_ep_dt <= today and abs((cand_ep_dt - arr_dt_guard).days) > 60
+                                and not _titled_special(int(p_sid), p_eids[0])):
                             reject_msg = f"REJECTED: That past episode aired {cand_ep_dt}, >60 days from Arr air_date {arr_dt_guard}."
                     elif (file_ep_title and p_sid is not None and p_eids and (int(p_sid), p_eids[0]) in valid_eps
                           and (int(p_sid), p_eids[0]) not in title_warned
@@ -790,7 +801,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
     if proposal.get("matched") and sid is not None and eids and all((int(sid), eid) in valid_eps for eid in eids):
         sid = int(sid)
         ep_dt = parser.parse_date(valid_eps[(sid, eids[0])][2])
-        if arr_dt_guard and ep_dt and ep_dt <= today and abs((ep_dt - arr_dt_guard).days) > 60:
+        if arr_dt_guard and ep_dt and ep_dt <= today and abs((ep_dt - arr_dt_guard).days) > 60 and not _titled_special(sid, eids[0]):
             return {**empty, "meta_flag": "wrong_metadata", "confidence": 10, "reason": f"Blocked wrong-season hallucination: proposed local ep aired {ep_dt} vs Arr air_date {arr_dt_guard}"}, imported_any
         if not mflag_out and ((ep_dt and (ep_dt - today).days > 1) or (arr_dt_chk and (arr_dt_chk - today).days > 1) or (ep_dt and arr_dt_chk and (ep_dt - arr_dt_chk).days > 7)):
             mflag_out = "early_release"
