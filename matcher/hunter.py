@@ -399,12 +399,18 @@ def _film_for_special(show, e):
 
 
 def _shoko_files_for_aid(aid):
-    """How many files Shoko holds for an AniDB entry, wherever they are (hand-added packs outside Sonarr/Radarr too)."""
+    """How many usable files Shoko holds for an AniDB entry, wherever they are (hand-added packs outside Sonarr/Radarr
+    too). A dub-only copy (English audio, no Japanese) doesn't count: your profile scores those -10000, so a proper
+    release should still be fetched."""
     def _get():
         try:
             sid = int(http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}/Series", timeout=20)["IDs"]["ID"])
-            d = http_pool.shoko_req("GET", f"/api/v3/Series/{sid}/File?pageSize=1", timeout=20) or {}
-            return int(d.get("Total") or 0) if isinstance(d, dict) else len(d)
+            d = http_pool.shoko_req("GET", f"/api/v3/Series/{sid}/File?pageSize=200&include=MediaInfo", timeout=30) or {}
+            files = d.get("List", d) if isinstance(d, dict) else d
+            def usable(f):
+                langs = [l for l in f.get("AudioLanguages") or [] if l and l != "None"]
+                return not langs or "Japanese" in langs or not (set(langs) <= {"English"})
+            return sum(1 for f in files or [] if usable(f))
         except Exception:
             return 0
     return config.ttl_cached(f"hunter_shoko_files_{int(aid)}", 3600, _get)
