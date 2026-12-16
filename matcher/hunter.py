@@ -1121,6 +1121,18 @@ def _remove_queue(rec, blocklist, why):
         return False
 
 
+def _same_release_imported(rec):
+    """Sonarr's history shows this release's name imported into the series in the last 3 days. -> bool"""
+    try:
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history/series?seriesId={int(rec['seriesId'])}&eventType=3", timeout=30) or []
+    except Exception:
+        return False
+    h = h.get("records", []) if isinstance(h, dict) else h
+    cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 3 * _DAY))
+    want = parser.norm_title(rec.get("title") or "")
+    return any(str(x.get("date") or "") >= cutoff and parser.norm_title(x.get("sourceTitle") or "") == want for x in h)
+
+
 STALE_BLOCKED_HOURS = 48
 
 
@@ -1148,11 +1160,15 @@ def clean_stale_blocked():
                 # its files are gone (imported one by one, then cleaned up by the client): a dead queue entry
                 removed += _remove_queue(rows[0], blocklist=False, why="no files left in the download to import")
                 continue
+        eps = [r.get("episode") for r in rows]
+        if eps and all(e and e.get("hasFile") for e in eps) and rows[0].get("seriesId") and _same_release_imported(rows[0]):
+            # a second download of a release whose files Sonarr already imported (parallel searches grabbed it twice)
+            removed += _remove_queue(rows[0], blocklist=False, why="the same release was already imported from another download")
+            continue
         try:
             added = time.mktime(time.strptime(str(rows[0].get("added"))[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
         except Exception:
             continue
-        eps = [r.get("episode") for r in rows]
         msgs = "; ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
         refused = bool(_re.search(r"not an? (?:custom format )?upgrade", msgs, _re.I))   # Sonarr itself said it adds nothing
         if now - added < STALE_BLOCKED_HOURS * 3600 or not eps or not (refused or all(e and e.get("hasFile") for e in eps)):
@@ -1191,9 +1207,10 @@ def import_blocked_regular():
             done += _remove_queue(r0, blocklist=False, why="a second copy of a download already being imported for the same episodes")
             continue
         msgs = " ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
-        if (not eps or any(int(e.get("seasonNumber") or 0) == 0 for e in eps.values()) or any(e.get("hasFile") for e in eps.values())
+        if (not eps or any(int(e.get("seasonNumber") or 0) == 0 for e in eps.values()) or all(e.get("hasFile") for e in eps.values())
                 or _RE_NO_IMPORT.search(msgs) or _RE_COUR.search(r0.get("title") or "")):
             continue
+        filled = {i for i, e in eps.items() if e.get("hasFile")}
         try:
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(r0['seriesId'])}"
                                       "&filterExistingFiles=false", timeout=60) or []
@@ -1206,16 +1223,21 @@ def import_blocked_regular():
             if not ids or not ids <= set(eps) or ids & used:
                 ok = False
                 break
+            if ids & filled:
+                # another download already filled this episode: only the still-empty episodes of a pack go in
+                continue
             used |= ids
             qual = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else r0.get("quality")
             plan.append({"path": v["path"], "seriesId": int(r0["seriesId"]), "episodeIds": sorted(ids), "quality": qual,
                          "languages": v.get("languages") or r0.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "",
                          "downloadId": dl, "indexerFlags": 0})
-        if not ok:
+        if not ok or not plan:
             continue
         claimed |= used
         http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": plan}, timeout=60)
-        config.diag_log("QUEUE_DECIDE", f"Imported '{r0.get('title')}' ({len(plan)} file(s)): Sonarr's reading of the files matches the "
+        config.diag_log("QUEUE_DECIDE", f"Imported '{r0.get('title')}' ({len(plan)} file(s)"
+                                        + (f"; {len(vids) - len(plan)} left out, those episodes already have files" if len(plan) < len(vids) else "")
+                                        + "): Sonarr's reading of the files matches the "
                                         f"episodes it was grabbed for, all still empty")
         done += 1
     return done
