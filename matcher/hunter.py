@@ -954,6 +954,118 @@ def clean_stale_blocked():
     return removed
 
 
+_RE_NO_IMPORT = _re.compile(r"not an? (?:custom format )?upgrade|sample|already imported|existing file on disk|no files found|"
+                           r"unpack|password|not enough free space", _re.I)
+_RE_COUR = _re.compile(r"\b(?:part|cour)\s*\d|\b\d+(?:st|nd|rd|th)\s+(?:season|cour)\b", _re.I)
+
+
+def import_blocked_regular():
+    """Regular episodes (S01+) Sonarr won't import on its own ('matched to series by ID', 'not found in the grabbed
+    release'): imported when Sonarr's own reading of every video file agrees with the episodes it grabbed the download
+    for, every one of those episodes is still empty, and the release isn't a split-cour name ('Part 2 - 10' is episode
+    23, not 10). All files of a download go in one import. Shoko's hash audit checks them afterwards. -> imported"""
+    if not config.ANIME_SONARR_URL:
+        return 0
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500&includeEpisode=true", timeout=60) or {}
+    by_dl = {}
+    for x in q.get("records") or []:
+        if x.get("downloadId"):
+            by_dl.setdefault(x["downloadId"], []).append(x)
+    done = 0
+    for dl, rows in by_dl.items():
+        r0 = rows[0]
+        if any(r.get("trackedDownloadState") != "importBlocked" for r in rows) or not r0.get("seriesId"):
+            continue
+        eps = {int(r["episodeId"]): r.get("episode") or {} for r in rows if r.get("episodeId")}
+        msgs = " ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
+        if (not eps or any(int(e.get("seasonNumber") or 0) == 0 for e in eps.values()) or any(e.get("hasFile") for e in eps.values())
+                or _RE_NO_IMPORT.search(msgs) or _RE_COUR.search(r0.get("title") or "")):
+            continue
+        try:
+            items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(r0['seriesId'])}"
+                                      "&filterExistingFiles=false", timeout=60) or []
+        except Exception:
+            continue
+        vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6]
+        plan, used, ok = [], set(), bool(vids)
+        for v in vids:
+            ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}
+            if not ids or not ids <= set(eps) or ids & used:
+                ok = False
+                break
+            used |= ids
+            qual = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else r0.get("quality")
+            plan.append({"path": v["path"], "seriesId": int(r0["seriesId"]), "episodeIds": sorted(ids), "quality": qual,
+                         "languages": v.get("languages") or r0.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "",
+                         "downloadId": dl, "indexerFlags": 0})
+        if not ok:
+            continue
+        http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": plan}, timeout=60)
+        config.diag_log("QUEUE_DECIDE", f"Imported '{r0.get('title')}' ({len(plan)} file(s)): Sonarr's reading of the files matches the "
+                                        f"episodes it was grabbed for, all still empty")
+        done += 1
+    return done
+
+
+STALL_HOURS = 24              # a download with a warning (stalled, no seeds/connections) this long is replaced
+SLOW_DAYS = 7                 # still downloading after this long is replaced
+BLOCKED_DECIDE_HOURS = 72     # anything still blocked at import after this long gets a decision
+
+
+def _age_hours(rec):
+    try:
+        return (time.time() - (time.mktime(time.strptime(str(rec.get("added"))[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone)) / 3600
+    except Exception:
+        return 0
+
+
+def decide_stalled_queue():
+    """Nothing stays stuck in Sonarr's or Radarr's queue: after the import fixes had their chance, a download that is
+    stalled (a warning for 24 h: no seeds, no connections), still downloading after 7 days, failed, or blocked at import
+    for 72 h is removed, blocklisted, and its still-missing episodes or movie are searched again. -> decisions"""
+    decided = []
+    for arr in ("sonarr", "radarr"):
+        if not (config.ANIME_SONARR_URL if arr == "sonarr" else config.ANIME_RADARR_URL):
+            continue
+        q = http_pool.arr_req(arr, "GET", f"/api/v3/queue?pageSize=500&{'includeEpisode' if arr == 'sonarr' else 'includeMovie'}=true", timeout=60) or {}
+        by_dl = {}
+        for x in q.get("records") or []:
+            by_dl.setdefault(x.get("downloadId") or f"id{x['id']}", []).append(x)
+        for dl, rows in by_dl.items():
+            r0 = rows[0]
+            state, status, hrs = r0.get("trackedDownloadState"), (r0.get("status") or "").lower(), _age_hours(r0)
+            msgs = "; ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or []) or r0.get("errorMessage") or ""
+            why = None
+            if state in ("importBlocked", "importPending") and hrs >= BLOCKED_DECIDE_HOURS:
+                why = f"blocked at import for {int(hrs)} h ({msgs[:120]})"
+            elif state == "failedPending" or status == "failed":
+                why = f"download failed ({msgs[:120] or status})"
+            elif state == "downloading" and r0.get("trackedDownloadStatus") == "warning" and hrs >= STALL_HOURS:
+                why = f"stalled for {int(hrs)} h ({msgs[:120] or 'warning'})"
+            elif state == "downloading" and hrs >= SLOW_DAYS * 24 and float(r0.get("sizeleft") or 0) > 0:
+                why = f"still downloading after {int(hrs / 24)} days"
+            if not why:
+                continue
+            try:
+                http_pool.arr_req(arr, "DELETE", f"/api/v3/queue/{int(r0['id'])}?removeFromClient=true&blocklist=true", timeout=60)
+                if arr == "sonarr":
+                    missing = sorted({int(r["episodeId"]) for r in rows if r.get("episodeId") and not (r.get("episode") or {}).get("hasFile")
+                                      and (r.get("episode") or {}).get("monitored", True)})
+                    if missing:
+                        http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": missing}, timeout=60)
+                else:
+                    m = r0.get("movie") or {}
+                    missing = [int(r0["movieId"])] if r0.get("movieId") and not m.get("hasFile") and m.get("monitored", True) else []
+                    if missing:
+                        http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "MoviesSearch", "movieIds": missing}, timeout=60)
+                decided.append(r0.get("title"))
+                config.diag_log("QUEUE_DECIDE", f"{arr.title()}: removed and blocklisted '{r0.get('title')}': {why}"
+                                                + (f"; searching again for {len(missing)} missing item(s)" if missing else ""))
+            except Exception as ex:
+                print(f"[WARN] Queue decide: {r0.get('title')}: {ex}")
+    return len(decided)
+
+
 def resolve_cross_app_duplicates():
     """The same file (same hash) in Radarr's movie folder and as a Sonarr special: Sonarr's copy is removed and its
     special unmonitored, so the film lives once, in Radarr. Byte-identical, so nothing is lost. -> removed"""

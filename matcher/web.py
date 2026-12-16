@@ -165,7 +165,9 @@ def queue_watcher_loop():
                     config.diag_log("QUEUE_WATCH", f"2m watcher: {fl} bad grab(s), {bl} auto-blocklisted, {st} stuck")
                 from . import hunter
                 hunter.fix_blocked_imports()
+                hunter.import_blocked_regular()
                 hunter.clean_stale_blocked()
+                hunter.decide_stalled_queue()
         except Exception as e:
             telemetry.record_error("queue_watcher", e)
             print(f"[WARN] Queue watcher error: {e}")
