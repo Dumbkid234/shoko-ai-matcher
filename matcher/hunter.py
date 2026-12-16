@@ -114,11 +114,24 @@ def _short_title(title):
     return head if len(head.split()) >= 2 and head.lower() != (title or "").lower() else ""
 
 
+def _arr_indexer(arr, prowlarr_name):
+    """The Sonarr/Radarr indexer Prowlarr synced for this one ('Nyaa.si (Prowlarr)'): with its real name and id,
+    Sonarr/Radarr apply that indexer's settings (magnet handling, seed ratio, tags). -> (name, id)"""
+    lst = config.ttl_cached(f"arr_indexers:{arr}", 600, lambda: http_pool.arr_req(arr, "GET", "/api/v3/indexer", timeout=30) or [])
+    pn = (prowlarr_name or "").strip().lower()
+    for i in lst:
+        n = str(i.get("name") or "")
+        if n.lower() == f"{pn} (prowlarr)" or n.lower() == pn:
+            return n, i.get("id")
+    return (prowlarr_name or "Prowlarr"), None
+
+
 def _push(arr, release, extra):
+    iname, iid = _arr_indexer(arr, release.get("indexer"))
     body = {"title": release.get("title"), "downloadUrl": release.get("downloadUrl"), "magnetUrl": release.get("magnetUrl"),
             "protocol": release.get("protocol"), "publishDate": release.get("publishDate"), "size": release.get("size"),
             "seeders": release.get("seeders"), "leechers": release.get("leechers"), "infoHash": release.get("infoHash"),
-            "guid": release.get("guid"), "indexer": f"{release.get('indexer') or 'Prowlarr'} (Release Hunter)", **extra}
+            "guid": release.get("guid"), "indexer": iname, "indexerId": iid, **extra}
     res = http_pool.arr_req(arr, "POST", "/api/v3/release/push", payload={k: v for k, v in body.items() if v is not None}, timeout=60)
     res = res[0] if isinstance(res, list) and res else (res or {})
     rej = res.get("rejections") or []
@@ -593,10 +606,13 @@ def fix_blocked_imports():
     if not config.ANIME_SONARR_URL:
         return 0
     _ensure_table()
+    with db.db_conn() as c:
+        if not c.execute("SELECT 1 FROM hunt_log WHERE pushed_at > ? LIMIT 1", (int(time.time()) - 30 * _DAY,)).fetchone():
+            return 0   # nothing sent lately: nothing of ours can be waiting
     q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500", timeout=60) or {}
     done = 0
     for x in q.get("records") or []:
-        if "(Release Hunter)" not in str(x.get("indexer") or "") or x.get("trackedDownloadState") not in ("importBlocked", "importPending"):
+        if x.get("trackedDownloadState") not in ("importBlocked", "importPending"):
             continue
         msgs = " ".join(" ".join(m.get("messages") or []) for m in x.get("statusMessages") or [])
         if "invalid season or episode" not in msgs.lower() and "unknown" not in msgs.lower() and "unable to parse" not in msgs.lower():
