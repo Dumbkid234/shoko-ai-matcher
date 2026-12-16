@@ -453,6 +453,8 @@ def _add_to_radarr(film):
 
 def route_film(show, e, dry=False):
     """-> 'added' | 'in_radarr' | None. Adds the film to Radarr (or finds it there) and unmonitors the Sonarr special."""
+    if partly_monitored(show if show.get("seasons") else (http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(show['id'])}", timeout=30) or show)):
+        return None
     queued = config.ttl_cached("hunter_sonarr_queued_eps", 300, lambda: {
         int(x["episodeId"]) for x in (http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=1000", timeout=60) or {}).get("records") or []
         if x.get("episodeId")})
@@ -477,6 +479,14 @@ def route_film(show, e, dry=False):
         config.diag_log("FILMS", f"'{show.get('title')}' S00E{int(e['episodeNumber']):02d} '{e.get('title')}' is the film '{film['title']}': "
                                  + ("already in Radarr" if have else "added to Radarr (searching)") + "; Sonarr's special unmonitored")
     return "in_radarr" if have else "added"
+
+
+def partly_monitored(series):
+    """You monitor only some regular seasons of this series (Pokémon: just Horizons): its specials and films are left
+    to you, never monitored or sent to Radarr by the app."""
+    regular = [x for x in series.get("seasons") or [] if int(x.get("seasonNumber") or 0) > 0
+               and int((x.get("statistics") or {}).get("totalEpisodeCount") or 1) > 0]
+    return any(x.get("monitored") for x in regular) and any(not x.get("monitored") for x in regular)
 
 
 def _special_wanted(e, today):
@@ -509,9 +519,14 @@ def monitor_specials(dry=False):
     for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
         if not s.get("monitored"):
             continue
+        partial = partly_monitored(s)
         try:
             eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={s['id']}", timeout=60) or []
         except Exception:
+            continue
+        if partial:
+            # you picked which seasons you want: take back the specials this app monitored here, and touch nothing else
+            undo += [e["id"] for e in eps if e.get("seasonNumber") == 0 and e.get("monitored") and not e.get("hasFile") and e["id"] in done_before]
             continue
         ids = []
         for e in eps:
