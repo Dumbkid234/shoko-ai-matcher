@@ -186,6 +186,11 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
             continue
         used |= keys
         ep_plan[s["id"]].append((os.path.join("/anime", rp), [e["id"] for e in eps]))
+    if not dry:
+        # Sonarr/Radarr run as the media user: a root-owned pack folder would make every move fail with 'Permission denied'
+        top = os.path.join("/anime", folder)
+        for dirpath, dirnames, filenames in os.walk(top):
+            _media_owner(dirpath, *[os.path.join(dirpath, f) for f in filenames])
     if dry:
         rep["episodes"] = sum(len(v) for v in ep_plan.values())
         rep["movies"] = len(mv_plan)
