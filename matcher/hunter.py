@@ -11,6 +11,7 @@ own quality profile and custom formats (Recyclarr / TRaSH): a pushed release tha
 Indexer API limits are respected with a search budget per run and a growing cooldown per item.
 """
 import json
+import os
 import re as _re
 import time
 import urllib.parse
@@ -577,3 +578,50 @@ def recent(limit=50):
     _ensure_table()
     with db.db_conn() as c:
         return [dict(r) for r in c.execute("SELECT * FROM hunt_log ORDER BY last_hunt DESC LIMIT ?", (int(limit),))]
+
+
+# ------------------------------------------------------------------------------------------------ imports
+_VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm")
+
+
+def fix_blocked_imports():
+    """A release the hunter sent under a clean name downloads with its original file names (a special's file is
+    named after the film, not S00E07), so Sonarr can't place it at import ('Invalid season or episode'). The hunter
+    knows which episode it sent the release for — Sonarr's own parser already confirmed it — so it imports the
+    download's main video file to exactly that episode. Single-episode releases with one main video file only.
+    -> number of downloads imported"""
+    if not config.ANIME_SONARR_URL:
+        return 0
+    _ensure_table()
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500", timeout=60) or {}
+    done = 0
+    for x in q.get("records") or []:
+        if "(Release Hunter)" not in str(x.get("indexer") or "") or x.get("trackedDownloadState") not in ("importBlocked", "importPending"):
+            continue
+        msgs = " ".join(" ".join(m.get("messages") or []) for m in x.get("statusMessages") or [])
+        if "invalid season or episode" not in msgs.lower() and "unknown" not in msgs.lower() and "unable to parse" not in msgs.lower():
+            continue
+        title = x.get("title") or ""
+        with db.db_conn() as c:
+            rows = [dict(r) for r in c.execute("SELECT item_key, pushed_title FROM hunt_log WHERE pushed_title LIKE ? AND item_key LIKE 'sonarr:ep:%'",
+                                               (title.replace("%", "") + "%",))]
+        ep_keys = {r["item_key"] for r in rows if (r["pushed_title"] or "").split("  (released as:")[0] == title}
+        if len(ep_keys) != 1:
+            continue
+        ep_id = int(next(iter(ep_keys)).rsplit(":", 1)[1])
+        dl = x.get("downloadId") or ""
+        try:
+            items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(x['seriesId'])}&filterExistingFiles=false", timeout=60) or []
+        except Exception as ex:
+            print(f"[WARN] Release Hunter import: manual import list failed for {title}: {ex}")
+            continue
+        vids = sorted((i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)), key=lambda i: -int(i.get("size") or 0))
+        if not vids or (len(vids) > 1 and int(vids[1].get("size") or 0) > 0.3 * int(vids[0].get("size") or 1)):
+            continue   # several main files: a pack, not one episode
+        v = vids[0]
+        files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [ep_id], "quality": v.get("quality"),
+                  "languages": v.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "", "downloadId": dl, "indexerFlags": 0}]
+        http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
+        config.diag_log("HUNT", f"Imported {os.path.basename(v['path'])} to the episode it was sent for ({title})")
+        done += 1
+    return done
