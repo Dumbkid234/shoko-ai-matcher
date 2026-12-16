@@ -817,6 +817,11 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
     aid = proposal.get("anidb_id")
     r_start = parser.normalize_range_val(proposal.get("range_start"))
     r_end = parser.normalize_range_val(proposal.get("range_end")) or r_start
+    if proposal.get("matched") and aid is not None and not r_start and sid is None and eids and len(eids) <= 3 \
+            and all(0 < e < 1000 for e in eids) and not any(e2 in eids for (_, e2) in valid_eps):
+        # a new AniDB entry with the episode NUMBER put where the episode id goes ('aid=16911, eids=[1]' for a film):
+        # those numbers are the range
+        r_start, r_end = str(min(eids)), str(max(eids))
     if proposal.get("matched") and aid is not None and int(aid) in valid_anidb and r_start:
         aid = int(aid)
         atitle = valid_anidb[aid]
