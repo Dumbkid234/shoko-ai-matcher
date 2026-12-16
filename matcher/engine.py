@@ -444,6 +444,18 @@ def _title_tokens(t):
     return {w for w in parser.norm_title(t or "").split() if len(w) >= 3}
 
 
+_PLACEHOLDER_EP = re.compile(r"^(?:complete movie|movie|ova|oad|special|tv special|web|part \d+|episode \w+|ep\.? ?\d+)$", re.I)
+
+
+def ep_title_vs(file_t, sid, eid, valid_eps, valid_series):
+    """How well the file's episode title matches an episode; AniDB's placeholder titles ('Complete Movie' for every
+    film) say nothing, so the series name is compared instead. -> overlap or None"""
+    _s, _l, _d, ep_t, _h = valid_eps[(sid, eid)]
+    if _PLACEHOLDER_EP.match(parser.norm_title(ep_t or "")):
+        return title_overlap(file_t, valid_series.get(sid) or _s)
+    return title_overlap(file_t, ep_t)
+
+
 def title_overlap(a, b):
     """Share of the shorter title's significant words found in the other; None when either has fewer than 2."""
     ta, tb = _title_tokens(a), _title_tokens(b)
@@ -678,7 +690,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                             reject_msg = f"REJECTED: That past episode aired {cand_ep_dt}, >60 days from Arr air_date {arr_dt_guard}."
                     elif (file_ep_title and p_sid is not None and p_eids and (int(p_sid), p_eids[0]) in valid_eps
                           and (int(p_sid), p_eids[0]) not in title_warned
-                          and title_overlap(file_ep_title, valid_eps[(int(p_sid), p_eids[0])][3]) == 0):
+                          and ep_title_vs(file_ep_title, int(p_sid), p_eids[0], valid_eps, valid_series) == 0):
                         title_warned.add((int(p_sid), p_eids[0]))
                         alt = sorted(((title_overlap(file_ep_title, v[3]) or 0, k) for k, v in valid_eps.items()), reverse=True)
                         alt = [k for sc, k in alt if sc >= 0.6][:2]
@@ -698,7 +710,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                 t_rec["calls"].append({"fn": "submit_proposal", "args": args, "result_preview": "recorded"})
                 print(f"[AGENT #{file_id} t{turn+1}] submit_proposal({json.dumps(args)[:180]})")
                 if (file_ep_title and p_sid is not None and p_eids and (int(p_sid), p_eids[0]) in valid_eps
-                        and title_overlap(file_ep_title, valid_eps[(int(p_sid), p_eids[0])][3]) == 0):
+                        and ep_title_vs(file_ep_title, int(p_sid), p_eids[0], valid_eps, valid_series) == 0):
                     # kept an episode whose title shares nothing with the file's: never confident enough to skip review
                     args["confidence"] = min(int(args.get("confidence") or 0), 60)
                     args["reason"] = (str(args.get("reason") or "") + f" [episode title differs from the file's '{file_ep_title}']").strip()
