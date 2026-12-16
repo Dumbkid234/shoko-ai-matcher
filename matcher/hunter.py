@@ -10,6 +10,7 @@ and pushes the best ones (SeaDex picks first) to Sonarr/Radarr's release push. S
 own quality profile and custom formats (Recyclarr / TRaSH): a pushed release that doesn't fit is simply rejected.
 Indexer API limits are respected with a search budget per run and a growing cooldown per item.
 """
+import difflib
 import json
 import os
 import re as _re
@@ -1188,6 +1189,56 @@ def clean_stale_blocked():
     return removed
 
 
+_RE_EP_TITLE = _re.compile(r"\bS\d{1,2}E\d{1,4}\b[\s._-]+(.+)$", _re.I)
+_RE_TECH = _re.compile(r"(?i)\b(?:\d{3,4}p|web[\s._-]?(?:dl|rip)|blu[\s._-]?ray|bd(?:rip)?|remux|hevc|avc|[xh][\s._]?26[45]|aac|ddp?|flac|opus|"
+                       r"dual|audio|multi|subs?|cr|nf|amzn|dsnp|hmax|vrv|repack|proper|10[\s._-]?bit)\b.*$")
+
+
+def _release_is_series(rec, cache):
+    """For a download Sonarr matched only through its grab history: does the release's own name say this show?
+    'same' when every word of the show name it carries is in the series' titles (and an episode title it carries
+    shares a word with the episode's), 'other' when it carries words no title of the series has ('Getter Robo Arc'
+    for Getter Robo: another show or a sequel), '' when unsure."""
+    sid = int(rec.get("seriesId") or 0)
+    if sid not in cache:
+        try:
+            cache[sid] = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or {}
+        except Exception:
+            cache[sid] = {}
+    ser = cache[sid]
+    if not ser:
+        return ""
+    rel = rec.get("title") or ""
+    try:
+        p = http_pool.arr_req("sonarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(rel)}", timeout=30) or {}
+    except Exception:
+        return ""
+    if int((p.get("series") or {}).get("id") or 0) == sid:
+        return "same"
+    shown = (p.get("parsedEpisodeInfo") or {}).get("seriesTitle") or ""
+    names = [ser.get("title") or "", ser.get("sortTitle") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []]
+    if "_anidb" not in ser:
+        ser["_anidb"] = _main_titles(tvdb_id=ser.get("tvdbId"))
+    names += ser["_anidb"]
+    known = set().union(*[_stem_tokens(n) for n in names if n])
+    words = {w for w in _stem_tokens(shown) if not w.isdigit()}
+    if not words:
+        return ""
+    # spelling variants ('Bungou' / 'Bungo') are the same word
+    extra = {w for w in words - known if not any(difflib.SequenceMatcher(None, w, k).ratio() >= 0.8 for k in known)}
+    if extra:
+        return "other"
+    if words - known:
+        return ""
+    m = _RE_EP_TITLE.search(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel))
+    ep_words = _stem_tokens(_RE_TECH.sub("", m.group(1))) if m else set()
+    if len(ep_words) >= 2:
+        ep = rec.get("episode") or {}
+        if not (ep_words & _stem_tokens(ep.get("title") or "")):
+            return ""   # names an episode title that isn't this episode's: another adaptation, left for review
+    return "same"
+
+
 def _pack_extra_ok(item, rel_title):
     """A pack's file for episodes Sonarr didn't list in the grab ('E01-04' grabbed for E04, 'Seasons 01-02' grabbed for
     S01E01-02) still goes in when those episodes are empty and monitored and the name says so plainly: the file is
@@ -1221,7 +1272,7 @@ def import_blocked_regular():
     for x in q.get("records") or []:
         if x.get("downloadId"):
             by_dl.setdefault(x["downloadId"], []).append(x)
-    done, claimed, claimed_by = 0, set(), set()
+    done, claimed, claimed_by, series_cache = 0, set(), set(), {}
     for dl, rows in by_dl.items():
         r0 = rows[0]
         if any(r.get("trackedDownloadState") != "importBlocked" for r in rows) or not r0.get("seriesId"):
@@ -1233,8 +1284,20 @@ def import_blocked_regular():
             done += _remove_queue(r0, blocklist=False, why="a second copy of a download already being imported for the same episodes")
             continue
         msgs = " ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
-        if (not eps or any(int(e.get("seasonNumber") or 0) == 0 for e in eps.values()) or all(e.get("hasFile") for e in eps.values())
+        eps = {i: e for i, e in eps.items() if int(e.get("seasonNumber") or 0) > 0}   # specials have their own fix
+        if (not eps or all(e.get("hasFile") for e in eps.values())
                 or _RE_NO_IMPORT.search(msgs) or _RE_COUR.search(r0.get("title") or "")):
+            continue
+        verdict = _release_is_series(r0, series_cache)
+        if verdict == "other":
+            # the name is another show ('Getter Robo Arc' grabbed for Getter Robo): never imported; replaced
+            if _remove_queue(r0, blocklist=True, why="its name is a different show than the one it was grabbed for"):
+                missing = sorted(i for i, e in eps.items() if not e.get("hasFile") and e.get("monitored", True))
+                if missing:
+                    http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": missing}, timeout=60)
+                done += 1
+            continue
+        if verdict != "same":
             continue
         filled = {i for i, e in eps.items() if e.get("hasFile")}
         try:
@@ -1254,6 +1317,8 @@ def import_blocked_regular():
             if not ids or not ids <= set(eps) or ids & used:
                 ok = False
                 break
+            if any(int(e.get("seasonNumber") or 0) == 0 for e in v.get("episodes") or []):
+                continue   # a special inside a season pack: left for the specials fix
             if ids & (filled | claimed):
                 # another download already filled (or is filling) this episode: only the still-empty episodes go in
                 continue

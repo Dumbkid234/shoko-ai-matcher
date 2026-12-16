@@ -583,7 +583,7 @@ def scan_arr_queues():
         if (arr_type == "sonarr" and not (config.ANIME_SONARR_URL and config.ANIME_SONARR_KEY)) or (arr_type == "radarr" and not (config.ANIME_RADARR_URL and config.ANIME_RADARR_KEY)):
             continue
         try:
-            qpath = "/api/v3/queue?pageSize=200&includeSeries=true&includeEpisode=true" if arr_type == "sonarr" else "/api/v3/queue?pageSize=200&includeMovie=true"
+            qpath = "/api/v3/queue?pageSize=1000&includeSeries=true&includeEpisode=true" if arr_type == "sonarr" else "/api/v3/queue?pageSize=1000&includeMovie=true"
             q = http_pool.arr_req(arr_type, "GET", qpath, timeout=20)
             recs = q.get("records", []) if isinstance(q, dict) else (q or [])
             by_dl = {}
