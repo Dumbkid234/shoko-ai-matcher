@@ -817,40 +817,47 @@ _VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm
 
 
 def fix_blocked_imports():
-    """A release the hunter sent under a clean name downloads with its original file names (a special's file is
-    named after the film, not S00E07), so Sonarr can't place it at import ('Invalid season or episode'). The hunter
-    knows which episode it sent the release for — Sonarr's own parser already confirmed it — so it imports the
-    download's main video file to exactly that episode. Single-episode releases with one main video file only.
-    -> number of downloads imported"""
+    """Specials are released under their own title (a film's name, not S00E07), so Sonarr can grab one for the right
+    special yet refuse to import it: 'Unable to parse file' / 'Invalid season or episode'. The episode it was grabbed
+    for is known — the hunter's own record, or Sonarr's queue entry for a single special — so the download's main video
+    file is imported to exactly that episode. One episode, one main video file only; Shoko's hash audit still checks
+    the content afterwards. -> number of downloads imported"""
     if not config.ANIME_SONARR_URL:
         return 0
     _ensure_table()
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500&includeEpisode=true", timeout=60) or {}
+    recs = q.get("records") or []
+    by_dl = {}
+    for x in recs:
+        by_dl.setdefault(x.get("downloadId") or "", []).append(x)
     with db.db_conn() as c:
-        if not c.execute("SELECT 1 FROM hunt_log WHERE pushed_at > ? LIMIT 1", (int(time.time()) - 30 * _DAY,)).fetchone():
-            return 0   # nothing sent lately: nothing of ours can be waiting
-    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500", timeout=60) or {}
-    done = 0
-    for x in q.get("records") or []:
-        if x.get("trackedDownloadState") not in ("importBlocked", "importPending"):
+        pushed = [dict(r) for r in c.execute("SELECT item_key, pushed_title FROM hunt_log WHERE pushed_title IS NOT NULL AND item_key LIKE 'sonarr:ep:%' "
+                                             "AND pushed_at > ?", (int(time.time()) - 30 * _DAY,))]
+    done, handled = 0, set()
+    for x in recs:
+        dl = x.get("downloadId") or ""
+        if dl in handled or x.get("trackedDownloadState") not in ("importBlocked", "importPending"):
             continue
-        msgs = " ".join(" ".join(m.get("messages") or []) for m in x.get("statusMessages") or [])
-        if "invalid season or episode" not in msgs.lower() and "unknown" not in msgs.lower() and "unable to parse" not in msgs.lower():
+        msgs = " ".join(" ".join(m.get("messages") or []) for m in x.get("statusMessages") or []).lower()
+        if not any(k in msgs for k in ("invalid season or episode", "unable to parse", "unknown")):
             continue
+        handled.add(dl)
         title = x.get("title") or ""
         want = parser.norm_title(title)
-        with db.db_conn() as c:
-            rows = [dict(r) for r in c.execute("SELECT item_key, pushed_title FROM hunt_log WHERE pushed_title IS NOT NULL AND item_key LIKE 'sonarr:ep:%' "
-                                               "AND pushed_at > ?", (int(time.time()) - 30 * _DAY,))]
         # Sonarr tidies the title it shows (':' becomes ' -'), so compare normalised names
-        ep_keys = {r["item_key"] for r in rows if parser.norm_title((r["pushed_title"] or "").split("  (released as:")[0]) == want}
-        if len(ep_keys) != 1:
-            continue
-        ep_id = int(next(iter(ep_keys)).rsplit(":", 1)[1])
-        dl = x.get("downloadId") or ""
+        ep_keys = {r["item_key"] for r in pushed if parser.norm_title((r["pushed_title"] or "").split("  (released as:")[0]) == want}
+        if len(ep_keys) == 1:
+            ep_id = int(next(iter(ep_keys)).rsplit(":", 1)[1])
+        else:
+            rows = by_dl.get(dl) or []
+            eps = {int(r["episodeId"]) for r in rows if r.get("episodeId")}
+            if len(eps) != 1 or (rows[0].get("episode") or {}).get("seasonNumber") != 0:
+                continue   # several episodes, or a regular episode: Sonarr's own parsing has to decide
+            ep_id = next(iter(eps))
         try:
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(x['seriesId'])}&filterExistingFiles=false", timeout=60) or []
         except Exception as ex:
-            print(f"[WARN] Release Hunter import: manual import list failed for {title}: {ex}")
+            print(f"[WARN] Import fix: manual import list failed for {title}: {ex}")
             continue
         vids = sorted((i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)), key=lambda i: -int(i.get("size") or 0))
         if not vids or (len(vids) > 1 and int(vids[1].get("size") or 0) > 0.3 * int(vids[0].get("size") or 1)):
@@ -859,6 +866,6 @@ def fix_blocked_imports():
         files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [ep_id], "quality": v.get("quality"),
                   "languages": v.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "", "downloadId": dl, "indexerFlags": 0}]
         http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
-        config.diag_log("HUNT", f"Imported {os.path.basename(v['path'])} to the episode it was sent for ({title})")
+        config.diag_log("IMPORT", f"Imported {os.path.basename(v['path'])} to the episode it was grabbed for ({title})")
         done += 1
     return done
