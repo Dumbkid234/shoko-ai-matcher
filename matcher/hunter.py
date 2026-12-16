@@ -296,6 +296,27 @@ def _same_title(a, b, df):
     return shared / max(sum(audit._word_weight(t, df) for t in wa), sum(audit._word_weight(t, df) for t in wb)) >= 0.8
 
 
+_GENERIC_FILM = {"the", "movie", "film", "gekijouban", "gekijoban", "theatrical", "version", "and"}
+
+
+def _franchise_same(ep_title, show_title, radarr_title):
+    """Sonarr names a film by its own title ('Fade to Black'), Radarr with the franchise ('Bleach the Movie: Fade to
+    Black'). Same work when the Radarr title names the franchise and, without the show's words and generic film words,
+    both carry the same distinctive words (2+); numbers must agree when the special has any ('Part 1' is not 'Part 3')."""
+    show = audit._title_tokens(show_title or "")
+    if not show:
+        return False
+    rw = audit._title_tokens(radarr_title)
+    if not (rw & show):
+        return False
+    ew = audit._title_tokens(ep_title) - show - _GENERIC_FILM
+    rw = rw - show - _GENERIC_FILM
+    if len(ew) < 2 or ew != rw:
+        return False
+    en = _numbers(ep_title)
+    return not en or en == _numbers(radarr_title)
+
+
 def _special_in_radarr(ep, show_title=""):
     """A Sonarr special that Radarr already has as a movie (a film listed as S00Exx). -> the Radarr title or None"""
     t = ep.get("title") or ""
@@ -303,7 +324,7 @@ def _special_in_radarr(ep, show_title=""):
         return None
     df = audit._title_df()
     for title, names in _radarr_names():
-        if any(_same_title(t, n, df) for n in names):
+        if any(_same_title(t, n, df) or _franchise_same(t, show_title, n) for n in names):
             return title
     return None
 
@@ -340,7 +361,7 @@ def monitor_specials(dry=False):
                   "monitored_at INTEGER, searched_at INTEGER, note TEXT)")
     today = time.strftime("%Y-%m-%d", time.gmtime(time.time() - _DAY))
     now = int(time.time())
-    newly, in_radarr, examples = [], 0, []
+    newly, in_radarr, examples, undo = [], 0, [], []
     with db.db_conn() as c:
         # each special is monitored once: one that was unmonitored later (a mislabelled release, your choice) stays so
         done_before = {r[0] for r in c.execute("SELECT episode_id FROM specials_log")}
@@ -353,6 +374,10 @@ def monitor_specials(dry=False):
             continue
         ids = []
         for e in eps:
+            if (e.get("seasonNumber") == 0 and e.get("monitored") and not e.get("hasFile") and e["id"] in done_before
+                    and _special_in_radarr(e, s.get("title"))):
+                undo.append(e["id"])   # monitored here earlier, but Radarr has this film: Sonarr would only duplicate it
+                continue
             if e.get("seasonNumber") != 0 or e.get("monitored") or e.get("hasFile") or e["id"] in done_before or not _special_wanted(e, today):
                 continue
             if _special_in_radarr(e, s.get("title")):
@@ -369,6 +394,10 @@ def monitor_specials(dry=False):
         with db.db_conn() as c:
             c.executemany("INSERT OR IGNORE INTO specials_log (episode_id, series_id, label, monitored_at) VALUES (?,?,?,?)",
                           [(i, sid, lb, now) for i, sid, lb in newly])
+    if undo and not dry:
+        http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": undo, "monitored": False}, timeout=60)
+        with db.db_conn() as c:
+            c.executemany("UPDATE specials_log SET note='in Radarr: unmonitored' WHERE episode_id=?", [(i,) for i in undo])
     searched = 0
     if not dry:
         with db.db_conn() as c:
@@ -380,6 +409,7 @@ def monitor_specials(dry=False):
             searched = len(todo)
     msg = (f"Specials: {'would monitor' if dry else 'monitored'} {len(newly)} OVA/movie special(s)"
            + (f", skipped {in_radarr} already in Radarr" if in_radarr else "")
+           + (f", unmonitored {len(undo)} earlier one(s) that Radarr has" if undo else "")
            + (f", Sonarr is searching {searched}" if searched else ""))
     config.diag_log("SPECIALS", msg + (" | e.g. " + " ; ".join(examples[:6]) if examples else ""))
     return True, msg
@@ -859,6 +889,29 @@ def _verify_special(series_id, ep_id, rel_title):
     return best if ratio >= 0.75 and hits >= 2 else None
 
 
+def _grab_record(download_id):
+    """Sonarr's 'grabbed' history record for a download: {seriesId, episodeId, episode} or None."""
+    h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?downloadId={urllib.parse.quote(download_id)}&eventType=1&includeEpisode=true&pageSize=20",
+                          timeout=30) or {}
+    recs = [r for r in (h.get("records") if isinstance(h, dict) else h) or [] if r.get("episodeId") and r.get("seriesId")]
+    if len({int(r["episodeId"]) for r in recs}) != 1:
+        return None
+    return {"seriesId": int(recs[0]["seriesId"]), "episodeId": int(recs[0]["episodeId"]), "episode": recs[0].get("episode") or {}}
+
+
+def _note_radarr_duplicate(ep_id, radarr_title, rel_title):
+    """A special Sonarr grabbed that Radarr already has: unmonitor it in Sonarr (so it isn't grabbed again) and say so.
+    The blocked download is left in the queue for you to remove."""
+    try:
+        ep = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode/{int(ep_id)}", timeout=30) or {}
+        if ep.get("monitored") and not ep.get("hasFile"):
+            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(ep_id)], "monitored": False}, timeout=30)
+            config.diag_log("SPECIALS", f"Unmonitored Sonarr's copy of '{radarr_title}' (Radarr has it); the download '{rel_title}' is "
+                                        f"left blocked in Sonarr's queue for you to remove")
+    except Exception as ex:
+        print(f"[WARN] Specials: could not unmonitor {ep_id}: {ex}")
+
+
 def fix_blocked_imports():
     """Specials are released under their own title (a film's name, not S00E07), so Sonarr can grab one for the right
     special yet refuse to import it: 'Unable to parse file' / 'Invalid season or episode'. The episode it was grabbed
@@ -868,7 +921,7 @@ def fix_blocked_imports():
     if not config.ANIME_SONARR_URL:
         return 0
     _ensure_table()
-    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500&includeEpisode=true", timeout=60) or {}
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=500&includeEpisode=true&includeUnknownSeriesItems=true", timeout=60) or {}
     recs = q.get("records") or []
     by_dl = {}
     for x in recs:
@@ -894,6 +947,14 @@ def fix_blocked_imports():
         else:
             rows = by_dl.get(dl) or []
             eps = {int(r["episodeId"]) for r in rows if r.get("episodeId")}
+            if not eps and not x.get("seriesId"):
+                # Sonarr can't read the name at all ('unknown series'): its grab record still says what it was for
+                g = _grab_record(dl)
+                if not g:
+                    continue
+                x = dict(x, seriesId=g["seriesId"])
+                eps = {int(g["episodeId"])}
+                rows = [{"episode": g.get("episode") or {}}]
             if len(eps) != 1 or (rows[0].get("episode") or {}).get("seasonNumber") != 0:
                 continue   # several episodes, or a regular episode: Sonarr's own parsing has to decide
             # Sonarr's own pick for a special can be the wrong special ('The Enchanted Parade' grabbed for the
@@ -901,6 +962,19 @@ def fix_blocked_imports():
             ep_id = _verify_special(int(x["seriesId"]), next(iter(eps)), title)
             if not ep_id:
                 print(f"[IMPORT] Left for review: '{title}' doesn't clearly name the special Sonarr grabbed it for")
+                continue
+        ep = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode/{int(ep_id)}", timeout=30) or {}
+        if not x.get("seriesId"):
+            x = dict(x, seriesId=ep.get("seriesId"))
+        if not x.get("seriesId"):
+            continue
+        if int(ep.get("seasonNumber") or 0) == 0:
+            show = (http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(x['seriesId'])}", timeout=30) or {}).get("title") or ""
+            in_radarr = _special_in_radarr(ep, show)
+            if in_radarr:
+                # a film Radarr already has: importing it into Sonarr too would only duplicate it
+                print(f"[IMPORT] Not imported: '{title}' is '{in_radarr}', which Radarr already has")
+                _note_radarr_duplicate(int(ep_id), in_radarr, title)
                 continue
         try:
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(x['seriesId'])}&filterExistingFiles=false", timeout=60) or []
