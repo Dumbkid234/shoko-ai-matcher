@@ -1317,26 +1317,36 @@ def run_scan(force_rescan_pending=False):
 def scheduler_loop():
     time.sleep(8)
     while True:
-        jobs.submit("scan", "Scheduled scan", run_scan, False)
-        jobs.submit("rearm", "Re-arm missed re-downloads", audit.restore_missed_researches)
-        if db.get_setting("auto_sort_groups", "false").lower() == "true":
-            from . import groups as _groups
-            jobs.submit("groups_auto", "Auto-sort Shoko groups (safe moves only)", _groups.auto_sort)
-        if db.get_setting("poster_auto", "true").lower() != "false":
-            from . import posters as _posters
-            jobs.submit("posters", "Find high-resolution posters (same artwork)", _posters.scan)
-        if db.get_setting("hunt_auto", "false").lower() == "true" and config.PROWLARR_URL:
-            from . import hunter as _hunter
-            jobs.submit("hunt", "Release Hunter: missing episodes & movies", _hunter.run)   # runs at most every 12 h
-        if db.get_setting("specials_auto", "false").lower() == "true" and config.ANIME_SONARR_URL:
-            from . import hunter as _hunter2
-            jobs.submit("specials", "Monitor OVA/movie specials", _hunter2.monitor_specials)
-        jobs.submit("guard_auto", "Arr Guard: automatic safe fixes", audit.auto_guard)
-        from . import tmdb_links as _tl, hunter as _h3
-        jobs.submit("tmdb_links", "Link series missing a TMDB link", _tl.run)
-        jobs.submit("dupes_xapp", "Remove Sonarr copies of Radarr films (same file)",
-                    lambda: (True, f"Removed {_h3.resolve_cross_app_duplicates()} identical and "
-                                   f"{sum(1 for _, v in _h3.resolve_film_duplicates() if v.startswith('Radarr keeps'))} lesser Sonarr copies of films Radarr has"))
+        try:
+            jobs.submit("scan", "Scheduled scan", run_scan, False)
+            jobs.submit("rearm", "Re-arm missed re-downloads", audit.restore_missed_researches)
+            if db.get_setting("auto_sort_groups", "false").lower() == "true":
+                from . import groups as _groups
+                # the AI review that Auto-Sort's 95%+ verdicts come from: once a day (cached cases cost nothing), then sort
+                if time.time() - float(db.get_setting("groups_ai_last", "0") or 0) > 86400:
+                    db.set_setting("groups_ai_last", str(int(time.time())))
+                    jobs.submit("groups_ai", "AI review of Shoko groups", _groups.ai_review)
+                jobs.submit("groups_auto", "Auto-sort Shoko groups", _groups.auto_sort)
+            if db.get_setting("poster_auto", "true").lower() != "false":
+                from . import posters as _posters
+                jobs.submit("posters", "Find high-resolution posters (same artwork)", _posters.scan)
+            if db.get_setting("hunt_auto", "false").lower() == "true" and config.PROWLARR_URL:
+                from . import hunter as _hunter
+                jobs.submit("hunt", "Release Hunter: missing episodes & movies", _hunter.run)   # runs at most every 12 h
+            if db.get_setting("specials_auto", "false").lower() == "true" and config.ANIME_SONARR_URL:
+                from . import hunter as _hunter2
+                jobs.submit("specials", "Monitor OVA/movie specials", _hunter2.monitor_specials)
+            jobs.submit("guard_auto", "Arr Guard: automatic safe fixes", audit.auto_guard)
+            from . import tmdb_links as _tl, hunter as _h3
+            jobs.submit("tmdb_links", "Link series missing a TMDB link", _tl.run)
+            jobs.submit("dupes_xapp", "Remove Sonarr copies of Radarr films (same file)",
+                        lambda: (True, f"Removed {_h3.resolve_cross_app_duplicates()} identical and "
+                                       f"{sum(1 for _, v in _h3.resolve_film_duplicates() if v.startswith('Radarr keeps'))} lesser Sonarr copies of films Radarr has"))
+            from . import maintenance as _maint
+            jobs.submit("maintenance", "Weekly maintenance (prune caches, compact database)", _maint.run)
+        except Exception as ex:   # one bad cycle must never stop the scheduler
+            telemetry.record_error("scheduler", ex)
+            print(f"[WARN] Scheduler cycle failed: {ex}")
         time.sleep(max(300, int(config.SCAN_HOURS * 3600)))
 
 

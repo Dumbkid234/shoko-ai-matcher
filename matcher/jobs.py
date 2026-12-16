@@ -84,16 +84,19 @@ def _loop():
             _, job = _pending.popitem(last=False)
             job["started_at"] = time.time()
             _running = job
-        _wait_for_locks(job)
         ok, msg = False, ""
         try:
+            _wait_for_locks(job)
             ok, msg = _interpret(job["fn"](*job["args"], **job["kwargs"]))
         except Exception as e:
             ok, msg = False, telemetry.redact(f"{type(e).__name__}: {e}")
             telemetry.record_error(f"job:{job['key']}", e)
             print(telemetry.redact(traceback.format_exc()).rstrip())
         dur = round(time.time() - job["started_at"], 1)
-        telemetry.record_job(job["key"], ok, dur, msg)
+        try:
+            telemetry.record_job(job["key"], ok, dur, msg)
+        except Exception:
+            pass
         with _cv:
             _history.appendleft({"key": job["key"], "label": job["label"], "ok": ok, "msg": msg[:300],
                                  "finished_at": time.time(), "duration_s": dur})

@@ -80,7 +80,7 @@ ALLOWED_SETTINGS = {"auto_approve_tier1", "auto_blocklist_arr", "auto_sort_group
                     "group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",
                     "poster_auto", "poster_jf_refresh", "group_big_model", "hunt_auto", "hunt_budget", "hunt_fallback", "specials_auto", "seadex_auto", "guard_auto"}
 # written by the app itself, never from the UI
-INTERNAL_SETTINGS = {"origin_backfill_v1", "hunt_last_run", "hunt_last_report"}
+INTERNAL_SETTINGS = {"origin_backfill_v1", "hunt_last_run", "hunt_last_report", "maint_last", "groups_ai_last"}
 
 scan_lock = threading.Lock()
 audit_lock = threading.Lock()
