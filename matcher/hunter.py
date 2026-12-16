@@ -602,10 +602,12 @@ def fix_blocked_imports():
         if "invalid season or episode" not in msgs.lower() and "unknown" not in msgs.lower() and "unable to parse" not in msgs.lower():
             continue
         title = x.get("title") or ""
+        want = parser.norm_title(title)
         with db.db_conn() as c:
-            rows = [dict(r) for r in c.execute("SELECT item_key, pushed_title FROM hunt_log WHERE pushed_title LIKE ? AND item_key LIKE 'sonarr:ep:%'",
-                                               (title.replace("%", "") + "%",))]
-        ep_keys = {r["item_key"] for r in rows if (r["pushed_title"] or "").split("  (released as:")[0] == title}
+            rows = [dict(r) for r in c.execute("SELECT item_key, pushed_title FROM hunt_log WHERE pushed_title IS NOT NULL AND item_key LIKE 'sonarr:ep:%' "
+                                               "AND pushed_at > ?", (int(time.time()) - 30 * _DAY,))]
+        # Sonarr tidies the title it shows (':' becomes ' -'), so compare normalised names
+        ep_keys = {r["item_key"] for r in rows if parser.norm_title((r["pushed_title"] or "").split("  (released as:")[0]) == want}
         if len(ep_keys) != 1:
             continue
         ep_id = int(next(iter(ep_keys)).rsplit(":", 1)[1])
