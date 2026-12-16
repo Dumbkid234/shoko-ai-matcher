@@ -22,6 +22,8 @@ from . import config, db, http_pool, mappings, parser
 CHECK_PER_RUN = 60          # SeaDex entries compared with the library per run (SeaDex lookups are cheap)
 SEARCH_PER_RUN = 8          # Prowlarr searches per run (each one queries every indexer)
 MAX_GB_PER_RUN = 300        # download size sent per run at most
+MAX_GB_PER_RELEASE = 200    # bigger packs (a 150-episode BD remux) are left for you to decide
+DOWNLOAD_HEADROOM_GB = 400  # the download disk keeps at least this much free after the grab
 RECHECK_DAYS = 30           # a series is compared again after this long (SeaDex picks change)
 PUSHED_RECHECK_DAYS = 10    # after a push: let it download and import before looking again
 _DAY = 86400
@@ -213,6 +215,16 @@ def _find(target, queries):
     return None, None, len(queries)
 
 
+def _downloads_free_gb():
+    try:
+        for d in http_pool.arr_req("sonarr", "GET", "/api/v3/diskspace", timeout=30) or []:
+            if str(d.get("path") or "").rstrip("/").endswith("downloads"):
+                return int(d.get("freeSpace") or 0) / 1e9
+    except Exception:
+        pass
+    return None
+
+
 def _maps_ok(arr, rel_title, lib):
     """Sonarr/Radarr must map the release to this show's episodes (or this movie) before it is pushed."""
     p = http_pool.arr_req(arr, "GET", f"/api/v3/parse?title={urllib.parse.quote(rel_title)}", timeout=30) or {}
@@ -251,7 +263,7 @@ def run(dry=None, check=CHECK_PER_RUN, searches=SEARCH_PER_RUN):
         return now - int(r.get("checked_at") or 0) >= wait * _DAY
     series = [s for s in shoko_list_all("/api/v3/Series") if (s.get("IDs") or {}).get("AniDB") and due(int(s["IDs"]["AniDB"]))]
     series.sort(key=lambda s: (int((seen.get(int(s["IDs"]["AniDB"])) or {}).get("checked_at") or 0), int(s["IDs"]["AniDB"])))
-    rep = {"checked": 0, "no_entry": 0, "keep": 0, "upgrade": 0, "pushed": 0, "not_found": 0, "rejected": 0, "unmapped": 0,
+    rep = {"checked": 0, "no_entry": 0, "keep": 0, "upgrade": 0, "pushed": 0, "not_found": 0, "rejected": 0, "unmapped": 0, "too_big": 0,
            "dry": dry, "items": [], "gb": 0.0}
     for s in series[:check]:
         aid, name = int(s["IDs"]["AniDB"]), s.get("Name") or ""
@@ -285,8 +297,14 @@ def run(dry=None, check=CHECK_PER_RUN, searches=SEARCH_PER_RUN):
                             rel = nzb or tor
                             ok_map, note = _maps_ok(arr, rel["title"], lib)
                             detail.update(release=rel["title"], protocol=rel.get("protocol"), gb=round(int(rel.get("size") or 0) / 1e9, 1), mapping=note)
+                            gb = int(rel.get("size") or 0) / 1e9
+                            free = _downloads_free_gb()
                             if not ok_map:
                                 status = "unmapped"
+                            elif gb > MAX_GB_PER_RELEASE:
+                                status, detail["why"] = "too_big", f"{detail['why']} — {gb:.0f} GB is over the {MAX_GB_PER_RELEASE} GB limit, left for you"
+                            elif free is not None and free - gb < DOWNLOAD_HEADROOM_GB:
+                                status, detail["why"] = "upgrade_later", f"{detail['why']} — waiting for space on the download disk ({free:.0f} GB free)"
                             elif dry:
                                 status = "would_push"
                             else:

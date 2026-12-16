@@ -73,9 +73,15 @@ def _seadex_groups(tvdb_id=None, tmdb_id=None, movie=False):
         return {}
 
 
+_RE_DUAL = _re.compile(r"dual[\s._-]*audio|\bdual\b|multi[\s._-]*audio|\bEng(?:lish)?[\s._+&/-]+(?:Jap|Jpn|JP)|\b(?:Jap|Jpn|JP)[\s._+&/-]+Eng", _re.I)
+
+
 def _rank(r, seadex):
-    grp = (parser.parse_anime_filename(r.get("title") or "").get("group") or "").lower()
-    return (seadex.get(grp, 0), r.get("protocol") == "usenet", int(r.get("seeders") or 0), str(r.get("publishDate") or ""))
+    """Best first: SeaDex Best, SeaDex Alt, then an English dub, then usenet (no seeding), seeders, newest.
+    Sonarr/Radarr still judge each one against the profile; this only decides which is offered first."""
+    title = r.get("title") or ""
+    grp = (parser.parse_anime_filename(title).get("group") or "").lower()
+    return (seadex.get(grp, 0), bool(_RE_DUAL.search(title)), r.get("protocol") == "usenet", int(r.get("seeders") or 0), str(r.get("publishDate") or ""))
 
 
 def _queries(names):
