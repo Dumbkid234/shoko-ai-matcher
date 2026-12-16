@@ -4,7 +4,8 @@ from matcher import adopt
 live, dele = "--live" in sys.argv, "--delete-dupes" in sys.argv
 prof = next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--profile=")), None)
 pats = [a for a in sys.argv[1:] if not a.startswith("--")]
-folders = sorted(d for d in os.listdir("/anime") if any(p.lower() in d.lower() for p in pats))
+folders = sorted((d for d in os.listdir("/anime") if any(p.lower() in d.lower() for p in pats)
+                  and "[tvdb-" not in d and "[imdbid-" not in d), key=lambda d: ("remaster" in d.lower(), d))
 tot = {"episodes": 0, "movies": 0, "dupes": 0, "deleted": 0, "left": 0}
 added = set()
 for fo in folders:
