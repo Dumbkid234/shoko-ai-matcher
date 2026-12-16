@@ -71,6 +71,7 @@ def run(dry=False):
                     body["EpisodeID"] = int(main[0]["IDs"]["AniDB"])
                 if dry:
                     result = f"would link TMDB {kind} {tid}"
+                    linked.append(f"{s.get('Name')} -> TMDB {kind} {tid}")
                 else:
                     http_pool.shoko_req("POST", f"/api/v3/Series/{sid}/TMDB/{kind}", payload=body, timeout=60)
                     got = http_pool.shoko_req("GET", f"/api/v3/Series/{sid}/TMDB/{kind}", timeout=60) or []
