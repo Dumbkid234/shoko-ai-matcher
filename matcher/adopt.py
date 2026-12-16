@@ -197,14 +197,22 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
         rep["added"] = sorted(set(rep["added"]))
         return rep
     # imports: Sonarr reads each file once more for quality/languages; one ManualImport per series
+    # Sonarr reads the folder ONCE, before anything moves (a second read would trip over files already moved)
+    items = {}
+    if ep_plan:
+        try:
+            items = {i["path"]: i for i in http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?folder={urllib.parse.quote('/anime/' + folder)}"
+                                                           "&filterExistingFiles=false", timeout=600) or []}
+        except Exception as ex:
+            print(f"[WARN] Adopt: Sonarr couldn't read '{folder}' ({str(ex)[:120]}); importing with default quality")
     for sid, files in ep_plan.items():
-        items = {i["path"]: i for i in http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?folder={urllib.parse.quote('/anime/' + folder)}"
-                                                       "&filterExistingFiles=false", timeout=180) or []}
         body = []
         for path, ep_ids in files:
             it = items.get(path) or {}
             q = it.get("quality") if ((it.get("quality") or {}).get("quality") or {}).get("id") else \
                 {"quality": {"id": 7, "name": "Bluray-1080p"}, "revision": {"version": 1, "real": 0}}
+            if not os.path.exists(path):
+                continue
             body.append({"path": path, "seriesId": int(sid), "episodeIds": ep_ids, "quality": q, "languages": it.get("languages") or [],
                          "releaseGroup": it.get("releaseGroup") or "", "indexerFlags": 0})
         if body:
