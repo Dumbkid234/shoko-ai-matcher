@@ -1662,9 +1662,10 @@ def fix_blocked_imports():
         if len(mains) > 1 and int(ep.get("seasonNumber") or 0) == 0 and not ep.get("hasFile"):
             # a season pack grabbed for its OVA ('Big Order S01+OVA'): the one file Sonarr can't place to a regular
             # episode and whose own name says it is that special ('S01OVA.mkv') is it
-            sp_words = _stem_tokens(ep.get("title") or "") | {"ova", "oad", "special", "sp"}
+            sp_words = {w for w in parser.norm_title(ep.get("title") or "").split() if len(w) >= 3} | {"ova", "oad", "special", "sp"}
             named = [v for v in mains if not v.get("episodes") and not _RE_EXTRA_FILE.search(os.path.basename(str(v.get("path") or "")))
-                     and (_stem_tokens(_re.sub(r"(?i)(S\d{1,2})(OVA|OAD|SP)", r"\1 \2", os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])) & sp_words)]
+                     and (set(parser.norm_title(_re.sub(r"(?i)(S\d{1,2})(OVA|OAD|SP)", r"\1 \2",
+                                                          os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])).split()) & sp_words)]
             if len(named) == 1:
                 mains = named
         if len(mains) > 1:
