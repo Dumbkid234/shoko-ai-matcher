@@ -1111,7 +1111,17 @@ def _verify_special(series_id, ep_id, rel_title):
         return None
     best, (ratio, hits) = ranked[0]
     if len(ranked) > 1 and ranked[1][1] == ranked[0][1]:
-        return None   # two specials named equally
+        # specials named alike but numbered ('Hi-Evolution 1' / '2: Anemone' / '3'): the release's number decides
+        tied = [k for k, v in ranked if v == ranked[0][1]]
+        titles = {int(e["id"]): e.get("title") or "" for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or []}
+        rel_n = _small_numbers(rel_title)
+        fit = [k for k in tied if _small_numbers(titles.get(k, "")) and _small_numbers(titles.get(k, "")) <= rel_n]
+        if len(fit) != 1:
+            return None   # two specials named equally
+        best = fit[0]
+        if best == ep_id:
+            return ep_id
+        return best if ratio >= 0.75 else None
     if best == ep_id and ratio >= 0.5:
         return ep_id
     return best if ratio >= 0.75 and hits >= 2 else None
