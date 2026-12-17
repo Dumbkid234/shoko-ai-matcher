@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.parse
 
-from . import llm_agent, clients, config, db, evidence, http_pool, jobs, mappings, origin, parser
+from . import animedb, llm_agent, clients, config, db, evidence, http_pool, jobs, mappings, origin, parser
 
 _RE_TARGET_SLOT = re.compile(r"Actually belongs in Sonarr S(\d+)E(\d+)", re.I)
 _RE_SHOKO_ED2K_LBL = re.compile(r"Shoko ED2K:\s*.+?\|\s*(Episode|Special|Credits|Trailer|Parody|Other)\s+(\d+)\s*-\s*(.*?)\s*\[([0-9-]*)\]\s*\|\|", re.I)
@@ -2011,6 +2011,13 @@ def run_ai_task_planner(only_title=None):
                     order_info = oi if oi and len(oi.get("available") or []) > 1 else None
                 except Exception:
                     order_info = None
+            tmdb_orders = []
+            if atype == "sonarr" and config.TMDB_API_KEY:
+                try:
+                    ser = next((x for x in clients.sonarr_series_list() if x.get("title") == title), None)
+                    tmdb_orders = animedb.tmdb_episode_orders((ser or {}).get("tmdbId"))
+                except Exception:
+                    tmdb_orders = []
             samples = [{"stage": x["stage"], "severity": x["severity"], "arr_thinks": x["target_label"], "shoko_truth": x["actual_label"][:220], "reason": (x["reason"] or "")[:280], "measured_evidence": x.get("_evidence") or []} for x in items[:5]]
             clients.wait_for_vram_budget()
             used_llm = True
@@ -2029,6 +2036,7 @@ def run_ai_task_planner(only_title=None):
                 "- 'manual_review': Ambiguous, dup_same needing human choice, >3 deletions needed, or unsafe to automate.\n\n"
                 f"SHOW: {title} ({atype}) | OPEN ALERTS: {len(items)}\n"
                 f"TVDB ORDERS: {json.dumps(order_info, ensure_ascii=False) if order_info else 'unknown'}\n"
+                f"TMDB EPISODE ORDERS (other sites' alternative orders, for reference): {json.dumps(tmdb_orders, ensure_ascii=False) if tmdb_orders else 'none known'}\n"
                 f"DRY-RUN REMAP INFO: {json.dumps(remap_info, ensure_ascii=False)}\n"
                 f"SEADEX BEST GROUPS: {json.dumps(seadex_groups, ensure_ascii=False)}\n"
                 f"SAMPLE ALERTS: {json.dumps(samples, ensure_ascii=False)}\n"

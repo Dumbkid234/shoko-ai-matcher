@@ -6,7 +6,7 @@ import threading
 import time
 import urllib.parse
 
-from . import clients, config, db, http_pool, mappings, parser
+from . import animedb, clients, config, db, http_pool, mappings, parser
 
 _QUEUE_LLM_CACHE = {}
 _QUEUE_LLM_LOCK = threading.Lock()
@@ -109,6 +109,7 @@ _INV_TOOLS = [
     {"type": "function", "function": {"name": "inspect_shoko_files", "description": "Fetch MediaInfo, codec, audio/sub languages, release group, SeaDex rank, quality_score & Shoko episode links for Shoko file IDs.", "parameters": {"type": "object", "properties": {"file_ids": {"type": "array", "items": {"type": "integer"}}}, "required": ["file_ids"]}}},
     {"type": "function", "function": {"name": "inspect_arr_history", "description": "Fetch original grabbed torrent/scene release name from Sonarr/Radarr history for an arr_file_id.", "parameters": {"type": "object", "properties": {"arr_file_id": {"type": "integer"}}, "required": ["arr_file_id"]}}},
     {"type": "function", "function": {"name": "search_anilist", "description": "Search AniList to verify anime/movie/OVA titles, years, formats, episode counts & AniDB IDs.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "lookup_anime_db", "description": "Offline anime database by exact title: AniDB/MAL ids, type (TV/MOVIE/OVA/SPECIAL), episode count, episode length, year. Use before search_web.", "parameters": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}}},
     {"type": "function", "function": {"name": "search_web", "description": "Search SearXNG for TMDB/TVDB/AniDB IDs, broadcast vs DVD orderings, or special editions.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
     {"type": "function", "function": {
         "name": "submit_plan",
@@ -224,6 +225,8 @@ def investigate_arr_show(atype, title, items, remap_info, seadex_groups, cache=N
                 out = _tool_inspect_history(atype, args.get("arr_file_id") or 0)
             elif fn == "search_anilist":
                 out = clients.anilist_search(str(args.get("query") or ""), mappings.MAPPINGS, cache=cache)[:4]
+            elif fn == "lookup_anime_db":
+                out = animedb.describe(str(args.get("title") or ""))
             elif fn == "search_web":
                 out = clients.searxng_search(str(args.get("query") or ""), mappings.MAPPINGS, cache=cache)[:4]
             else:

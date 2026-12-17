@@ -1135,8 +1135,10 @@ _jikan = {"down_until": 0}
 def mal_relations(mal_id):
     """MyAnimeList's related entries (via the free Jikan API): a second, independently curated relation list.
     When Jikan doesn't answer, it is skipped for an hour instead of slowing every case."""
-    if not mal_id or time.time() < _jikan["down_until"]:
+    if not mal_id:
         return None
+    if time.time() < _jikan["down_until"]:
+        return _manami_related(mal_id)
 
     def run():
         try:
@@ -1151,7 +1153,18 @@ def mal_relations(mal_id):
                 out.append(f"{r.get('relation')}: {', '.join(names[:4])}")
         time.sleep(0.5)   # Jikan allows ~3 requests/second
         return out[:12]
-    return _cached(f"jikan:{int(mal_id)}", run) or None
+    return _cached(f"jikan:{int(mal_id)}", run) or _manami_related(mal_id)
+
+
+def _manami_related(mal_id):
+    """Jikan unavailable (it stopped answering in late 2026): the offline anime database's related entries instead.
+    They carry no relation type, so they are labelled as such."""
+    try:
+        from . import animedb
+        rel = animedb.related_titles(mal_id=int(mal_id))
+    except Exception:
+        rel = []
+    return [f"related (anime-offline-database, type not given): {', '.join(rel[:8])}"] if rel else None
 
 
 _AL_CAST_Q = "query ($id: Int) { Media(id: $id, type: ANIME) { characters(role: MAIN, perPage: 25) { nodes { name { full } } } } }"

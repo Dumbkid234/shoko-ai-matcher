@@ -29,6 +29,13 @@ def run(force=False):
                     notes.append(f"{n} {table} row(s) older than {days} days dropped")
             except Exception:
                 pass
+    try:
+        from . import animedb
+        n = animedb.refresh_manami()
+        if n:
+            notes.append(f"anime-offline-database refreshed ({n} entries)")
+    except Exception as ex:
+        notes.append(f"anime-offline-database refresh failed: {ex}")
     # empty staging folders left after Radarr imported adopted films
     for root in ("/Anime Movies/_adopt",):
         try:
