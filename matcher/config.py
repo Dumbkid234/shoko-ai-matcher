@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "10.38"
+VERSION = "10.39"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -90,7 +90,7 @@ ALLOWED_SETTINGS = {"auto_approve_tier1", "auto_blocklist_arr", "auto_sort_group
                     "group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",
                     "poster_auto", "poster_jf_refresh", "group_big_model", "hunt_auto", "hunt_budget", "hunt_fallback", "specials_auto", "seadex_auto", "guard_auto", "adopt_auto"}
 # written by the app itself, never from the UI
-INTERNAL_SETTINGS = {"origin_backfill_v1", "hunt_last_run", "hunt_last_report", "maint_last", "groups_ai_last", "adopt_last"}
+INTERNAL_SETTINGS = {"origin_backfill_v1", "hunt_last_run", "hunt_last_report", "maint_last", "groups_ai_last", "adopt_last", "pending_logic_version"}
 
 scan_lock = threading.Lock()
 audit_lock = threading.Lock()
