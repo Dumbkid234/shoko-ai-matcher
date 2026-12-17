@@ -125,6 +125,12 @@ def init_db():
         )
         """)
         c.execute("""
+        CREATE TABLE IF NOT EXISTS llm_lessons (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, domain TEXT, example TEXT, verdict TEXT, why TEXT,
+            source TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(domain, example)
+        )
+        """)
+        c.execute("""
         CREATE TABLE IF NOT EXISTS feedback_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT, file_id INTEGER, action TEXT,
             rel_path TEXT, prev_series TEXT, prev_episode TEXT, prev_conf INTEGER, prev_source TEXT,
