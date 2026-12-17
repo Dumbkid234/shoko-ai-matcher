@@ -1083,6 +1083,9 @@ def _stem_tokens(text):
     return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in audit._title_tokens(text)}
 
 
+_RE_FILM_WORDS = _re.compile(r"(?i)\b(?:movie|film|gekijou?ban|theatrical|the\s+movie)\b")
+
+
 def _verify_special(series_id, ep_id, rel_title):
     """-> the special (S00) episode id a film/OVA-named release really is: Sonarr's pick when the release names it and
     names no other special as well, another special when that one is clearly named instead; None when unclear."""
@@ -1099,6 +1102,13 @@ def _verify_special(series_id, ep_id, rel_title):
     rel = _stem_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
     if _RE_REGULAR_EP.search(rel_title):
         return None
+    if _RE_FILM_WORDS.search(rel_title):
+        # '[Koten_Gars] Burn the Witch {Movie Version}' for S00E02 'Burn the Witch' (63 min): a release naming a film
+        # cut is the show's only film-length special, even when that special carries nothing but the show's name
+        sps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or []
+        films = [e for e in sps if int(e.get("runtime") or 0) >= FILM_MIN_MINUTES]
+        if len(films) == 1 and int(films[0]["id"]) == int(ep_id):
+            return int(ep_id)
     scores = {}
     for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or []:
         words = _stem_tokens(e.get("title") or "") - _stem_tokens(show)
@@ -1165,6 +1175,34 @@ def _remove_queue(rec, blocklist, why):
     except Exception as ex:
         print(f"[WARN] Queue clean: could not remove {rec.get('title')}: {ex}")
         return False
+
+
+def _special_file_from_same_release(ep, rec):
+    """The special's current file came from this very release (same release group and quality): a re-grab adds
+    nothing. Covers imports logged under the file's name ('S01OVA') instead of the release's."""
+    try:
+        ef = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(ep['episodeFileId'])}", timeout=30) or {}
+    except Exception:
+        return False
+    # Sonarr's history: an earlier grab of this exact release name, imported for this episode afterwards
+    try:
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?episodeId={int(ep['id'])}&pageSize=30", timeout=30) or {}
+        recs = sorted((h.get("records") if isinstance(h, dict) else h) or [], key=lambda r: str(r.get("date") or ""))
+        want, seen_grab = parser.norm_title(rec.get("title") or ""), False
+        for r in recs:
+            if r.get("eventType") == "grabbed" and parser.norm_title(r.get("sourceTitle") or "") == want \
+                    and str((r.get("data") or {}).get("downloadId") or r.get("downloadId") or "") != str(rec.get("downloadId") or ""):
+                seen_grab = True
+            elif seen_grab and r.get("eventType") in ("downloadFolderImported", "episodeFileImported"):
+                return True
+    except Exception:
+        pass
+    grp = str(ef.get("releaseGroup") or "").strip().lower()
+    m = _re.search(r"-([A-Za-z0-9]+)\s*$", str(rec.get("title") or "")) or _re.search(r"^\[([^\]]+)\]", str(rec.get("title") or ""))
+    rel_grp = (m.group(1) if m else "").lower()
+    q_have = (((ef.get("quality") or {}).get("quality") or {}).get("name") or "").lower()
+    q_new = (((rec.get("quality") or {}).get("quality") or {}).get("name") or "").lower()
+    return bool(grp and rel_grp and grp == rel_grp and q_have and q_have == q_new)
 
 
 def _same_release_imported(rec):
@@ -1724,6 +1762,11 @@ def fix_blocked_imports():
         if not x.get("seriesId"):
             x = dict(x, seriesId=ep.get("seriesId"))
         if not x.get("seriesId"):
+            continue
+        if ep.get("hasFile") and int(ep.get("seasonNumber") or 0) == 0 and (_same_release_imported(x) or _special_file_from_same_release(ep, x)):
+            # 'Big Order S01+OVA' grabbed again for the OVA it already delivered: only a second copy
+            if _remove_queue(x, blocklist=False, why="a second copy of a release already imported for this special"):
+                done += 1
             continue
         if int(ep.get("seasonNumber") or 0) == 0:
             show = (http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(x['seriesId'])}", timeout=30) or {}).get("title") or ""

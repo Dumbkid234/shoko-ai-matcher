@@ -218,7 +218,8 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
     if arr_type == "sonarr" and len(eps) == 1 and int(eps[0].get("season") or 0) == 0 and not parser._RE_SE.search(rel):
         e_t = parser.norm_title(eps[0].get("title") or "")
         e_d = parser.parse_date(eps[0].get("air_date"))
-        if e_t and e_t == parser.norm_title(target_title or "") and e_d:
+        film_cut = bool(re.search(r"(?i)\b(?:movie|film|gekijou?ban|theatrical)\b", rel))
+        if e_t and e_t == parser.norm_title(target_title or "") and e_d and not film_cut:
             yrs = {int(y) for y in re.findall(r"(?<!\d)((?:19|20)\d{2})(?!\d)", rel)}
             if e_d.year not in yrs:
                 blatant.append(f"The special S00E{int(eps[0].get('episode') or 0):02d} has the show's own name '{eps[0].get('title')}'; "
