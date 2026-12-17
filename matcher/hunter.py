@@ -1088,6 +1088,14 @@ def _verify_special(series_id, ep_id, rel_title):
     names no other special as well, another special when that one is clearly named instead; None when unclear."""
     series = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(series_id)}", timeout=30) or {}
     show = series.get("title") or ""
+    try:
+        # 'Momentary Lily - 14' for S00E01 when S01 has 13 episodes: episode N+k of the season is special k
+        sp = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode/{int(ep_id)}", timeout=30) or {}
+        if int(sp.get("seasonNumber") or 1) == 0 and audit.continuation_special(
+                rel_title, [{"season": 0, "episode": sp.get("episodeNumber")}], series_id):
+            return int(ep_id)
+    except Exception:
+        pass
     rel = _stem_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
     if _RE_REGULAR_EP.search(rel_title):
         return None
@@ -1375,11 +1383,19 @@ def import_blocked_regular():
     23, not 10). All files of a download go in one import. Shoko's hash audit checks them afterwards. -> imported"""
     if not config.ANIME_SONARR_URL:
         return 0
-    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000&includeEpisode=true", timeout=90) or {}
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000&includeEpisode=true&includeUnknownSeriesItems=true", timeout=90) or {}
     by_dl = {}
     for x in q.get("records") or []:
-        if x.get("downloadId"):
-            by_dl.setdefault(x["downloadId"], []).append(x)
+        if not x.get("downloadId"):
+            continue
+        if not x.get("seriesId") and x.get("trackedDownloadState") == "importBlocked":
+            # Sonarr lost which series it was ('[Erai-raws] Youkoso Japari Park - 28'): its grab record still says,
+            # for a single regular episode
+            g = _grab_record(x["downloadId"])
+            if not g or int((g.get("episode") or {}).get("seasonNumber") or 0) == 0:
+                continue
+            x = dict(x, seriesId=g["seriesId"], episodeId=g["episodeId"], episode=g.get("episode") or {})
+        by_dl.setdefault(x["downloadId"], []).append(x)
     done, claimed, claimed_by, series_cache = 0, set(), set(), {}
     for dl, rows in by_dl.items():
         r0 = rows[0]
