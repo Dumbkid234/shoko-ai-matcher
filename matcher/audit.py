@@ -660,6 +660,10 @@ def continuation_special(rel, eps, series_id):
     except Exception:
         return False
     rel_season = p.get("season") or 1
+    # only past the show's LAST season: Moriarty's S01 has 11 episodes but S02 goes on with 12-24, so a release
+    # '- 12' there is a regular episode, not OVA 1
+    if any(int(e.get("seasonNumber") or 0) > int(rel_season) for e in all_eps):
+        return False
     n = max((int(e["episodeNumber"]) for e in all_eps if int(e.get("seasonNumber") or 0) == int(rel_season)), default=0)
     k = int(eps[0].get("episode") or 0)
     return bool(n and k and int(rel_ep) == n + k)
