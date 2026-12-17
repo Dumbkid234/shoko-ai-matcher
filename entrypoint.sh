@@ -84,6 +84,15 @@ PY
   LLAMA_SUP_PID=$!
   export LLM_OPENAI_URL="${LLM_OPENAI_URL:-http://127.0.0.1:${LLAMA_PORT:-8081}}"
   export LLM_OPENAI_MODEL="${LLM_OPENAI_MODEL:-$(basename "$LLAMA_MODEL" .gguf)}"
+  if [ -f "$LLAMA_MODEL" ]; then
+    for _ in $(seq 1 90); do
+      if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${LLAMA_PORT:-8081}/health', timeout=2)" 2>/dev/null; then
+        echo "[entrypoint] llama.cpp server is ready"
+        break
+      fi
+      sleep 2
+    done
+  fi
 fi
 
 echo "[entrypoint] Starting Shoko AI Matcher..."

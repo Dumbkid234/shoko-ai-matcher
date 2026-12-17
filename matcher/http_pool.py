@@ -197,9 +197,12 @@ def http_json(method, url, headers=None, payload=None, timeout=60):
         except Exception as e:
             if str(e).startswith("HTTP 4"):
                 raise   # a bad request is ours to fix, not a reason to switch models
-            # server down or restarting: Ollama answers for the next 5 minutes
-            _openai_down["until"] = time.time() + 300
-            print(f"[WARN] {config.LLM_OPENAI_URL} unavailable ({type(e).__name__}); using Ollama for 5 minutes")
+            # Server down or restarting: Ollama answers meanwhile. The bundled server (localhost) only needs ~35 s to
+            # load after a container start, so it is tried again after a minute; an outside server after 5 minutes
+            local = "://127.0.0.1" in config.LLM_OPENAI_URL or "://localhost" in config.LLM_OPENAI_URL
+            wait_s = 60 if local else 300
+            _openai_down["until"] = time.time() + wait_s
+            print(f"[WARN] {config.LLM_OPENAI_URL} unavailable ({str(e)[:120]}); using Ollama for {wait_s} s")
     hdrs = {"Accept": "application/json"}
     if headers:
         hdrs.update(headers)
