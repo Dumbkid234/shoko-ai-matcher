@@ -1162,7 +1162,9 @@ def clean_stale_blocked():
         by_dl.setdefault(x.get("downloadId") or x["id"], []).append(x)
     now, removed = time.time(), 0
     for dl, rows in by_dl.items():
-        if any(r.get("trackedDownloadState") != "importBlocked" for r in rows):
+        nothing = all(r.get("trackedDownloadState") == "importPending" and "no files found are eligible" in
+                      " ".join(m for st in r.get("statusMessages") or [] for m in st.get("messages") or []).lower() for r in rows)
+        if not nothing and any(r.get("trackedDownloadState") != "importBlocked" for r in rows):
             continue
         if rows[0].get("seriesId") and isinstance(dl, str):
             try:
@@ -1287,8 +1289,9 @@ def import_blocked_regular():
             done += _remove_queue(r0, blocklist=False, why="a second copy of a download already being imported for the same episodes")
             continue
         msgs = " ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
+        grabbed_specials = {i for i, e in eps.items() if int(e.get("seasonNumber") or 0) == 0 and not e.get("hasFile")}
         eps = {i: e for i, e in eps.items() if int(e.get("seasonNumber") or 0) > 0}   # specials have their own fix
-        if (not eps or all(e.get("hasFile") for e in eps.values())
+        if ((not eps and not grabbed_specials) or (all(e.get("hasFile") for e in eps.values()) and not grabbed_specials)
                 or _RE_NO_IMPORT.search(msgs) or _RE_COUR.search(r0.get("title") or "")):
             continue
         verdict = _release_is_series(r0, series_cache)
@@ -1313,7 +1316,15 @@ def import_blocked_regular():
         for v in vids:
             ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}
             if any(int(e.get("seasonNumber") or 0) == 0 for e in v.get("episodes") or []):
-                continue   # a special inside a season pack: left for the specials fix
+                # a special inside a season pack: only when Sonarr reads it as exactly one special that it grabbed
+                # this download for, still empty; any other special is left for the specials fix
+                if len(ids) == 1 and ids <= grabbed_specials and not ids & (used | claimed):
+                    used |= ids
+                    qual = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else r0.get("quality")
+                    plan.append({"path": v["path"], "seriesId": int(r0["seriesId"]), "episodeIds": sorted(ids), "quality": qual,
+                                 "languages": v.get("languages") or r0.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "",
+                                 "downloadId": dl, "indexerFlags": 0})
+                continue
             if ids and not ids <= set(eps):
                 if all(e.get("hasFile") for e in v.get("episodes") or []):
                     continue   # a pack file for an episode another download already filled
