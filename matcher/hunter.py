@@ -1344,7 +1344,10 @@ def import_blocked_regular():
             if any(int(e.get("seasonNumber") or 0) == 0 for e in v.get("episodes") or []):
                 # a special inside a season pack: only when Sonarr reads it as exactly one special that it grabbed
                 # this download for, still empty; any other special is left for the specials fix
-                if len(ids) == 1 and ids <= grabbed_specials and not ids & (used | claimed):
+                regular = sorted(int(x.get("size") or 0) for x in vids if not any(int(e.get("seasonNumber") or 0) == 0 for e in x.get("episodes") or []))
+                tiny = bool(regular) and int(v.get("size") or 0) < 0.25 * regular[len(regular) // 2]
+                # an opening/ending video ('Magi - NCOP', 170 MB beside 1 GB episodes) is never the special
+                if len(ids) == 1 and ids <= grabbed_specials and not ids & (used | claimed) and not tiny:
                     used |= ids
                     qual = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else r0.get("quality")
                     plan.append({"path": v["path"], "seriesId": int(r0["seriesId"]), "episodeIds": sorted(ids), "quality": qual,
