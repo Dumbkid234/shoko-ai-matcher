@@ -17,7 +17,7 @@ import re as _re
 import time
 import urllib.parse
 
-from . import audit, clients, config, db, http_pool, mappings, parser
+from . import audit, clients, config, db, http_pool, llm_agent, mappings, parser
 
 SEARCH_BUDGET = 20            # Prowlarr searches per run (each one queries every enabled indexer)
 MIN_HOURS_BETWEEN_RUNS = 12
@@ -1199,6 +1199,21 @@ _RE_TECH = _re.compile(r"(?i)\b(?:\d{3,4}p|web[\s._-]?(?:dl|rip)|blu[\s._-]?ray|
                        r"dual|audio|multi|subs?|cr|nf|amzn|dsnp|hmax|vrv|repack|proper|10[\s._-]?bit)\b.*$")
 
 
+def _season_overview(ser):
+    """'S1 2012 Messenger of Iscandar; S2 2017 AD 2202...; S4 2024 Fire the Starting Gun...' for the model."""
+    sid = int(ser.get("id") or 0)
+    if "_seasons" not in ser:
+        try:
+            E = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=30) or []
+        except Exception:
+            E = []
+        first = {}
+        for e in sorted(E, key=lambda e: (e["seasonNumber"], e["episodeNumber"])):
+            first.setdefault(e["seasonNumber"], e)
+        ser["_seasons"] = "; ".join(f"S{n} {str(e.get('airDate') or '?')[:4]} '{(e.get('title') or '')[:45]}'" for n, e in sorted(first.items()) if n > 0)[:900]
+    return ser["_seasons"]
+
+
 def _release_is_series(rec, cache):
     """For a download Sonarr matched only through its grab history: does the release's own name say this show?
     'same' when every word of the show name it carries is in the series' titles (and an episode title it carries
@@ -1232,7 +1247,18 @@ def _release_is_series(rec, cache):
     # spelling variants ('Bungou' / 'Bungo') are the same word
     extra = {w for w in words - known if not any(difflib.SequenceMatcher(None, w, k).ratio() >= 0.8 for k in known)}
     if extra:
-        return "other"
+        # extra words can be another show ('Getter Robo Arc'), a later season TVDB files under this show ('Rebel 3199'
+        # is Star Blazers 2199 S4), or an uploader's tag ('meow meow - Kokoro Connect'): the model decides, with the
+        # show's seasons in front of it; no verdict (GPU busy, unsure) leaves the download alone
+        ep = rec.get("episode") or {}
+        try:
+            eps = [{"season": ep.get("seasonNumber"), "episode": ep.get("episodeNumber"), "title": ep.get("title")}] if ep else None
+            sev, why = llm_agent.verify_suspicious_queue_grab("sonarr", rel, ser.get("title") or "", target_year=ser.get("year"),
+                                                              tlbl=f"S{int(ep.get('seasonNumber') or 0):02d}E{int(ep.get('episodeNumber') or 0):02d}",
+                                                              episodes=eps, seasons=_season_overview(ser), wait=False)
+        except Exception:
+            sev = ""
+        return "other" if sev else ""
     if words - known:
         return ""
     m = _RE_EP_TITLE.search(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel))

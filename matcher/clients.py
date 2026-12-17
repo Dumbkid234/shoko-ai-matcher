@@ -778,8 +778,11 @@ def shoko_mediainfo(file_id, cache=None):
             subs = mi.get("Text") or []
             alangs = [str(a.get("LanguageCode") or a.get("Language") or "").lower() for a in auds if a.get("LanguageCode") or a.get("Language")]
             slangs = [str(s.get("LanguageCode") or s.get("Language") or "").lower() for s in subs if s.get("LanguageCode") or s.get("Language")]
+            dur_g, dur_v = _parse_dur_min(gen.get("Duration") or mi.get("Duration")), _parse_dur_min(v0.get("Duration"))
+            if isinstance(dur_g, (int, float)) and isinstance(dur_v, (int, float)) and dur_v > 0 and dur_g > 1.5 * dur_v:
+                dur_g = dur_v   # a broken container header (600 min for a 24 min episode): the video stream knows better
             return {
-                "duration_min": _parse_dur_min(gen.get("Duration") or mi.get("Duration")),
+                "duration_min": dur_g,
                 "width": v0.get("Width"), "height": v0.get("Height"),
                 "audio_count": len(auds), "audio_langs": sorted(set(alangs))[:6],
                 "sub_langs": sorted(set(slangs))[:6],

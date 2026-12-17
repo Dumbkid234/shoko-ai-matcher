@@ -619,7 +619,15 @@ def scan_arr_queues():
                     tlbl = f"{title} ({parent.get('year') or '?'})"
 
                 if not sev and parent and rel:
-                    sev, rsn = llm_agent.verify_suspicious_queue_grab(arr_type, rel, title, target_year=parent.get("year"), tlbl=tlbl, episodes=eps if arr_type == "sonarr" else None)
+                    seasons = None
+                    if arr_type == "sonarr" and parent.get("id"):
+                        try:
+                            from . import hunter as _h
+                            seasons = _h._season_overview(dict(parent))
+                        except Exception:
+                            seasons = None
+                    sev, rsn = llm_agent.verify_suspicious_queue_grab(arr_type, rel, title, target_year=parent.get("year"), tlbl=tlbl,
+                                                                      episodes=eps if arr_type == "sonarr" else None, seasons=seasons)
 
                 if sev:
                     akey = f"grab:{arr_type}:{dl_id or parser.norm_title(rel)[:60]}"
@@ -890,7 +898,10 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
                                 severity = "blatant"
                             reasons.append(f"Shoko ED2K ({shoko_ep['type']} {shoko_ep['number']} '{shoko_ep['title']}') maps via AniBridge to S{es0:02d}E{ee0:02d}, disagreeing with Sonarr S{s_arr:02d}E{e_arr:02d} ('{aep.get('title')}')")
 
-    if reasons and arr_type == "sonarr" and shoko_ep and arr_hint.get("sonarr_series_id"):
+    if reasons and shoko_ep and str(shoko_ep.get("type") or "").lower() in ("credits", "trailer", "parody"):
+        reasons.append(f"The file is an {'opening/ending video' if str(shoko_ep.get('type')).lower() == 'credits' else str(shoko_ep.get('type')).lower()} "
+                       f"('{shoko_ep.get('title')}'), not an episode: no slot should hold it")
+    elif reasons and arr_type == "sonarr" and shoko_ep and arr_hint.get("sonarr_series_id"):
         real_slot = arr_idx.find_matching_sonarr_slot(arr_hint["sonarr_series_id"], shoko_ep, expected_tvdb_slots=expected_tvdb_slots)
         aep0 = (arr_hint.get("episodes") or [{}])[0]
         if real_slot and (real_slot.get("seasonNumber") != aep0.get("season") or real_slot.get("episodeNumber") != aep0.get("episode")):

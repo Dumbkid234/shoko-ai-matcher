@@ -245,12 +245,23 @@ _SEED_LESSONS = [
      "A sequel or remake whose name adds words to the show's title (Arc, Kai, Crisis, Brotherhood, 2nd Stage) is a different show."),
     ("grab", "'SAINT SEIYA Knights of the Zodiac S03E06 Absolute Zero' grabbed for 'Saint Seiya' (1986) S03E06 'Excalibur!'", "wrong",
      "Same franchise, different adaptation: the release's episode title doesn't match the target episode's title."),
-    ("grab", "'Yamato yo Towa ni - Rebel 3199 - 03' grabbed for 'Star Blazers 2199'", "wrong",
-     "A different number in the title (3199 vs 2199) is a different series of the franchise."),
+    ("grab", "'Yamato yo Towa ni - Rebel 3199 - 03' grabbed for 'Star Blazers 2199' S04E03", "right",
+     "TVDB keeps a franchise's sequels as later seasons of one show: Star Blazers 2199 holds 2202 (S2), 2205 (S3) and 3199 (S4). "
+     "A sequel's name is right when the target is a later season that aired when the sequel did."),
+    ("grab", "'Saint Seiya The Lost Canvas - 15' grabbed for 'Saint Seiya' S08E02 'The Lost Canvas: ...'", "right",
+     "Saint Seiya's TVDB entry has Hades, The Lost Canvas, Omega, Soul of Gold and Saintia Sho as seasons 4-12: a spin-off name is "
+     "right when the target season's episodes carry that name or aired with it."),
     ("grab", "'[Some-Stuffs] Pocket Monsters (2023) 152' (Japanese only) for a Pokémon episode on a dub-or-dual profile", "wrong",
      "When the profile asks for a dub or dual audio, a Japanese-only release is never acceptable, even as a stopgap."),
     ("grab", "'Ookiku Furikabutte - 02 (BD 1080P)' grabbed for 'Big Windup!' S01E02", "right",
      "The romaji title of the same show (Ookiku Furikabutte = Big Windup!) is the same show."),
+    ("grab", "'meow meow - Kokoro Connect (2012) - S00E01' grabbed for 'Kokoro Connect' S00E01", "right",
+     "Words before the show's name ('meow meow -', '[Group]') are the uploader's tag, not part of the title."),
+    ("match", "'Solo Leveling (2024) - S00E01 - How to Get Stronger' (a recap special) linked to Episode 4 'I've Gotta Get Stronger'", "wrong",
+     "Sharing a word or two with an episode's title doesn't make a file that episode: a special/recap (S00, short, different title) "
+     "goes to the matching special (S/O type), never to a regular episode that already has a file."),
+    ("match", "a 2-minute file Sonarr filed as a special, whose hash Shoko identifies as 'Credits 3 - Opening 2'", "wrong",
+     "Openings, endings and trailers (AniDB types C and T) are never an episode or a special; such a file in an episode slot is a wrong grab."),
 ]
 
 
@@ -266,8 +277,13 @@ _SEEDED = []
 
 def _ensure_seed(c):
     if not _SEEDED:
+        # seeds are kept in step with the code: a seed taken out or corrected here is gone from the store too
+        keep = {(d, ex) for d, ex, _, _ in _SEED_LESSONS}
+        for r in c.execute("SELECT id, domain, example FROM llm_lessons WHERE source='seed'").fetchall():
+            if (r["domain"], r["example"]) not in keep:
+                c.execute("DELETE FROM llm_lessons WHERE id=?", (r["id"],))
         for d, ex, v, why in _SEED_LESSONS:
-            c.execute("INSERT OR IGNORE INTO llm_lessons (domain, example, verdict, why, source) VALUES (?,?,?,?, 'seed')", (d, ex, v, why))
+            c.execute("INSERT OR REPLACE INTO llm_lessons (domain, example, verdict, why, source) VALUES (?,?,?,?, 'seed')", (d, ex, v, why))
         _SEEDED.append(1)
 
 
@@ -333,7 +349,7 @@ def _episode_title_fact(rel, episodes):
             + (" — a different episode title, so this is another adaptation or another episode.\n" if not shared else ".\n"))
 
 
-def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl="", episodes=None):
+def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl="", episodes=None, seasons=None, wait=True):
     # LLM Pre-Grab Semantic Guard: catch wrong movies / S00 specials / low-overlap grabs while downloading
     ckey = (arr_type, rel[:140], tlbl[:80])
     with _QUEUE_LLM_LOCK:
@@ -344,6 +360,12 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
             or _extra_show_words(rel, title)):
         return "", ""
     res = ("", "")
+    if not wait:
+        try:
+            if clients.check_jellyfin_vram(force=False)[0] >= config.VRAM_PAUSE_MB:
+                return "", ""   # the GPU is Jellyfin's right now: no verdict (not cached), asked again later
+        except Exception:
+            pass
     try:
         clients.wait_for_vram_budget()
         al_hits = clients.anilist_search(title, mappings.MAPPINGS)[:3] if arr_type == "radarr" else []
@@ -352,13 +374,15 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
             "Flag match=false ONLY when strongly sure it is the WRONG movie/OVA/special/show (e.g. Memory Snow grabbed for Frozen Bond, recap/PV instead of movie).\n"
             "Allow Japanese/romaji titles, fansub tags, Dual Audio, BD/WEB tags.\n"
             "A sequel, remake, spin-off or film of the franchise (extra words in the show name: Arc, Infinity, Kai, Crisis, "
-            "a different number, 'The Movie') is the WRONG show for the original series' episode.\n"
+            "a different number, 'The Movie') is the WRONG show for the original series' episode - UNLESS the target slot is a later "
+            "season of the same TVDB show that is that sequel (see TARGET SHOW'S SEASONS: years and episode titles tell).\n"
             "If the torrent name carries an episode title, compare it with TARGET EPISODE TITLES: if they share no meaning "
             "(different words, different events), it is another adaptation or another episode -> match=false.\n"
             + lessons_for("grab", f"{rel} {title}") +
             f"APP: {arr_type} | TARGET: {title} ({target_year or '?'}) | SLOT: {tlbl}\n"
             + (f"TARGET EPISODE TITLES: {'; '.join(str(e.get('title') or '') for e in (episodes or [])[:4])}\n" if episodes else "")
             + _episode_title_fact(rel, episodes)
+            + (f"TARGET SHOW'S SEASONS ON TVDB (a later season can be a sequel/spin-off under its own name): {seasons}\n" if seasons else "")
             + f"TORRENT: {rel}\nANILIST: {json.dumps(al_hits, ensure_ascii=False)[:800]}\n"
             'Respond ONLY with JSON: {"match": true|false, "confidence": 0-100, "reason": "1 concise sentence"}'
         )
