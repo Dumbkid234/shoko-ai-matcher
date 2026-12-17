@@ -12,7 +12,7 @@ greyscale/sepia or recoloured copy of the same layout doesn't count):
 
 Title logos: a copy with a logo or a credits banner scores low on the whole poster (0.74-0.89) though it's the same
 artwork. A second, trimmed comparison leaves out the quarter of the grid where the two disagree most: the same
-artwork keeps 0.94+ there, different artwork stays under ~0.89, so such a copy counts as the same artwork.
+artwork keeps 0.95+ there, different artwork stays under ~0.89, so such a copy counts as the same artwork.
 
 Text: TMDB tags posters that carry a title logo with the logo's language (ja/en/zh...); untagged ones are clean
 artwork. A textless copy always wins; one with a logo is only used when no clean copy of the same art exists, and is
@@ -35,7 +35,7 @@ import uuid
 from . import config, db, http_pool, imgsig
 
 AUTO_SIM, REVIEW_SIM, MIN_GAIN = 0.90, 0.72, 1.5
-TRIM_SAME, TRIM_MIN_LUMA = 0.94, 0.70   # logo-tolerant 'same artwork' (imgsig._trimmed)
+TRIM_SAME, TRIM_MIN_LUMA = 0.95, 0.70   # logo-tolerant 'same artwork' (imgsig._trimmed)
 BATCH = int(os.environ.get("POSTER_BATCH", "400"))      # series checked per run (oldest checks first)
 RECHECK_DAYS = 30
 _last = {"ran_at": None, "summary": None}
@@ -167,7 +167,7 @@ def assess(sid, aid=None, v6_hint=None, ours=None):
             if (sim < AUTO_SIM and det.get("trim", 0) >= TRIM_SAME and det.get("luma", 0) >= TRIM_MIN_LUMA
                     and not det.get("colour_mismatch")):
                 # the same artwork with a title logo / credit banner on one copy: those cells disagree, the rest
-                # matches (calibrated on the library: same art 0.94-0.99 trimmed, different art at most ~0.89)
+                # matches (calibrated on the library: same art 0.95-0.99 trimmed, different art at most ~0.89; 0.94-0.95 stays for review)
                 sim = round(max(sim, det["trim"] - 0.04), 3)
             w, h = c.get("w"), c.get("h")
             if c.get("upload") and not w:            # AniList: real size of the cover that would be uploaded
