@@ -7,7 +7,7 @@ import threading
 import time
 import urllib.parse
 
-from . import audit, clients, config, db, http_pool, jobs, mappings, parser, telemetry
+from . import audit, clients, config, db, http_pool, jobs, llm_agent, mappings, parser, telemetry
 
 _wh_lock = threading.Lock()
 _wh_state = {"thread": None, "files": {}, "label": "arr", "last_ts": 0.0, "fallback_wait": config.WEBHOOK_DELAY_SEC, "queued": False}
@@ -603,6 +603,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         f"ANILIST PRELOAD: {json.dumps(anilist_hits[:5], ensure_ascii=False) if anilist_hits else 'None'}\n"
         f"GLOBAL_UNADDED_ANIDB: {json.dumps(global_unadded[:12], ensure_ascii=False)}\n"
         f"SIBLING FILES IN SAME FOLDER: {json.dumps(sib_lines, ensure_ascii=False) if sib_lines else 'None'}\n"
+        + llm_agent.lessons_for("match", f"{filename} {' '.join(str(x.get('name') or '') for x in initial_series[:3] if isinstance(x, dict))}") +
         f"LOCAL SERIES CANDIDATES: {json.dumps(initial_series[:12], ensure_ascii=False)}\n\n"
         f"PRELOADED LOCAL EPISODES:\n" + ("\n\n".join(preloaded) if preloaded else "None")
     )
@@ -1101,6 +1102,28 @@ def schedule_webhook_scan(source_label="arr", delay_sec=None, filenames=None):
         config.set_state(stage="webhook", cur=0, total=0, op_started=time.time(), sub=source_label, progress=f"Webhook ({source_label}) received — waiting for Shoko hash...")
 
 
+def _stale_duplicate_proposals():
+    """Pending proposals held back as '[DUPLICATE — episode already has a file]' whose episode no longer has any
+    file (the other copy was deleted or moved to Radarr): matched again, without the stale penalty. -> {file_id}"""
+    out = set()
+    try:
+        with db.db_conn() as c:
+            rows = [dict(r) for r in c.execute("SELECT file_id, episode_ids_json FROM proposals WHERE status='pending' AND reason LIKE '[DUPLICATE%'")]
+        for r in rows[:60]:
+            eids = json.loads(r["episode_ids_json"] or "[]")
+            if not eids:
+                continue
+            others = 0
+            for eid in eids:
+                ep = http_pool.shoko_req("GET", f"/api/v3/Episode/{int(eid)}?includeFiles=true", timeout=20) or {}
+                others += sum(1 for f in ep.get("Files") or [] if int(f.get("ID") or 0) != int(r["file_id"]))
+            if not others:
+                out.add(int(r["file_id"]))
+    except Exception as ex:
+        print(f"[WARN] stale duplicate check: {ex}")
+    return out
+
+
 def run_scan(force_rescan_pending=False):
     if not config.scan_lock.acquire(blocking=False):
         return False
@@ -1179,6 +1202,7 @@ def run_scan(force_rescan_pending=False):
             existing = {r["file_id"]: r["status"] for r in c.execute("SELECT file_id, status FROM proposals")}
             dumped_ids = {r["file_id"] for r in c.execute("SELECT file_id FROM avdump_log")}
 
+        stale_dups = _stale_duplicate_proposals()
         active_ids, to_process = set(), []
         for f in files:
             fid = int(f["ID"])
@@ -1186,7 +1210,7 @@ def run_scan(force_rescan_pending=False):
             st = existing.get(fid)
             if st in ("approved", "ignored", "anidb_upgraded"):
                 continue
-            if st == "pending" and not force_rescan_pending:
+            if st == "pending" and not force_rescan_pending and fid not in stale_dups:
                 continue
             locs = f.get("Locations") or []
             rel_path = (locs[0].get("RelativePath") or locs[0].get("AbsolutePath") or f"File#{fid}") if locs else f"File#{fid}"
