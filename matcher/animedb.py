@@ -177,7 +177,9 @@ def related_titles(anidb_id=None, mal_id=None):
                 continue
             r = c.execute(f"SELECT title, type, year FROM manami WHERE {col}=? LIMIT 1", (int(val),)).fetchone()
             if r:
-                out.append(f"{r['title']} ({r['type'] or '?'}, {r['year'] or '?'})")
+                t = f"{r['title']} ({r['type'] or '?'}, {r['year'] or '?'})"
+                if t not in out:
+                    out.append(t)
     return out[:15]
 
 

@@ -606,6 +606,31 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
     except Exception:
         pass
 
+    # Entries of the same show whose episode length fits this file (Summer Pockets 'Omnibus 01-04', 84-88 min each,
+    # are the 4-part 'Summer Pockets Movie', AniDB 19596, not the 23-min TV episodes the names point at)
+    length_fit = []
+    try:
+        fmin = float((mi or {}).get("duration_min") or 0)
+        if fmin >= 15:
+            names = [str(x.get("name") or "") for x in initial_series[:3] if isinstance(x, dict)]
+            top = rel_path.replace("\\", "/").strip("/").split("/")[0]
+            names.append(re.sub(r"\s*[\[(].*$", "", top))
+            seen = set()
+            for nm in names:
+                for h in animedb.lookup_title(nm):
+                    em, aid = h.get("episode_minutes"), h.get("anidb_id")
+                    if aid and em and aid not in seen and abs(em - fmin) <= max(4, 0.15 * fmin):
+                        seen.add(aid)
+                        length_fit.append(h)
+                        local = clients.shoko_by_anidb(aid, cache=cache)
+                        if local:
+                            valid_series[local["series_id"]] = local["name"]
+                            h["shoko_series_id"] = local["series_id"]
+                        else:
+                            valid_anidb[int(aid)] = h.get("title") or f"AniDB #{aid}"
+    except Exception as ex:
+        print(f"[WARN] length-fit lookup failed: {ex}")
+
     user_msg = (
         f"FILE_ID: {file_id}\nREL_PATH: {rel_path}\nFILENAME: {filename}\n"
         f"PARSED_FILENAME: {json.dumps(parsed_fn, ensure_ascii=False)}\n"
@@ -615,6 +640,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         f"ANILIST PRELOAD: {json.dumps(anilist_hits[:5], ensure_ascii=False) if anilist_hits else 'None'}\n"
         f"GLOBAL_UNADDED_ANIDB: {json.dumps(global_unadded[:12], ensure_ascii=False)}\n"
         f"SIBLING FILES IN SAME FOLDER: {json.dumps(sib_lines, ensure_ascii=False) if sib_lines else 'None'}\n"
+        + (f"SAME-SHOW ENTRIES WHOSE EPISODE LENGTH FITS THIS {round(float(mi.get('duration_min')))}-MIN FILE (anime-offline-database; a recap/omnibus/film cut is usually one of these, not a TV episode; import it with import_anidb_series if it isn't local): {json.dumps(length_fit, ensure_ascii=False)}\n" if length_fit else "")
         + llm_agent.lessons_for("match", f"{filename} {' '.join(str(x.get('name') or '') for x in initial_series[:3] if isinstance(x, dict))}") +
         f"LOCAL SERIES CANDIDATES: {json.dumps(initial_series[:12], ensure_ascii=False)}\n\n"
         f"PRELOADED LOCAL EPISODES:\n" + ("\n\n".join(preloaded) if preloaded else "None")
