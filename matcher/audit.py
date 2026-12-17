@@ -2614,7 +2614,10 @@ def _audit_duplicate_episode_groups(ep_groups, arr_idx, mapping_idx, cache, igno
             is_complete_movie_split = False
             if shoko_ep and parser.norm_title(shoko_ep.get("title") or "") == "complete movie" and all(x["atype"] == "sonarr" for x in good):
                 slots = {(int(((x["ah"].get("episodes") or [{}])[0]).get("season") or 0), int(((x["ah"].get("episodes") or [{}])[0]).get("episode") or 0)) for x in good}
-                if len(slots) == len(good) and len({s for s, _ in slots}) == 1:
+                # the parts in one season, plus at most the full film in Specials (Burn the Witch: S01E01-03 are the
+                # three parts of AniDB's 'Complete Movie' and S00E02 is the film cut of all three)
+                regular = {s for s, _ in slots if s > 0}
+                if len(slots) == len(good) and len(regular) <= 1 and sum(1 for s, _ in slots if s == 0) <= 1:
                     is_complete_movie_split = True
             if not is_complete_movie_split:
                 # Best slot match first (Violet Evergarden: S01E13 must beat a bigger S00 movie file), then size
