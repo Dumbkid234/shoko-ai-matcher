@@ -312,6 +312,26 @@ def _extra_show_words(rel, title):
     return bool(extra)
 
 
+_RE_EP_TAIL = re.compile(r"(?i)\bS\d{1,2}E\d{1,4}\b[\s._-]+(.+)$")
+_RE_EP_TECH = re.compile(r"(?i)\b(?:\d{3,4}p|web[\s._-]?(?:dl|rip)|blu[\s._-]?ray|bd(?:rip)?|remux|hevc|avc|[xh][\s._]?26[45]|aac|ddp?|flac|"
+                         r"opus|dual|multi|cr|nf|amzn|dsnp|vrv|repack|proper)\b.*$")
+
+
+def _episode_title_fact(rel, episodes):
+    """A small model misses that 'The Black Saints' isn't 'The Fearful Poseidon': give it the comparison as a fact."""
+    m = _RE_EP_TAIL.search(re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel or "").replace(".", " "))
+    if not m or not episodes:
+        return ""
+    got = _RE_EP_TECH.sub("", m.group(1)).strip(" -_")
+    gw = {w for w in parser.norm_title(got).split() if len(w) >= 3}
+    if len(gw) < 2:
+        return ""
+    tw = set().union(*[{w for w in parser.norm_title(str(e.get("title") or "")).split() if len(w) >= 3} for e in episodes])
+    shared = gw & tw
+    return (f"FACT: the torrent names its episode '{got}'; it shares {len(shared)} word(s) with the target episode title(s)"
+            + (" — a different episode title, so this is another adaptation or another episode.\n" if not shared else ".\n"))
+
+
 def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl="", episodes=None):
     # LLM Pre-Grab Semantic Guard: catch wrong movies / S00 specials / low-overlap grabs while downloading
     ckey = (arr_type, rel[:140], tlbl[:80])
@@ -337,6 +357,7 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
             + lessons_for("grab", f"{rel} {title}") +
             f"APP: {arr_type} | TARGET: {title} ({target_year or '?'}) | SLOT: {tlbl}\n"
             + (f"TARGET EPISODE TITLES: {'; '.join(str(e.get('title') or '') for e in (episodes or [])[:4])}\n" if episodes else "")
+            + _episode_title_fact(rel, episodes)
             + f"TORRENT: {rel}\nANILIST: {json.dumps(al_hits, ensure_ascii=False)[:800]}\n"
             'Respond ONLY with JSON: {"match": true|false, "confidence": 0-100, "reason": "1 concise sentence"}'
         )
