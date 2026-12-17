@@ -3,11 +3,14 @@ set -euo pipefail
 
 OLLAMA_PID=""
 APP_PID=""
+LLAMA_SUP_PID=""
 
 cleanup() {
   echo "[entrypoint] Shutting down cleanly..."
   [ -n "$APP_PID" ] && kill -TERM "$APP_PID" 2>/dev/null || true
   [ -n "$OLLAMA_PID" ] && kill -TERM "$OLLAMA_PID" 2>/dev/null || true
+  [ -n "$LLAMA_SUP_PID" ] && kill -TERM "$LLAMA_SUP_PID" 2>/dev/null || true
+  pkill -TERM -f /opt/llama-cpp/llama-server 2>/dev/null || true
   wait || true
 }
 trap cleanup SIGTERM SIGINT
@@ -38,6 +41,50 @@ case "$OLLAMA_URL" in
     echo "[entrypoint] Using external Ollama at $OLLAMA_URL (bundled Ollama skipped)"
     ;;
 esac
+
+# Bundled llama.cpp server (optional): a GGUF model in /models, e.g. a mixture-of-experts model split across GPU and CPU.
+# The matcher sends its AI calls here and falls back to Ollama whenever this server is down.
+LLAMA_MODEL="${LLAMA_MODEL:-}"
+if [ -n "$LLAMA_MODEL" ]; then
+  if [ ! -f "$LLAMA_MODEL" ] && [ -n "${LLAMA_MODEL_URL:-}" ]; then
+    echo "[entrypoint] Downloading $(basename "$LLAMA_MODEL") (resumable) in the background..."
+  fi
+  (
+    while true; do
+      if [ ! -f "$LLAMA_MODEL" ]; then
+        if [ -n "${LLAMA_MODEL_URL:-}" ]; then
+          python3 - "$LLAMA_MODEL_URL" "$LLAMA_MODEL" <<'PY' || echo "[WARN] llama.cpp model download failed; retrying in 10 minutes"
+import os, sys, urllib.request
+url, dst = sys.argv[1], sys.argv[2]
+os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+part = dst + ".part"
+have = os.path.getsize(part) if os.path.exists(part) else 0
+req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+with urllib.request.urlopen(req, timeout=60) as r, open(part, "ab" if have and r.status == 206 else "wb") as f:
+    while True:
+        b = r.read(8 << 20)
+        if not b:
+            break
+        f.write(b)
+os.replace(part, dst)
+print(f"[entrypoint] Downloaded {dst}")
+PY
+        fi
+        [ -f "$LLAMA_MODEL" ] || { sleep 600; continue; }
+      fi
+      echo "[entrypoint] Starting bundled llama.cpp server: $(basename "$LLAMA_MODEL") on 127.0.0.1:${LLAMA_PORT:-8081}"
+      # shellcheck disable=SC2086
+      LD_LIBRARY_PATH=/opt/llama-cpp:/usr/lib/ollama/cuda_v12 /opt/llama-cpp/llama-server -m "$LLAMA_MODEL" \
+        --alias "$(basename "$LLAMA_MODEL" .gguf)" --jinja --gpu-layers 99 --parallel 1 \
+        --host 127.0.0.1 --port "${LLAMA_PORT:-8081}" ${LLAMA_ARGS:-} > /tmp/llama-server.log 2>&1 || true
+      echo "[WARN] llama.cpp server stopped (see /tmp/llama-server.log); restarting in 15 s"
+      sleep 15
+    done
+  ) &
+  LLAMA_SUP_PID=$!
+  export LLM_OPENAI_URL="${LLM_OPENAI_URL:-http://127.0.0.1:${LLAMA_PORT:-8081}}"
+  export LLM_OPENAI_MODEL="${LLM_OPENAI_MODEL:-$(basename "$LLAMA_MODEL" .gguf)}"
+fi
 
 echo "[entrypoint] Starting Shoko AI Matcher..."
 python3 /app/app.py &

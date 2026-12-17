@@ -1372,6 +1372,9 @@ def big_model_wanted():
 def _pick_model():
     """The reasoning model (with thinking) when you switched it on and RAM allows; else the fast matcher model."""
     from . import clients
+    if config.LLM_OPENAI_URL and time.time() >= http_pool._openai_down["until"]:
+        # one llama.cpp model answers everything; 'reasoning' just turns its thinking on
+        return (config.LLM_OPENAI_MODEL, True, "llama.cpp model with thinking") if big_model_wanted() else (config.LLM_OPENAI_MODEL, False, "llama.cpp model")
     if big_model_wanted():
         ok, why = clients.reason_model_ok()
         if not ok:   # give memory a moment to free up (a transcode or scan finishing), then fall back

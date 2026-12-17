@@ -1,3 +1,7 @@
+# llama.cpp's CUDA server, pinned to the build tested with Qwen3.6-35B-A3B (Dec 2026). Its CUDA 12.8 runtime libraries
+# come from Ollama's image (/usr/lib/ollama/cuda_v12); NCCL and libgomp are taken from the llama.cpp image.
+FROM ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:bd2da299042a1d169a7ca237a2a87b99473ee18829c44900518c62cdcde19772 AS llamacpp
+
 FROM ollama/ollama:latest
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -11,11 +15,19 @@ ENV DEBIAN_FRONTEND=noninteractive \
     OLLAMA_KEEP_ALIVE=2m \
     OLLAMA_GPU_OVERHEAD=1610612736 \
     AUTO_PULL_MODEL=true \
+    LLAMA_MODEL= \
+    LLAMA_MODEL_URL= \
+    LLAMA_PORT=8081 \
+    LLAMA_ARGS="--n-cpu-moe 40 --ctx-size 32768 -b 2048 -ub 512 --flash-attn on --threads 16" \
     PORT=8766
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends python3 ca-certificates && \
     rm -rf /var/lib/apt/lists/*
+
+COPY --from=llamacpp /app /opt/llama-cpp
+COPY --from=llamacpp /lib/x86_64-linux-gnu/libnccl.so.2.25.1 /opt/llama-cpp/libnccl.so.2
+COPY --from=llamacpp /lib/x86_64-linux-gnu/libgomp.so.1.0.0 /opt/llama-cpp/libgomp.so.1
 
 WORKDIR /app
 COPY app.py /app/app.py
@@ -23,7 +35,7 @@ COPY matcher /app/matcher
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && python3 -m compileall -q /app
 
-VOLUME ["/data", "/root/.ollama"]
+VOLUME ["/data", "/root/.ollama", "/models"]
 EXPOSE 8766
 
 ENTRYPOINT ["/entrypoint.sh"]
