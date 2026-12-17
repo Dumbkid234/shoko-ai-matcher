@@ -323,6 +323,12 @@ def decide(rows_ev):
         return ("dismiss_alt_order", 90, f"[Evidence] False alarm: {w.split(': ', 1)[1]}. Keep the file.", {})
     if all(is_date_only(r, ev) for r, ev, _, _ in post):
         return ("dismiss_alt_order", 92, "[Evidence] Only the air date differs: the episode number matches and the runtime fits, so the file is in the right slot.", {})
+    # A file that is right for an EMPTY slot elsewhere in the same show is misplaced, not wrong: move it.
+    # Checked before deleting (Cheat Skill: the TV special sat in S01E01 while S00E01 was empty; the hash and
+    # runtime "wrong" signals only prove it isn't S01E01).
+    empty_moves = [x for x in post if x[1].get("target_state") == "empty"]
+    if empty_moves and len(empty_moves) == len(post):
+        return ("remap_show", 88, f"[Evidence] {empty_moves[0][1]['target_slot']} is empty and this file belongs there: move it (remap), don't delete it. Then re-search the slot it leaves.", {"remap": True})
     targets = [x for x in post if x[0].get("arr_file_id")]
     if 1 <= len(targets) <= 3 and all(delete_allowed(x[2]) for x in targets):
         numbering = [w for x in targets for w in x[3] if w.startswith("numbering")]
@@ -336,9 +342,6 @@ def decide(rows_ev):
         if targets[0][0].get("arr_type") == "radarr" and repeat and delete_allowed(targets[0][2]):
             return ("manual_review", 60, f"[Evidence: {sig}] Radarr downloaded the wrong movie again. Delete it, then use Interactive Search (or Manual Import for a pack) to pick the right one.", {})
         return ("delete_blocklist_search", 90, f"[Evidence: {sig}] Delete, blocklist and re-search {lbl}.", {})
-    empty_moves = [x for x in post if x[1].get("target_state") == "empty"]
-    if empty_moves and len(empty_moves) == len(post):
-        return ("manual_review", 70, f"[Evidence] {empty_moves[0][1]['target_slot']} is empty, so this file should be moved there, not deleted: use Preview Remap.", {})
     return None
 
 

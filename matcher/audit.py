@@ -1942,6 +1942,12 @@ def run_ai_task_planner(only_title=None):
                     r_act, r_conf, r_sum, r_extra = rule
                     r_pl = {"audit_keys": [x["audit_key"] for x in items]}
                     r_pl.update(r_extra)
+                    if r_act == "remap_show":
+                        if remap_info.get("safe", 0) > 0:
+                            r_pl["safe_count"] = remap_info["safe"]
+                        else:
+                            r_act, r_conf = "manual_review", 70
+                            r_sum = r_sum.replace("move it (remap)", "move it with Preview Remap (no safe automatic move found)")
                     if r_act in ("delete_blocklist_search", "delete_unmonitor"):
                         r_pl["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in post_items if x.get("arr_file_id")]
                     fast_res = (r_act, r_conf, r_sum, r_pl)
