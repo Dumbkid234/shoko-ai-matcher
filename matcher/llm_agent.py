@@ -405,7 +405,10 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
             j, _ = json.JSONDecoder().raw_decode(txt, ij)
             conf = int(j.get("confidence") or 0)
             if j.get("match") is False and conf >= 85:
-                sev = "blatant" if (arr_type == "radarr" and conf >= 95) else "warn"
+                # a 95%+ verdict that rests on a measured fact (the release names a different episode title) is as
+                # sure as a rule: blocklisted before it's imported, not just flagged
+                fact_bad = "a different episode title" in _episode_title_fact(rel, episodes)
+                sev = "blatant" if (conf >= 95 and (arr_type == "radarr" or fact_bad)) else "warn"
                 res = (sev, f"AI Semantic Guard ({conf}%): {str(j.get('reason') or 'Release mismatches target')[:220]}")
     except Exception as ex:
         print(f"[WARN] Queue LLM semantic guard skipped: {ex}")

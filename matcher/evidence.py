@@ -230,6 +230,14 @@ def signals(ev, row):
         wrong.append("hash: AniDB identifies the file by its hash as a different episode")
     elif ev.get("link_source") == "manual":
         warn.append("Shoko's link was made by this app, not by AniDB's hash, so it is only as good as that match")
+    # Different show by its own metadata: the audit found the hash's series is not the Sonarr show (TVDB-folded sequels
+    # are already excluded there) AND the two air dates are years apart. Saint Seiya: the 2024 CGI remake's
+    # "Demon Roses" was released under a 1986 S03E07 name; the runtime fits, so the hash alone wasn't enough.
+    rsn = row.get("reason") or ""
+    if ", NOT Sonarr show" in rsn:
+        yrs = [int(y) for y in re.findall(r"aired (\d{4})-\d{2}-\d{2}", rsn)] + [int(y) for y in re.findall(r"filed it under (\d{4})-\d{2}-\d{2}", rsn)]
+        if len(yrs) >= 2 and abs(yrs[0] - yrs[1]) >= 3:
+            wrong.append(f"show: the hash belongs to a different show that aired in {yrs[0]}, not this {yrs[1]} episode")
     fm, sm = ev.get("file_min"), ev.get("slot_min")
     if fm and sm and ev.get("slot_min_reliable") and _mismatch(fm, sm):
         wrong.append(f"runtime: file is {fm:.0f} min, the slot expects about {sm:.0f} min")
@@ -323,6 +331,12 @@ def decide(rows_ev):
         return ("dismiss_alt_order", 90, f"[Evidence] False alarm: {w.split(': ', 1)[1]}. Keep the file.", {})
     if all(is_date_only(r, ev) for r, ev, _, _ in post):
         return ("dismiss_alt_order", 92, "[Evidence] Only the air date differs: the episode number matches and the runtime fits, so the file is in the right slot.", {})
+    # A file that is right for an EMPTY slot elsewhere in the same show is misplaced, not wrong: move it.
+    # Checked before deleting (Cheat Skill: the TV special sat in S01E01 while S00E01 was empty; the hash and
+    # runtime "wrong" signals only prove it isn't S01E01).
+    empty_moves = [x for x in post if x[1].get("target_state") == "empty"]
+    if empty_moves and len(empty_moves) == len(post):
+        return ("remap_show", 88, f"[Evidence] {empty_moves[0][1]['target_slot']} is empty and this file belongs there: move it (remap), don't delete it. Then re-search the slot it leaves.", {"remap": True})
     targets = [x for x in post if x[0].get("arr_file_id")]
     if 1 <= len(targets) <= 3 and all(delete_allowed(x[2]) for x in targets):
         numbering = [w for x in targets for w in x[3] if w.startswith("numbering")]
@@ -336,9 +350,6 @@ def decide(rows_ev):
         if targets[0][0].get("arr_type") == "radarr" and repeat and delete_allowed(targets[0][2]):
             return ("manual_review", 60, f"[Evidence: {sig}] Radarr downloaded the wrong movie again. Delete it, then use Interactive Search (or Manual Import for a pack) to pick the right one.", {})
         return ("delete_blocklist_search", 90, f"[Evidence: {sig}] Delete, blocklist and re-search {lbl}.", {})
-    empty_moves = [x for x in post if x[1].get("target_state") == "empty"]
-    if empty_moves and len(empty_moves) == len(post):
-        return ("manual_review", 70, f"[Evidence] {empty_moves[0][1]['target_slot']} is empty, so this file should be moved there, not deleted: use Preview Remap.", {})
     return None
 
 
