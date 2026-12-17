@@ -1177,6 +1177,21 @@ def _remove_queue(rec, blocklist, why):
         return False
 
 
+def _special_file_from_same_release(ep, rec):
+    """The special's current file came from this very release (same release group and quality): a re-grab adds
+    nothing. Covers imports logged under the file's name ('S01OVA') instead of the release's."""
+    try:
+        ef = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(ep['episodeFileId'])}", timeout=30) or {}
+    except Exception:
+        return False
+    grp = str(ef.get("releaseGroup") or "").strip().lower()
+    m = _re.search(r"-([A-Za-z0-9]+)\s*$", str(rec.get("title") or "")) or _re.search(r"^\[([^\]]+)\]", str(rec.get("title") or ""))
+    rel_grp = (m.group(1) if m else "").lower()
+    q_have = (((ef.get("quality") or {}).get("quality") or {}).get("name") or "").lower()
+    q_new = (((rec.get("quality") or {}).get("quality") or {}).get("name") or "").lower()
+    return bool(grp and rel_grp and grp == rel_grp and q_have and q_have == q_new)
+
+
 def _same_release_imported(rec):
     """This download is another copy of something Sonarr already imported in the last 3 days: its release name, or
     every one of its video files' names, is in the series' import history. -> bool"""
@@ -1735,7 +1750,7 @@ def fix_blocked_imports():
             x = dict(x, seriesId=ep.get("seriesId"))
         if not x.get("seriesId"):
             continue
-        if ep.get("hasFile") and int(ep.get("seasonNumber") or 0) == 0 and _same_release_imported(x):
+        if ep.get("hasFile") and int(ep.get("seasonNumber") or 0) == 0 and (_same_release_imported(x) or _special_file_from_same_release(ep, x)):
             # 'Big Order S01+OVA' grabbed again for the OVA it already delivered: only a second copy
             if _remove_queue(x, blocklist=False, why="a second copy of a release already imported for this special"):
                 done += 1
