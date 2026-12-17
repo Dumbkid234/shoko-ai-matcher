@@ -1093,6 +1093,15 @@ def _verify_special(series_id, ep_id, rel_title):
             scores[int(e["id"])] = (len(words & rel) / len(words), len(words & rel))
     ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
     if not ranked or ranked[0][1][1] == 0:
+        # a special with a generic title ('OVA', 'OAD', 'Special') that the release names ('Big Order S01+OVA'), the
+        # only special of the show with that title
+        if ep_id:
+            sp = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or []]
+            me = next((e for e in sp if int(e["id"]) == int(ep_id)), None)
+            gen = parser.norm_title(me.get("title") or "") if me else ""
+            if gen in ("ova", "oad", "ona", "special", "sp") and sum(1 for e in sp if parser.norm_title(e.get("title") or "") == gen) == 1 \
+                    and _re.search(rf"(?i)(?:\b|S\d{{1,2}}\+?)({gen})\b", rel_title):
+                return ep_id
         # a special whose title is the show's name plus a letter ('Gantz:O'): the release names it as a whole
         rel_n = f" {parser.norm_title(_re.sub(r'[._]', ' ', rel_title))} "
         for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or []:
@@ -1280,6 +1289,36 @@ def _release_is_series(rec, cache):
     return "same"
 
 
+_RE_FILE_EPNUM = _re.compile(r"(?i)(?:\bS\d{1,2})?(?:\bE|\bEp\.?\s?|\s-\s)(\d{1,3})(?:v\d)?(?=\s|[\[(._-]|$)")
+
+
+def _number_unread_files(vids, eps):
+    """A sequel's pack named by its own title ('Space Battleship Yamato 2205 E05') was grabbed for one season of the
+    show TVDB files it under (Star Blazers 2199 S3), and Sonarr can't read the files ('Invalid season or episode').
+    When every video file is unread, each names one episode number, the numbers are distinct, and each is an episode
+    of that one season the download was grabbed for, file 'E05' is that season's episode 5. Fills in the files'
+    'episodes' as Sonarr's own reading would. -> None"""
+    if not vids or any(v.get("episodes") for v in vids):
+        return
+    seasons = {int(e.get("seasonNumber") or 0) for e in eps.values()}
+    if len(seasons) != 1 or 0 in seasons:
+        return
+    by_no = {int(e.get("episodeNumber") or 0): (i, e) for i, e in eps.items()}
+    nums = []
+    for v in vids:
+        name = os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]
+        name = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", name)
+        found = {int(m.group(1)) for m in _RE_FILE_EPNUM.finditer(name)}
+        if len(found) != 1:
+            return
+        nums.append(found.pop())
+    if len(set(nums)) != len(nums) or not all(n in by_no for n in nums):
+        return
+    for v, n in zip(vids, nums):
+        i, e = by_no[n]
+        v["episodes"] = [{"id": i, "seasonNumber": e.get("seasonNumber"), "episodeNumber": n, "hasFile": e.get("hasFile"), "monitored": e.get("monitored", True)}]
+
+
 def _pack_extra_ok(item, rel_title):
     """A pack's file for episodes Sonarr didn't list in the grab ('E01-04' grabbed for E04, 'Seasons 01-02' grabbed for
     S01E01-02) still goes in when those episodes are empty and monitored and the name says so plainly: the file is
@@ -1348,6 +1387,7 @@ def import_blocked_regular():
         except Exception:
             continue
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6]
+        _number_unread_files(vids, eps)
         plan, used, ok = [], set(), bool(vids)
         for v in vids:
             ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}
@@ -1619,6 +1659,14 @@ def fix_blocked_imports():
         if not vids:
             continue
         mains = [v for v in vids if int(v.get("size") or 0) > 0.3 * int(vids[0].get("size") or 1)]
+        if len(mains) > 1 and int(ep.get("seasonNumber") or 0) == 0 and not ep.get("hasFile"):
+            # a season pack grabbed for its OVA ('Big Order S01+OVA'): the one file Sonarr can't place to a regular
+            # episode and whose own name says it is that special ('S01OVA.mkv') is it
+            sp_words = _stem_tokens(ep.get("title") or "") | {"ova", "oad", "special", "sp"}
+            named = [v for v in mains if not v.get("episodes") and not _RE_EXTRA_FILE.search(os.path.basename(str(v.get("path") or "")))
+                     and (_stem_tokens(_re.sub(r"(?i)(S\d{1,2})(OVA|OAD|SP)", r"\1 \2", os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])) & sp_words)]
+            if len(named) == 1:
+                mains = named
         if len(mains) > 1:
             if int(ep.get("seasonNumber") or 0) == 0 and len(mains) <= 6 and not ep.get("hasFile"):
                 # one special (a film) delivered as several parts: Sonarr keeps a special as one file, so these
@@ -1627,7 +1675,7 @@ def fix_blocked_imports():
                     http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": [int(ep_id)]}, timeout=60)
                     done += 1
             continue   # several main files: a pack, not one episode
-        v = vids[0]
+        v = mains[0]
         if _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]):
             continue   # an opening/ending video or preview is never the special
         # an unparsable name gives no quality, and Sonarr's renamer crashes without one: use the grabbed release's
