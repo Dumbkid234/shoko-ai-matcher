@@ -828,6 +828,15 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                 mflag_out = "wrong_metadata"
             rsn = f"[Arr Check: {arr_warning}] " + rsn
         if is_dup:
+            # a file 2x+ the episode's length for an episode that already has a file is a compilation/omnibus or a
+            # film, not a second copy of that episode: no match rather than a duplicate link
+            try:
+                ep_min = next((x.get("duration_min") for x in clients.shoko_list_episodes(sid, cache=cache) if int(x["episode_id"]) == eids[0]), None)
+            except Exception:
+                ep_min = None
+            if _check_runtime_flag(mi, ep_min) and str(_check_runtime_flag(mi, ep_min)).startswith("Runtime") and "x expected" in str(_check_runtime_flag(mi, ep_min)):
+                return {**empty, "meta_flag": "wrong_metadata", "confidence": 0,
+                        "reason": f"Not this episode: {_check_runtime_flag(mi, ep_min)}, and the episode already has its file (an omnibus/recap or a film)"}, imported_any
             conf, mflag_out = min(conf, 65), "wrong_metadata"
             rsn = "[DUPLICATE — episode already has a file in Shoko] " + rsn
         return {

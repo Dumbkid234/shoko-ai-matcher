@@ -252,7 +252,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             if s_rel is not None and s_arr is not None:
                 if s_rel == s_arr and e_rel != e_arr and e_rel != abs_arr:
                     blatant.append(f"Release says S{s_rel:02d}E{e_rel:02d} but Sonarr matched S{s_arr:02d}E{e_arr:02d}")
-                elif (s_rel == 0 or s_arr == 0) and s_rel != s_arr:
+                elif (s_rel == 0 or s_arr == 0) and s_rel != s_arr and e_rel != 0:   # 'S01E00' is no episode number
                     # Sonarr's own scene mapping says the release's SxxEyy is this slot (TVDB moved Trigun Stampede E12
                     # 'High Noon at July' to S00E01): no contradiction
                     if not (aep.get("scene_season") == s_rel and aep.get("scene_episode") == e_rel):
