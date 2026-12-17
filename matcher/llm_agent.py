@@ -241,8 +241,13 @@ def _token_overlap(a, b):
 
 
 _SEED_LESSONS = [
-    ("grab", "'Getter Robo Arc - S01E01' grabbed for 'Getter Robo' (1974)", "wrong",
-     "A sequel or remake whose name adds words to the show's title (Arc, Kai, Crisis, Brotherhood, 2nd Stage) is a different show."),
+    ("grab", "'Getter Robo Arc - S01E03' grabbed for 'Getter Robo' (1974) S01E03", "wrong",
+     "Wrong SLOT, not wrong show: TVDB files Getter Robo Arc (2021) as Getter Robo S4, so the sequel's own 'S01E03' is S04E03. "
+     "A sequel named release only fits the season that is that sequel (check the seasons' years and titles), never the original's season 1."),
+    ("grab", "'Saint Seiya Omega - 17' grabbed for 'Saint Seiya' S09E17 'Omega: ...'", "right",
+     "TVDB's Saint Seiya holds Omega as seasons 9-10 (their episode titles start 'Omega:'); AniDB and TMDB list Omega as its own show, that's expected."),
+    ("grab", "'[nekotan] Space Battleship Yamato 2205 (BD 1080p)' grabbed for 'Star Blazers 2199' S03", "right",
+     "Star Blazers 2199 on TVDB: S2 = 2202, S3 = 2205, S4 = 3199. The sequel number in the name matches the season."),
     ("grab", "'SAINT SEIYA Knights of the Zodiac S03E06 Absolute Zero' grabbed for 'Saint Seiya' (1986) S03E06 'Excalibur!'", "wrong",
      "Same franchise, different adaptation: the release's episode title doesn't match the target episode's title."),
     ("grab", "'Yamato yo Towa ni - Rebel 3199 - 03' grabbed for 'Star Blazers 2199' S04E03", "right",
