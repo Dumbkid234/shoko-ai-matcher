@@ -299,6 +299,19 @@ def _lesson_hit(domain, text):
     return any(len(words & {w for w in parser.norm_title(e).split() if len(w) >= 4}) >= 2 for e in exs)
 
 
+_RE_REL_TAIL = re.compile(r"(?i)\s*(?:\bS\d{1,2}(?:E\d{1,4})?\b|\s-\s\d{1,4}\b|\b(?:19|20)\d\d\b|\b\d{3,4}p\b|\[|\(|\bseason\b|\bbatch\b).*$")
+
+
+def _extra_show_words(rel, title):
+    """The show name a release carries has words the target's title doesn't ('Mazinger Z Infinity' for Mazinger Z,
+    'Getter Robo Arc' for Getter Robo): another title of the franchise, or just a romaji/English name — the model
+    is asked to tell which. -> bool"""
+    name = _RE_REL_TAIL.sub("", re.sub(r"^\s*(?:\[[^\]]*\]\s*)+", "", rel or ""))
+    have = {w for w in parser.norm_title(title).split()}
+    extra = [w for w in parser.norm_title(name).split() if len(w) >= 3 and not w.isdigit() and w not in have]
+    return bool(extra)
+
+
 def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl="", episodes=None):
     # LLM Pre-Grab Semantic Guard: catch wrong movies / S00 specials / low-overlap grabs while downloading
     ckey = (arr_type, rel[:140], tlbl[:80])
@@ -306,7 +319,8 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
         if ckey in _QUEUE_LLM_CACHE:
             return _QUEUE_LLM_CACHE[ckey]
     is_s00 = bool(episodes and any(int(e.get("season") or 0) == 0 for e in episodes))
-    if not ((arr_type == "radarr") or is_s00 or (_token_overlap(rel, title) < 0.45) or _lesson_hit("grab", f"{rel} {title}")):
+    if not ((arr_type == "radarr") or is_s00 or (_token_overlap(rel, title) < 0.45) or _lesson_hit("grab", f"{rel} {title}")
+            or _extra_show_words(rel, title)):
         return "", ""
     res = ("", "")
     try:
@@ -316,6 +330,10 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
             "You are a pre-import anime download guard. Decide if this torrent release ACTUALLY matches the target Sonarr/Radarr slot.\n"
             "Flag match=false ONLY when strongly sure it is the WRONG movie/OVA/special/show (e.g. Memory Snow grabbed for Frozen Bond, recap/PV instead of movie).\n"
             "Allow Japanese/romaji titles, fansub tags, Dual Audio, BD/WEB tags.\n"
+            "A sequel, remake, spin-off or film of the franchise (extra words in the show name: Arc, Infinity, Kai, Crisis, "
+            "a different number, 'The Movie') is the WRONG show for the original series' episode.\n"
+            "If the torrent name carries an episode title, compare it with TARGET EPISODE TITLES: if they share no meaning "
+            "(different words, different events), it is another adaptation or another episode -> match=false.\n"
             + lessons_for("grab", f"{rel} {title}") +
             f"APP: {arr_type} | TARGET: {title} ({target_year or '?'}) | SLOT: {tlbl}\n"
             + (f"TARGET EPISODE TITLES: {'; '.join(str(e.get('title') or '') for e in (episodes or [])[:4])}\n" if episodes else "")
