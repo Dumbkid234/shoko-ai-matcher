@@ -46,6 +46,10 @@ _bundled = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").startswith(("h
 LLM_NUM_THREAD = int(os.environ.get("OLLAMA_NUM_THREAD") or ((_physical_cores_allowed() or 0) if _bundled else 0))
 # Bigger model for the slow, reasoning-heavy jobs (Shoko Groups AI); file matching stays on OLLAMA_MODEL.
 REASON_MODEL = os.environ.get("OLLAMA_REASON_MODEL", "qwen3:30b").strip()
+# Optional OpenAI-compatible server (llama.cpp's llama-server) used for every chat call instead of Ollama, e.g. a MoE
+# model split across GPU and CPU (Qwen3.6-35B-A3B in ~3.3 GB VRAM). Ollama stays the automatic fallback when it's down.
+LLM_OPENAI_URL = os.environ.get("LLM_OPENAI_URL", "").rstrip("/")
+LLM_OPENAI_MODEL = os.environ.get("LLM_OPENAI_MODEL", "llama.cpp").strip()
 REASON_RAM_MARGIN_GB = float(os.environ.get("REASON_RAM_MARGIN_GB", "3"))
 # Sonarr / Radarr (SONARR_* / RADARR_*; legacy ANIME_SONARR_* / ANIME_RADARR_* still accepted)
 ANIME_SONARR_URL = (os.environ.get("SONARR_URL") or os.environ.get("ANIME_SONARR_URL") or "").rstrip("/")

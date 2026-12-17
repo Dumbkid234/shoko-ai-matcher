@@ -130,7 +130,76 @@ def http_bytes(method, url, headers=None, body=None, timeout=60, max_redirects=5
     raise RuntimeError(telemetry.redact(f"Too many redirects on {url}"))
 
 
+_openai_down = {"until": 0.0}
+
+
+def _openai_chat(payload, timeout):
+    """An Ollama /api/chat payload sent to an OpenAI-compatible server (llama.cpp), answered in Ollama's shape:
+    tool calls, JSON formats and thinking on/off are translated both ways."""
+    o = payload.get("options") or {}
+    think = bool(payload.get("think"))
+    msgs, pend = [], []
+    for i, m in enumerate(payload.get("messages") or []):
+        role = m.get("role") or "assistant"
+        if role == "assistant" and m.get("tool_calls"):
+            tcs = []
+            for j, tc in enumerate(m["tool_calls"]):
+                f = tc.get("function") or {}
+                a = f.get("arguments")
+                tid = tc.get("id") or f"call_{i}_{j}"
+                pend.append(tid)
+                tcs.append({"id": tid, "type": "function", "function": {"name": f.get("name"), "arguments": a if isinstance(a, str) else json.dumps(a or {})}})
+            msgs.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": tcs})
+        elif role == "tool":
+            msgs.append({"role": "tool", "content": m.get("content") or "", "tool_call_id": pend.pop(0) if pend else "call_x"})
+        elif (m.get("content") or "").strip():
+            msgs.append({"role": role, "content": m.get("content")})
+    body = {"messages": msgs, "temperature": o.get("temperature", 0.1),
+            "max_tokens": max(int(o.get("num_predict") or 600), 4096 if think else 600),
+            "chat_template_kwargs": {"enable_thinking": think}}
+    if payload.get("tools"):
+        body["tools"] = payload["tools"]
+    fmt = payload.get("format")
+    if isinstance(fmt, dict):
+        body["response_format"] = {"type": "json_schema", "json_schema": {"name": "r", "schema": fmt}}
+    elif fmt == "json":
+        body["response_format"] = {"type": "json_object"}
+    raw = http_bytes("POST", f"{config.LLM_OPENAI_URL}/v1/chat/completions", headers={"Content-Type": "application/json", "Accept": "application/json"},
+                     body=json.dumps(body).encode("utf-8"), timeout=max(timeout, 300))
+    r = json.loads(raw.decode("utf-8", errors="replace"))
+    rm = (r.get("choices") or [{}])[0].get("message") or {}
+    msg = {"role": "assistant", "content": rm.get("content") or ""}
+    if rm.get("reasoning_content"):
+        msg["thinking"] = rm["reasoning_content"]
+    if rm.get("tool_calls"):
+        calls = []
+        for tc in rm["tool_calls"]:
+            f = tc.get("function") or {}
+            try:
+                args = json.loads(f.get("arguments") or "{}")
+            except Exception:
+                args = {}
+            calls.append({"id": tc.get("id"), "function": {"name": f.get("name"), "arguments": args}})
+        msg["tool_calls"] = calls
+    u = r.get("usage") or {}
+    return {"model": config.LLM_OPENAI_MODEL, "message": msg, "done": True,
+            "prompt_eval_count": u.get("prompt_tokens"), "eval_count": u.get("completion_tokens")}
+
+
 def http_json(method, url, headers=None, payload=None, timeout=60):
+    if (config.LLM_OPENAI_URL and isinstance(payload, dict) and payload.get("messages") is not None
+            and url.rstrip("/").endswith("/api/chat") and url.startswith(config.OLLAMA_URL) and time.time() >= _openai_down["until"]):
+        t0 = time.monotonic()
+        try:
+            out = _openai_chat(payload, timeout)
+            telemetry.record_llm(out, (time.monotonic() - t0) * 1000.0, model=config.LLM_OPENAI_MODEL)
+            return out
+        except Exception as e:
+            if str(e).startswith("HTTP 4"):
+                raise   # a bad request is ours to fix, not a reason to switch models
+            # server down or restarting: Ollama answers for the next 5 minutes
+            _openai_down["until"] = time.time() + 300
+            print(f"[WARN] {config.LLM_OPENAI_URL} unavailable ({type(e).__name__}); using Ollama for 5 minutes")
     hdrs = {"Accept": "application/json"}
     if headers:
         hdrs.update(headers)
