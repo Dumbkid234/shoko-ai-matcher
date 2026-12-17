@@ -240,6 +240,65 @@ def _token_overlap(a, b):
     return 1.0 if (not ta or not tb) else len(ta & tb) / max(1, min(len(ta), len(tb)))
 
 
+_SEED_LESSONS = [
+    ("grab", "'Getter Robo Arc - S01E01' grabbed for 'Getter Robo' (1974)", "wrong",
+     "A sequel or remake whose name adds words to the show's title (Arc, Kai, Crisis, Brotherhood, 2nd Stage) is a different show."),
+    ("grab", "'SAINT SEIYA Knights of the Zodiac S03E06 Absolute Zero' grabbed for 'Saint Seiya' (1986) S03E06 'Excalibur!'", "wrong",
+     "Same franchise, different adaptation: the release's episode title doesn't match the target episode's title."),
+    ("grab", "'Yamato yo Towa ni - Rebel 3199 - 03' grabbed for 'Star Blazers 2199'", "wrong",
+     "A different number in the title (3199 vs 2199) is a different series of the franchise."),
+    ("grab", "'[Some-Stuffs] Pocket Monsters (2023) 152' (Japanese only) for a Pokémon episode on a dub-or-dual profile", "wrong",
+     "When the profile asks for a dub or dual audio, a Japanese-only release is never acceptable, even as a stopgap."),
+    ("grab", "'Ookiku Furikabutte - 02 (BD 1080P)' grabbed for 'Big Windup!' S01E02", "right",
+     "The romaji title of the same show (Ookiku Furikabutte = Big Windup!) is the same show."),
+]
+
+
+def add_lesson(domain, example, verdict, why, source="review"):
+    """Something the model got wrong (or a pattern it must know), kept so every later prompt in that domain sees it."""
+    with db.db_conn() as c:
+        c.execute("INSERT OR REPLACE INTO llm_lessons (domain, example, verdict, why, source) VALUES (?,?,?,?,?)",
+                  (domain, example[:400], verdict, why[:400], source))
+
+
+_SEEDED = []
+
+
+def _ensure_seed(c):
+    if not _SEEDED:
+        for d, ex, v, why in _SEED_LESSONS:
+            c.execute("INSERT OR IGNORE INTO llm_lessons (domain, example, verdict, why, source) VALUES (?,?,?,?, 'seed')", (d, ex, v, why))
+        _SEEDED.append(1)
+
+
+def lessons_for(domain, text, k=6):
+    """The lessons most related to this case (shared title words), seeded ones included. -> prompt block or ''"""
+    try:
+        with db.db_conn() as c:
+            _ensure_seed(c)
+            rows = [dict(r) for r in c.execute("SELECT example, verdict, why FROM llm_lessons WHERE domain=? ORDER BY id DESC LIMIT 300", (domain,))]
+    except Exception:
+        return ""
+    words = {w for w in parser.norm_title(text).split() if len(w) >= 3}
+    scored = sorted(rows, key=lambda r: -len(words & {w for w in parser.norm_title(r["example"]).split() if len(w) >= 3}))
+    picked = scored[:k]
+    if not picked:
+        return ""
+    return "LESSONS FROM PAST DECISIONS (follow them):\n" + "\n".join(f"- {r['example']} -> {r['verdict'].upper()}: {r['why']}" for r in picked) + "\n"
+
+
+def _lesson_hit(domain, text):
+    """A lesson names this show: the guard asks the model even when the titles overlap well."""
+    words = {w for w in parser.norm_title(text).split() if len(w) >= 4}
+    try:
+        with db.db_conn() as c:
+            _ensure_seed(c)
+            exs = [r["example"] for r in c.execute("SELECT example FROM llm_lessons WHERE domain=? AND verdict='wrong'", (domain,))]
+    except Exception:
+        return False
+    return any(len(words & {w for w in parser.norm_title(e).split() if len(w) >= 4}) >= 2 for e in exs)
+
+
 def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl="", episodes=None):
     # LLM Pre-Grab Semantic Guard: catch wrong movies / S00 specials / low-overlap grabs while downloading
     ckey = (arr_type, rel[:140], tlbl[:80])
@@ -247,7 +306,7 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
         if ckey in _QUEUE_LLM_CACHE:
             return _QUEUE_LLM_CACHE[ckey]
     is_s00 = bool(episodes and any(int(e.get("season") or 0) == 0 for e in episodes))
-    if not ((arr_type == "radarr") or is_s00 or (_token_overlap(rel, title) < 0.45)):
+    if not ((arr_type == "radarr") or is_s00 or (_token_overlap(rel, title) < 0.45) or _lesson_hit("grab", f"{rel} {title}")):
         return "", ""
     res = ("", "")
     try:
@@ -257,7 +316,10 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
             "You are a pre-import anime download guard. Decide if this torrent release ACTUALLY matches the target Sonarr/Radarr slot.\n"
             "Flag match=false ONLY when strongly sure it is the WRONG movie/OVA/special/show (e.g. Memory Snow grabbed for Frozen Bond, recap/PV instead of movie).\n"
             "Allow Japanese/romaji titles, fansub tags, Dual Audio, BD/WEB tags.\n"
-            f"APP: {arr_type} | TARGET: {title} ({target_year or '?'}) | SLOT: {tlbl}\nTORRENT: {rel}\nANILIST: {json.dumps(al_hits, ensure_ascii=False)[:800]}\n"
+            + lessons_for("grab", f"{rel} {title}") +
+            f"APP: {arr_type} | TARGET: {title} ({target_year or '?'}) | SLOT: {tlbl}\n"
+            + (f"TARGET EPISODE TITLES: {'; '.join(str(e.get('title') or '') for e in (episodes or [])[:4])}\n" if episodes else "")
+            + f"TORRENT: {rel}\nANILIST: {json.dumps(al_hits, ensure_ascii=False)[:800]}\n"
             'Respond ONLY with JSON: {"match": true|false, "confidence": 0-100, "reason": "1 concise sentence"}'
         )
         resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
