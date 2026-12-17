@@ -644,6 +644,26 @@ def release_season_conflict(rel, eps, series_seasons):
     return f"Release is season {rs} ('{m.group(0)}') but was grabbed for {lbl}; this show has its own season {rs} in Sonarr"
 
 
+def continuation_special(rel, eps, series_id):
+    """A release numbered past the season's last episode grabbed for the matching special: episode N+k of a season
+    with N episodes is TVDB's S00E0k ('Momentary Lily - 14' for S00E01 when S01 has 13; 'Code Realize - 13 (Special)';
+    a Blu-ray 'S01E13' of a 12-episode season). -> True when that is exactly the case."""
+    if not eps or len(eps) != 1 or int(eps[0].get("season") or 0) != 0 or not series_id:
+        return False
+    p = parser.parse_anime_filename(rel or "")
+    rel_ep = p.get("episode")
+    if rel_ep is None:
+        return False
+    try:
+        all_eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}", timeout=30) or []
+    except Exception:
+        return False
+    rel_season = p.get("season") or 1
+    n = max((int(e["episodeNumber"]) for e in all_eps if int(e.get("seasonNumber") or 0) == int(rel_season)), default=0)
+    k = int(eps[0].get("episode") or 0)
+    return bool(n and k and int(rel_ep) == n + k)
+
+
 def scan_arr_queues():
     """Stage 1 Queue Sweep: bad pre-rename grabs + stuck 'Manual Interaction Required' queue items."""
     auto_bl = db.get_setting("auto_blocklist_arr", "false").lower() == "true"
@@ -678,6 +698,9 @@ def scan_arr_queues():
                         sc = release_season_conflict(rel, eps, [int(x.get("seasonNumber") or 0) for x in parent.get("seasons") or []])
                         if sc:
                             sev, rsn = "blatant", sc
+                    cont_special = bool(parent and rel and continuation_special(rel, eps, parent.get("id")))
+                    if cont_special and sev and "Specials/Season mismatch" in (rsn or ""):
+                        sev, rsn = "", ""   # episode N+1 of an N-episode season is this special: not a mismatch
                     ep_lbls = [f"S{int(e['season']):02d}E{int(e['episode']):02d}" for e in eps[:4] if e.get("season") is not None and e.get("episode") is not None]
                     tlbl = ", ".join(ep_lbls) + (f" (+{len(eps)-4} more)" if len(eps) > 4 else "") if ep_lbls else title
                 else:
@@ -689,7 +712,7 @@ def scan_arr_queues():
                     sev, rsn = evaluate_grab_rules("radarr", rel, title, target_year=parent.get("year"), target_ids={"tmdb_id": parent.get("tmdbId"), "imdb_id": parent.get("imdbId")}, movie_meta=parent) if parent and rel else ("", "")
                     tlbl = f"{title} ({parent.get('year') or '?'})"
 
-                if not sev and parent and rel:
+                if not sev and parent and rel and not (arr_type == "sonarr" and cont_special):
                     seasons = None
                     if arr_type == "sonarr" and parent.get("id"):
                         try:

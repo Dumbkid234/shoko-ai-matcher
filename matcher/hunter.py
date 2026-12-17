@@ -1088,6 +1088,14 @@ def _verify_special(series_id, ep_id, rel_title):
     names no other special as well, another special when that one is clearly named instead; None when unclear."""
     series = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(series_id)}", timeout=30) or {}
     show = series.get("title") or ""
+    try:
+        # 'Momentary Lily - 14' for S00E01 when S01 has 13 episodes: episode N+k of the season is special k
+        sp = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode/{int(ep_id)}", timeout=30) or {}
+        if int(sp.get("seasonNumber") or 1) == 0 and audit.continuation_special(
+                rel_title, [{"season": 0, "episode": sp.get("episodeNumber")}], series_id):
+            return int(ep_id)
+    except Exception:
+        pass
     rel = _stem_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
     if _RE_REGULAR_EP.search(rel_title):
         return None
