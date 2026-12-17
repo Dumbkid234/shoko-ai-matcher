@@ -592,7 +592,7 @@ function renderTable(){
 
       let aiHtml='', acts='';
       if(task){
-        const aLbl={remap_show:'Remap Show',cross_series_move:'Move to Correct Show',delete_blocklist_search:'Delete, Blocklist & Search',delete_unmonitor:'Delete & Unmonitor',delete_extra_dup:'Delete Inferior Copy',propose_override:'Save Permanent Override',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',manual_review:'Manual Review'}[task.action]||task.action;
+        const aLbl={remap_show:'Remap Show',cross_series_move:'Move to Correct Show',delete_blocklist_search:'Delete, Blocklist & Search',delete_unmonitor:'Delete & Unmonitor',delete_extra_dup:'Delete Inferior Copy',propose_override:'Save Permanent Override',blocklist_queue:'Blocklist Queue',rescue_queue:'Smart Import Queue',dismiss_alt_order:'Dismiss (Alt Ordering)',switch_order:'Switch Episode Order',manual_review:'Manual Review'}[task.action]||task.action;
         const aCls=(task.action==='delete_blocklist_search'||task.action==='delete_unmonitor'||task.action==='delete_extra_dup'||task.action==='blocklist_queue')?'lo':(task.action==='dismiss_alt_order'||task.action==='rescue_queue'?'hi':((task.action==='remap_show'||task.action==='cross_series_move')?'newb':'md'));
         let evHtml='';
         try{const ev=(JSON.parse(task.payload_json||'{}').evidence)||[];

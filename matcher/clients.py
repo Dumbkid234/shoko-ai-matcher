@@ -86,22 +86,36 @@ def radarr_movie_list():
 _DEFAULT_ORDERS = {"", "default", "aired", "airedorder", "official", "standard", "none", "0"}
 
 
-def sonarr_series_orders():
-    """{sonarr_series_id: 'dvd'|'streaming'|...} for series not using TVDB's default (aired) order.
-    Needs Sonarr v5's API v5 (series orders are a v5 feature); returns {} anywhere else."""
+def _sonarr_v5_series():
     def _run():
         try:
             lst = http_pool.arr_req("sonarr", "GET", "/api/v5/series", timeout=30) or []
         except Exception:
-            return {}
-        out = {}
-        for s in (lst if isinstance(lst, list) else []):
-            for k, v in s.items():
-                if "order" in k.lower() and isinstance(v, (str, int)) and str(v).strip().lower() not in _DEFAULT_ORDERS:
-                    out[int(s.get("id") or 0)] = str(v)
-                    break
-        return out
-    return config.ttl_cached("sonarr_orders", 3600.0, _run)
+            return []
+        return lst if isinstance(lst, list) else []
+    return config.ttl_cached("sonarr_v5_series", 1800.0, _run)
+
+
+def sonarr_series_orders():
+    """{sonarr_series_id: 'dvd'|'absolute'|'alternate'|...} for series not using TVDB's aired ('official') order.
+    Sonarr v5 keeps it as the series' seasonType (its seasonTypes list the orders TVDB has); {} on older Sonarr."""
+    out = {}
+    for s in _sonarr_v5_series():
+        v = str(s.get("seasonType") or "").strip().lower()
+        if v and v not in _DEFAULT_ORDERS and v != "official":
+            out[int(s.get("id") or 0)] = v
+    return out
+
+
+def sonarr_order_info(title=None, series_id=None):
+    """The episode orders TVDB offers for a show and the one Sonarr uses:
+    {'series_id', 'current', 'available': [{'type', 'name', 'seasons', 'episodes'}]} or None (Sonarr < v5)."""
+    for s in _sonarr_v5_series():
+        if (series_id and int(s.get("id") or 0) == int(series_id)) or (title and s.get("title") == title):
+            return {"series_id": int(s["id"]), "current": str(s.get("seasonType") or "official"),
+                    "available": [{"type": t.get("type"), "name": t.get("name"), "seasons": t.get("seasonNumbers"), "episodes": t.get("episodeCount")}
+                                  for t in s.get("seasonTypes") or []]}
+    return None
 
 
 def invalidate_arr_lists():

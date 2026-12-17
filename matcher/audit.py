@@ -1944,6 +1944,13 @@ def run_ai_task_planner(only_title=None):
             if post_items and "Exact ED2K duplicate" not in sample_rsns and "Wrong Duplicate Episode!" not in sample_rsns:
                 web_hits = clients.searxng_search(f'"{title}" TVDB AniDB episode order DVD broadcast', mappings.MAPPINGS, cache=cache)[:3]
 
+            order_info = None
+            if atype == "sonarr":
+                try:
+                    oi = clients.sonarr_order_info(title=title)
+                    order_info = oi if oi and len(oi.get("available") or []) > 1 else None
+                except Exception:
+                    order_info = None
             samples = [{"stage": x["stage"], "severity": x["severity"], "arr_thinks": x["target_label"], "shoko_truth": x["actual_label"][:220], "reason": (x["reason"] or "")[:280], "measured_evidence": x.get("_evidence") or []} for x in items[:5]]
             clients.wait_for_vram_budget()
             used_llm = True
@@ -1956,13 +1963,17 @@ def run_ai_task_planner(only_title=None):
                 "- 'blocklist_queue': Cancel & blocklist bad pre-rename download in queue.\n"
                 "- 'rescue_queue': Smart-import a stuck 'Manual Interaction Required' queue item.\n"
                 "- 'dismiss_alt_order': Leave files untouched & dismiss ONLY for intentional TVDB vs AniDB ordering differences (Broadcast vs Chronological, DVD vs Aired, or S00 alternate-cut specials like Open Matte / Deculture Edition). NEVER choose this for 'radarr' movies, 'Exact ED2K duplicate', 'dup_cross_app', or regular-season (S01+) 'Wrong Duplicate Episode!'. If remap_info.safe > 0 for shifted/swapped episodes (not intentional broadcast-vs-chronological like Haruhi), prefer 'remap_show'.\n"
+                "- 'switch_order': Switch the show in Sonarr to another TVDB episode order listed under TVDB ORDERS (e.g. 'dvd' or 'absolute') "
+                "when the files consistently follow that order (AniDB/DVD numbering, scrambled broadcast order, one long season vs split seasons) "
+                "and its episode count fits; set \"order\" to that type. Sonarr renumbers every episode, so only when most alerts share that one cause.\n"
                 "- 'manual_review': Ambiguous, dup_same needing human choice, >3 deletions needed, or unsafe to automate.\n\n"
                 f"SHOW: {title} ({atype}) | OPEN ALERTS: {len(items)}\n"
+                f"TVDB ORDERS: {json.dumps(order_info, ensure_ascii=False) if order_info else 'unknown'}\n"
                 f"DRY-RUN REMAP INFO: {json.dumps(remap_info, ensure_ascii=False)}\n"
                 f"SEADEX BEST GROUPS: {json.dumps(seadex_groups, ensure_ascii=False)}\n"
                 f"SAMPLE ALERTS: {json.dumps(samples, ensure_ascii=False)}\n"
                 f"WEB ORDERING CLUES: {json.dumps(web_hits, ensure_ascii=False)}\n"
-                'Respond ONLY with JSON: {"action":"remap_show"|"delete_blocklist_search"|"delete_unmonitor"|"blocklist_queue"|"rescue_queue"|"dismiss_alt_order"|"manual_review","confidence":0-100,"summary":"1 concise sentence"}'
+                'Respond ONLY with JSON: {"action":"remap_show"|"delete_blocklist_search"|"delete_unmonitor"|"blocklist_queue"|"rescue_queue"|"dismiss_alt_order"|"switch_order"|"manual_review","order":"(switch_order only)","confidence":0-100,"summary":"1 concise sentence"}'
             )
 
             action, conf, summary, inv_extra = "manual_review", 40, "Needs manual review", {}
@@ -1983,6 +1994,11 @@ def run_ai_task_planner(only_title=None):
                 cand = str(j.get("action") or "manual_review")
                 if cand in ("remap_show", "delete_blocklist_search", "delete_unmonitor", "delete_extra_dup", "blocklist_queue", "rescue_queue", "dismiss_alt_order", "propose_override", "manual_review"):
                     action = cand
+                elif cand == "switch_order" and order_info:
+                    want = str(j.get("order") or "").lower()
+                    if want and want != str(order_info.get("current")).lower() and want in {str(x.get("type")).lower() for x in order_info["available"]}:
+                        action = cand
+                        inv_extra = {**j, "_order": want}
                 conf = max(0, min(100, int(j.get("confidence") or 0)))
                 summary = str(j.get("summary") or "")[:340]
                 inv_extra = j
@@ -1991,6 +2007,9 @@ def run_ai_task_planner(only_title=None):
 
             # Hard safety guardrails
             payload = {"audit_keys": [x["audit_key"] for x in items]}
+            if action == "switch_order":
+                payload.update({"order": (inv_extra or {}).get("_order") or (inv_extra or {}).get("order"), "series_id": (order_info or {}).get("series_id"),
+                                "from": (order_info or {}).get("current")})
             main_wrong_dups = [
                 x for x in post_items
                 if ("Wrong Duplicate Episode!" in (x.get("reason") or "") or "Exact ED2K duplicate" in (x.get("reason") or ""))
@@ -2157,6 +2176,21 @@ def execute_approved_ai_task(task_key):
         with db.db_conn() as c:
             c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
         return rmsg
+    if act == "switch_order":
+        # never automatic (Auto-Guard only runs remaps, dismissals and proven duplicate deletes): an approved switch
+        sid, order = int(payload.get("series_id") or 0), str(payload.get("order") or "")
+        info = clients.sonarr_order_info(series_id=sid) if sid else None
+        if not info or order not in {str(x.get("type")) for x in info["available"]}:
+            raise RuntimeError("That episode order isn't available for this show anymore")
+        ser = http_pool.arr_req("sonarr", "GET", f"/api/v5/series/{sid}", timeout=30)
+        ser["seasonType"] = order
+        http_pool.arr_req("sonarr", "PUT", f"/api/v5/series/{sid}", payload=ser, timeout=60)
+        http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RefreshSeries", "seriesIds": [sid]}, timeout=30)
+        with db.db_conn() as c:
+            c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
+            c.execute("UPDATE arr_audits SET status='resolved', updated_at=CURRENT_TIMESTAMP WHERE status='open' AND title=? AND arr_type=?", (title, atype))
+        config.diag_log("ARR_GUARD", f"{title}: Sonarr switched from {payload.get('from')} to {order} order; refreshing (re-audit afterwards)")
+        return f"Switched {title} to the {order} episode order in Sonarr; it refreshes and re-reads the files. Re-run the audit to verify."
     if act == "dismiss_alt_order":
         with db.db_conn() as c:
             cur = c.execute("UPDATE arr_audits SET status='alt_order', updated_at=CURRENT_TIMESTAMP WHERE status='open' AND title=? AND arr_type=?", (title, atype))
