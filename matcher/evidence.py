@@ -230,6 +230,14 @@ def signals(ev, row):
         wrong.append("hash: AniDB identifies the file by its hash as a different episode")
     elif ev.get("link_source") == "manual":
         warn.append("Shoko's link was made by this app, not by AniDB's hash, so it is only as good as that match")
+    # Different show by its own metadata: the audit found the hash's series is not the Sonarr show (TVDB-folded sequels
+    # are already excluded there) AND the two air dates are years apart. Saint Seiya: the 2024 CGI remake's
+    # "Demon Roses" was released under a 1986 S03E07 name; the runtime fits, so the hash alone wasn't enough.
+    rsn = row.get("reason") or ""
+    if ", NOT Sonarr show" in rsn:
+        yrs = [int(y) for y in re.findall(r"aired (\d{4})-\d{2}-\d{2}", rsn)] + [int(y) for y in re.findall(r"filed it under (\d{4})-\d{2}-\d{2}", rsn)]
+        if len(yrs) >= 2 and abs(yrs[0] - yrs[1]) >= 3:
+            wrong.append(f"show: the hash belongs to a different show that aired in {yrs[0]}, not this {yrs[1]} episode")
     fm, sm = ev.get("file_min"), ev.get("slot_min")
     if fm and sm and ev.get("slot_min_reliable") and _mismatch(fm, sm):
         wrong.append(f"runtime: file is {fm:.0f} min, the slot expects about {sm:.0f} min")
