@@ -1083,6 +1083,9 @@ def _stem_tokens(text):
     return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in audit._title_tokens(text)}
 
 
+_RE_FILM_WORDS = _re.compile(r"(?i)\b(?:movie|film|gekijou?ban|theatrical|the\s+movie)\b")
+
+
 def _verify_special(series_id, ep_id, rel_title):
     """-> the special (S00) episode id a film/OVA-named release really is: Sonarr's pick when the release names it and
     names no other special as well, another special when that one is clearly named instead; None when unclear."""
@@ -1099,6 +1102,13 @@ def _verify_special(series_id, ep_id, rel_title):
     rel = _stem_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
     if _RE_REGULAR_EP.search(rel_title):
         return None
+    if _RE_FILM_WORDS.search(rel_title):
+        # '[Koten_Gars] Burn the Witch {Movie Version}' for S00E02 'Burn the Witch' (63 min): a release naming a film
+        # cut is the show's only film-length special, even when that special carries nothing but the show's name
+        sps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or []
+        films = [e for e in sps if int(e.get("runtime") or 0) >= FILM_MIN_MINUTES]
+        if len(films) == 1 and int(films[0]["id"]) == int(ep_id):
+            return int(ep_id)
     scores = {}
     for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or []:
         words = _stem_tokens(e.get("title") or "") - _stem_tokens(show)
@@ -1724,6 +1734,11 @@ def fix_blocked_imports():
         if not x.get("seriesId"):
             x = dict(x, seriesId=ep.get("seriesId"))
         if not x.get("seriesId"):
+            continue
+        if ep.get("hasFile") and int(ep.get("seasonNumber") or 0) == 0 and _same_release_imported(x):
+            # 'Big Order S01+OVA' grabbed again for the OVA it already delivered: only a second copy
+            if _remove_queue(x, blocklist=False, why="a second copy of a release already imported for this special"):
+                done += 1
             continue
         if int(ep.get("seasonNumber") or 0) == 0:
             show = (http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(x['seriesId'])}", timeout=30) or {}).get("title") or ""
