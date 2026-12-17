@@ -7,7 +7,7 @@ import threading
 import time
 import urllib.parse
 
-from . import audit, clients, config, db, http_pool, jobs, llm_agent, mappings, parser, telemetry
+from . import animedb, audit, clients, config, db, http_pool, jobs, llm_agent, mappings, parser, telemetry
 
 _wh_lock = threading.Lock()
 _wh_state = {"thread": None, "files": {}, "label": "arr", "last_ts": 0.0, "fallback_wait": config.WEBHOOK_DELAY_SEC, "queued": False}
@@ -109,6 +109,16 @@ def gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache
         if not year_matched_aid and (ep_sub or arr_ep_t):
             for raw_sx in (arr_ep_t, ep_sub):
                 if not raw_sx:
+                    continue
+                # the offline anime database first: an exact title/synonym gives the AniDB id without a web search
+                offline = [h for h in animedb.lookup_title(raw_sx) if h.get("anidb_id")]
+                for h in offline[:3]:
+                    s = clients.shoko_by_anidb(h["anidb_id"], cache=cache)
+                    if s:
+                        add_local(s, verified=True, front=True)
+                    else:
+                        add_global(h["anidb_id"], h.get("title") or raw_sx, f"anime-offline-db {h.get('type') or ''}".strip(), None, h.get("episodes"))
+                if offline:
                     continue
                 for r in clients.searxng_search(f"{raw_sx} myanimelist", mapping_idx, cache=cache)[:4]:
                     for aid in r.get("anidb_ids") or []:
@@ -418,6 +428,8 @@ SUBMIT_TOOL = {
 
 TOOLS = [
     {"type": "function", "function": {"name": "search_anilist_mal", "description": "Search AniList online (resolves titles, dates, and AniDB IDs).", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "lookup_anime_db", "description": "Offline anime database (AniDB/MAL/AniList/Kitsu ids, type TV/MOVIE/OVA/SPECIAL, episode count, episode length, year) by exact title or synonym. Fast and reliable: try before web_search.", "parameters": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}}},
+    {"type": "function", "function": {"name": "reference_episodes", "description": "Kitsu's episode list (number, title, air date, minutes) for an AniDB id: a second opinion on episode titles and numbering.", "parameters": {"type": "object", "properties": {"anidb_id": {"type": "integer"}, "ep_min": {"type": "integer"}, "ep_max": {"type": "integer"}}, "required": ["anidb_id"]}}},
     {"type": "function", "function": {"name": "web_search", "description": "Search via SearXNG for early streaming releases, alternate orderings, or AniDB/MAL IDs.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
     {"type": "function", "function": {"name": "search_shoko_series", "description": "Search local Shoko anime series.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
     {"type": "function", "function": {"name": "search_anidb_global", "description": "Search ALL AniDB series globally in Shoko.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
@@ -729,6 +741,20 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                         else:
                             valid_anidb[int(aid)] = m.get("title_english") or m.get("title_romaji") or f"AniDB #{aid}"
                 out = json.dumps(res, ensure_ascii=False)
+            elif fn == "lookup_anime_db":
+                res = animedb.describe(str(args.get("title") or ""))
+                for h in res.get("entries") or []:
+                    if h.get("anidb_id"):
+                        s = clients.shoko_by_anidb(h["anidb_id"], cache=cache)
+                        if s:
+                            valid_series[s["series_id"]] = s["name"]
+                            h["shoko_series_id"] = s["series_id"]
+                        else:
+                            valid_anidb[int(h["anidb_id"])] = h.get("title") or f"AniDB #{h['anidb_id']}"
+                out = json.dumps(res, ensure_ascii=False)
+            elif fn == "reference_episodes":
+                res = animedb.kitsu_episodes(anidb_id=int(args.get("anidb_id") or 0) or None, ep_min=args.get("ep_min"), ep_max=args.get("ep_max"))
+                out = json.dumps(res, ensure_ascii=False)[:3000]
             elif fn == "web_search":
                 res = clients.searxng_search(str(args.get("query") or ""), mapping_idx, cache=cache)
                 for r in res:
