@@ -538,6 +538,11 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
                       ("search" if trigger_search else ("unmonitor" if unmonitor else "delete_only"), audit_key))
 
     bl_cnt = 0
+    if unmonitor and arr_type == "sonarr" and early_unmon:
+        # Marking the grab failed makes Sonarr search those episodes again at once, monitored or not, and the same
+        # release turns up on another indexer (Moriarty OVA 1 came back twice). Unmonitored is enough: nothing
+        # searches an unmonitored episode on its own.
+        grab_ids = []
     for gid in grab_ids:
         try:
             http_pool.arr_req(arr_type, "POST", f"/api/v3/history/failed/{gid}", payload={}, timeout=15)
@@ -578,7 +583,7 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
         http_pool.shoko_req("GET", "/api/v3/Action/RemoveMissingFiles/true", timeout=20)
     except Exception:
         pass
-    bl_str = f" + blocklisted ({bl_cnt})" if bl_cnt else (" (no grab record to blocklist)" if blocklist else "")
+    bl_str = f" + blocklisted ({bl_cnt})" if bl_cnt else (" (not marked failed: unmonitored instead, so Sonarr doesn't re-grab it)" if (unmonitor and early_unmon) else (" (no grab record to blocklist)" if blocklist else ""))
     msg = f"Deleted {arr_type} file #{fid}{bl_str}{unmon_str}{searched}"
     config.diag_log("DELETE_BL", msg)
     return msg
