@@ -1272,7 +1272,7 @@ def run_scan(force_rescan_pending=False):
         # New matching logic: pending proposals were decided by an older version and nobody has reviewed them yet,
         # so decide them again once (v10.37 found 8 files still waiting on v10.34 proposals the new rules settle).
         logic_ver = db.get_setting("pending_logic_version", "")
-        redo_pending = logic_ver != config.VERSION
+        redo_pending = logic_ver != config.MATCH_LOGIC_VERSION
         active_ids, to_process = set(), []
         for f in files:
             fid = int(f["ID"])
@@ -1290,8 +1290,8 @@ def run_scan(force_rescan_pending=False):
         if redo_pending:
             n_redo = sum(1 for fid, _, _ in to_process if existing.get(fid) == "pending")
             if n_redo:
-                print(f"[SCAN] Matching logic changed ({logic_ver or 'unknown'} -> {config.VERSION}): re-deciding {n_redo} pending proposal(s)")
-            db.set_setting("pending_logic_version", config.VERSION)
+                print(f"[SCAN] Matching logic changed ({logic_ver or 'unknown'} -> {config.MATCH_LOGIC_VERSION}): re-deciding {n_redo} pending proposal(s)")
+            db.set_setting("pending_logic_version", config.MATCH_LOGIC_VERSION)
         with db.db_conn() as c:
             stale_pending = [(fid,) for fid, st in existing.items() if st == "pending" and fid not in active_ids]
             if stale_pending:
