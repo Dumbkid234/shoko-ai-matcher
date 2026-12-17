@@ -595,7 +595,26 @@ def compare(a, b):
     luma = round(best / n, 3)
     col, why = _colour(a, b, *bp)
     score = luma if not why else min(luma, COLOUR_FAIL_CAP)
-    return round(score, 3), {"luma": luma, "colour": col, **({"colour_mismatch": why} if why else {})}
+    trim = _trimmed(va[bp[0]], vb[bp[1]])
+    return round(score, 3), {"luma": luma, "colour": col, "trim": trim, **({"colour_mismatch": why} if why else {})}
+
+
+TRIM_FRAC = 0.25   # share of grid cells left out by the trimmed comparison
+
+
+def _trimmed(p, q, frac=TRIM_FRAC):
+    """Correlation over the cells where the two posters agree best, the worst quarter left out: a title logo, a
+    banner of credits or a corner badge covers part of one copy, the artwork underneath is the same. The same
+    artwork keeps ~0.95+ here; different artwork that happens to share a layout doesn't get past ~0.8, because
+    most of its cells disagree, not a band of them. -> float"""
+    if not p or not q or len(p) != len(q):
+        return 0.0
+    d = sorted(range(len(p)), key=lambda i: (p[i] - q[i]) ** 2)
+    keep = d[: max(8, int(len(d) * (1 - frac)))]
+    zp, zq = _z([p[i] for i in keep]), _z([q[i] for i in keep])
+    if not zp or not zq:
+        return 0.0
+    return round(sum(x * y for x, y in zip(zp, zq)) / len(keep), 3)
 
 
 def similarity(a, b):

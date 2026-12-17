@@ -10,6 +10,10 @@ greyscale/sepia or recoloured copy of the same layout doesn't count):
   0.72 .. 0.90                                     -> suggestion with both images side by side
   below 0.72                                       -> different artwork, ignored
 
+Title logos: a copy with a logo or a credits banner scores low on the whole poster (0.74-0.89) though it's the same
+artwork. A second, trimmed comparison leaves out the quarter of the grid where the two disagree most: the same
+artwork keeps 0.95+ there, different artwork stays under ~0.89, so such a copy counts as the same artwork.
+
 Text: TMDB tags posters that carry a title logo with the logo's language (ja/en/zh...); untagged ones are clean
 artwork. A textless copy always wins; one with a logo is only used when no clean copy of the same art exists, and is
 swapped for a clean one as soon as one turns up.
@@ -31,6 +35,7 @@ import uuid
 from . import config, db, http_pool, imgsig
 
 AUTO_SIM, REVIEW_SIM, MIN_GAIN = 0.90, 0.72, 1.5
+TRIM_SAME, TRIM_MIN_LUMA = 0.95, 0.70   # logo-tolerant 'same artwork' (imgsig._trimmed)
 BATCH = int(os.environ.get("POSTER_BATCH", "400"))      # series checked per run (oldest checks first)
 RECHECK_DAYS = 30
 _last = {"ran_at": None, "summary": None}
@@ -158,6 +163,12 @@ def assess(sid, aid=None, v6_hint=None, ours=None):
                 continue
             cs = _sig(url)
             sim, det = imgsig.compare(rs, cs)
+            raw = sim
+            if (sim < AUTO_SIM and det.get("trim", 0) >= TRIM_SAME and det.get("luma", 0) >= TRIM_MIN_LUMA
+                    and not det.get("colour_mismatch")):
+                # the same artwork with a title logo / credit banner on one copy: those cells disagree, the rest
+                # matches (calibrated on the library: same art 0.95-0.99 trimmed, different art at most ~0.89; 0.94-0.95 stays for review)
+                sim = round(max(sim, det["trim"] - 0.04), 3)
             w, h = c.get("w"), c.get("h")
             if c.get("upload") and not w:            # AniList: real size of the cover that would be uploaded
                 big = _sig(c["url"])
@@ -165,6 +176,7 @@ def assess(sid, aid=None, v6_hint=None, ours=None):
             gain = round((w or 0) / ref_w, 2) if w and ref_w else None
             scored.append({"key": c["key"], "source": c["source"], "w": w, "h": h, "lang": c.get("lang"), "text": has_text(c), "sim": sim, "gain": gain,
                            "colour": det.get("colour"), "colour_mismatch": det.get("colour_mismatch"),
+                           "raw_sim": raw, "trim": det.get("trim"),
                            "url": c.get("url") or c.get("remote") or c.get("shoko_path"), "probe": url, "upload": bool(c.get("upload")),
                            "preview": (_tmdb_thumb(c, "w342") if not c.get("upload") else c.get("probe")) or url,
                            "available": c.get("available", True),
