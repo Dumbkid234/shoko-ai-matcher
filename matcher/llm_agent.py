@@ -327,7 +327,8 @@ def _episode_title_fact(rel, episodes):
     if len(gw) < 2:
         return ""
     tw = set().union(*[{w for w in parser.norm_title(str(e.get("title") or "")).split() if len(w) >= 3} for e in episodes])
-    shared = gw & tw
+    stop = {"the", "and", "for", "with", "from", "that", "this", "you", "are", "was", "his", "her", "its", "into", "of"}
+    shared = (gw & tw) - stop
     return (f"FACT: the torrent names its episode '{got}'; it shares {len(shared)} word(s) with the target episode title(s)"
             + (" — a different episode title, so this is another adaptation or another episode.\n" if not shared else ".\n"))
 
