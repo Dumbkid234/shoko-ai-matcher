@@ -346,6 +346,13 @@ def decide(rows_ev):
         repeat = any(x[1].get("repeat") for x in targets)
         lbl = targets[0][0].get("target_label", "")[:70]
         sig = "; ".join(targets[0][2])
+        # a repeat of a release that names another season in words ('Regenesis 2nd Season') is now stopped at grab
+        # time (season rule), so searching again is safe: delete and re-search, don't give up on the episode
+        rel_name = (targets[0][1].get("release") or {}).get("name") or ""
+        sw = re.search(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\s+season\b|\bseason\s+(\d{1,2})\b", rel_name)
+        slot = targets[0][1].get("slot")
+        if repeat and not numbering and sw and slot and int(next(g for g in sw.groups() if g)) != int(slot[0]):
+            repeat = False
         if (numbering or repeat) and targets[0][0].get("arr_type") == "sonarr":
             why = numbering[0].split(": ", 1)[1] if numbering else "the same wrong episode came back after the last search"
             return ("delete_unmonitor", 88, f"[Evidence: {sig}] Delete, blocklist and unmonitor {lbl}: {why}. Grab this episode by hand (pick a release named SxxEyy) and turn monitoring back on.",

@@ -463,9 +463,9 @@ def _radarr_has_tmdb(tmdb):
     return any(int(m.get("tmdbId") or 0) == int(tmdb) for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or [])
 
 
-def _add_to_radarr(film):
+def _add_to_radarr(film, search=True):
     """Add a film to Radarr like the rest of the anime films (the root folder and quality profile most of them use)
-    and let Radarr search for it."""
+    and (unless search=False) let Radarr search for it."""
     movies = http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or []
     def most(key):
         c = {}
@@ -474,7 +474,7 @@ def _add_to_radarr(film):
         return max(c, key=c.get) if c else None
     root = most("rootFolderPath") or (http_pool.arr_req("radarr", "GET", "/api/v3/rootfolder", timeout=30) or [{}])[0].get("path")
     body = dict(film["lookup"], qualityProfileId=most("qualityProfileId"), rootFolderPath=root, monitored=True,
-                minimumAvailability="released", addOptions={"searchForMovie": True})
+                minimumAvailability="released", addOptions={"searchForMovie": bool(search)})
     body.pop("id", None)
     http_pool.arr_req("radarr", "POST", "/api/v3/movie", payload=body, timeout=60)
 
@@ -1611,6 +1611,46 @@ def _note_radarr_duplicate(ep_id, radarr_title, rel_title):
         print(f"[WARN] Specials: could not unmonitor {ep_id}: {ex}")
 
 
+def _film_download_to_radarr(x, dl, ep, title):
+    """-> True when the download was a film for a Sonarr special and went to Radarr instead."""
+    try:
+        show = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(x['seriesId'])}", timeout=30) or {}
+        film = _film_for_special(show, ep)
+        if not film or _radarr_has_tmdb(film["tmdb"]):
+            return False
+        items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(x['seriesId'])}"
+                                  "&filterExistingFiles=false", timeout=60) or []
+        vids = sorted((i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)
+                       and not _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(i.get("path") or "")))[0])),
+                      key=lambda i: -int(i.get("size") or 0))
+        if not vids or (len(vids) > 1 and int(vids[1].get("size") or 0) > 0.3 * int(vids[0].get("size") or 1)):
+            return False   # one main file only: a pack of several films is left for review
+        _add_to_radarr(film, search=False)
+        mv = next((m for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or [] if int(m.get("tmdbId") or 0) == int(film["tmdb"])), None)
+        if not mv:
+            return False
+        v = vids[0]
+        torrent = str(x.get("protocol") or "").lower() == "torrent"
+        qual = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
+        http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={
+            "name": "ManualImport", "importMode": "copy" if torrent else "move",
+            "files": [{"path": v["path"], "movieId": int(mv["id"]), "quality": qual, "languages": v.get("languages") or x.get("languages") or [],
+                       "releaseGroup": v.get("releaseGroup") or "", "indexerFlags": 0}]}, timeout=60)
+        if ep.get("monitored"):
+            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(ep["id"])], "monitored": False}, timeout=30)
+        # the files are Radarr's now: Sonarr's entry goes, the download client keeps them (seeding / Radarr's move)
+        try:
+            http_pool.arr_req("sonarr", "DELETE", f"/api/v3/queue/{int(x['id'])}?removeFromClient=false&blocklist=false", timeout=60)
+        except Exception:
+            pass
+        config.diag_log("QUEUE_DECIDE", f"'{title}' is the film '{mv.get('title')}' ({mv.get('year')}): added to Radarr and imported there; "
+                                        f"Sonarr's S00E{int(ep.get('episodeNumber') or 0):02d} unmonitored")
+        return True
+    except Exception as ex:
+        print(f"[WARN] Film-to-Radarr for '{title}' failed: {ex}")
+        return False
+
+
 def fix_blocked_imports():
     """Specials are released under their own title (a film's name, not S00E07), so Sonarr can grab one for the right
     special yet refuse to import it: 'Unable to parse file' / 'Invalid season or episode'. The episode it was grabbed
@@ -1677,6 +1717,11 @@ def fix_blocked_imports():
                 print(f"[IMPORT] Not imported: '{title}' is '{in_radarr}', which Radarr already has")
                 _note_radarr_duplicate(int(ep_id), in_radarr, title)
                 _remove_queue(x, blocklist=False, why=f"'{in_radarr}' is already in Radarr")
+                continue
+            # A theatrical film Radarr doesn't have yet (City Hunter S00E07 'Shinjuku Private Eyes', 2019): films
+            # belong in Radarr, so it is added there and this download is imported into it instead of Sonarr
+            if _film_download_to_radarr(x, dl, ep, title):
+                done += 1
                 continue
         try:
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(x['seriesId'])}&filterExistingFiles=false", timeout=60) or []
