@@ -1067,6 +1067,9 @@ def recent(limit=50):
 
 
 # ------------------------------------------------------------------------------------------------ imports
+# opening/ending videos, previews, menus, commercials: never an episode or a special
+_RE_EXTRA_FILE = _re.compile(r"(?i)(?:\b|_)(?:NC)?(?:OP|ED)\s*\d{0,2}[a-z]?(?:\b|_)|\bNC(?:OP|ED)\d*|\b(?:creditless|clean\s*(?:opening|ending)|"
+                            r"opening|ending|preview|yokoku|menu|PV|CM|trailer|teaser|promo|bonus|extra|sample)\b")
 _VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm")
 
 
@@ -1089,6 +1092,12 @@ def _verify_special(series_id, ep_id, rel_title):
             scores[int(e["id"])] = (len(words & rel) / len(words), len(words & rel))
     ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
     if not ranked or ranked[0][1][1] == 0:
+        # a special whose title is the show's name plus a letter ('Gantz:O'): the release names it as a whole
+        rel_n = f" {parser.norm_title(_re.sub(r'[._]', ' ', rel_title))} "
+        for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or []:
+            t = parser.norm_title(_re.sub(r"[:._]", " ", e.get("title") or ""))
+            if int(e["id"]) == int(ep_id) and len(t) >= 5 and t != parser.norm_title(show) and f" {t} " in rel_n:
+                return ep_id
         return None
     best, (ratio, hits) = ranked[0]
     if len(ranked) > 1 and ranked[1][1] == ranked[0][1]:
@@ -1342,6 +1351,8 @@ def import_blocked_regular():
         for v in vids:
             ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}
             if any(int(e.get("seasonNumber") or 0) == 0 for e in v.get("episodes") or []):
+                if _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]):
+                    continue   # 'Magi - NCOP2', 'Gantz - NCOP3': an opening video Sonarr reads as a special
                 # a special inside a season pack: only when Sonarr reads it as exactly one special that it grabbed
                 # this download for, still empty; any other special is left for the specials fix
                 regular = sorted(int(x.get("size") or 0) for x in vids if not any(int(e.get("seasonNumber") or 0) == 0 for e in x.get("episodes") or []))
@@ -1616,6 +1627,8 @@ def fix_blocked_imports():
                     done += 1
             continue   # several main files: a pack, not one episode
         v = vids[0]
+        if _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]):
+            continue   # an opening/ending video or preview is never the special
         # an unparsable name gives no quality, and Sonarr's renamer crashes without one: use the grabbed release's
         quality = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
         if not ((quality or {}).get("quality") or {}).get("id"):

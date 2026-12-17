@@ -381,6 +381,24 @@ def find_queue_item_id(arr_type, download_id="", release_title=""):
     return None
 
 
+def _tvdb_folded(shoko_ep, shoko_series_name, arr_hint):
+    """TVDB often files a franchise's sequels as later seasons of one show (Saint Seiya S9-S10 = Saint Seiya Omega,
+    Star Blazers 2199 S4 = Rebel 3199), while AniDB/TMDB keep them apart: a different TMDB show is then expected, not
+    a wrong file. It is that case when the Sonarr slot aired the same day as Shoko's episode with the same number, or
+    the slot's own title carries the sequel's name ('Omega: ...'). -> bool"""
+    aep = (arr_hint.get("episodes") or [{}])[0]
+    if not shoko_ep or not aep:
+        return False
+    s_dt, a_dt = parser.parse_date(shoko_ep.get("air_date")), parser.parse_date(aep.get("air_date"))
+    same_no = shoko_ep.get("number") is not None and int(shoko_ep.get("number") or -1) in (int(aep.get("episode") or -2), int(aep.get("absolute") or -2))
+    if s_dt and a_dt and abs((s_dt - a_dt).days) <= 2 and (same_no or parser.titles_genuinely_match(shoko_ep.get("title"), aep.get("title"))):
+        return True
+    own = {w for w in parser.norm_title(shoko_series_name or "").split() if len(w) >= 4}
+    show = {w for w in parser.norm_title(arr_hint.get("title") or "").split()}
+    extra = own - show
+    return bool(extra) and extra <= set(parser.norm_title(aep.get("title") or "").split())
+
+
 def blocklist_arr_queue_item(arr_type, queue_id=None, download_id="", release_title="", audit_key=None):
     qid = int(queue_id) if queue_id else find_queue_item_id(arr_type, download_id, release_title)
     if not qid:
@@ -824,7 +842,7 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
             reasons.append(f"Shoko ED2K says this is a {shoko_ep['type']} ('{shoko_ep['title']}'), not the main movie")
     else:
         arr_tmdb, arr_tvdb = arr_hint.get("tmdb_id"), arr_hint.get("tvdb_id")
-        if arr_tmdb and shoko_tmdb_shows and int(arr_tmdb) not in shoko_tmdb_shows:
+        if arr_tmdb and shoko_tmdb_shows and int(arr_tmdb) not in shoko_tmdb_shows and not _tvdb_folded(shoko_ep, shoko_series_name, arr_hint):
             if mapping_idx.anidb_matches_external(shoko_aid, tvdb_id=arr_tvdb, tmdb_id=arr_tmdb, imdb_id=arr_hint.get("imdb_id")) is not True:
                 severity = "blatant"
                 reasons.append(f"Shoko ED2K matched '{shoko_series_name}' (TMDB {shoko_tmdb_shows}), NOT Sonarr show TMDB #{arr_tmdb}")
