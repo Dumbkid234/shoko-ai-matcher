@@ -623,6 +623,24 @@ def handle_arr_grab_webhook(body):
     return f"Flagged ({sev}) pre-rename grab for {title}" + (" — auto-blocklist queued!" if auto_bl else "")
 
 
+# Words only ('2nd Season', 'Season 2'): an 'S02E03' tag can be scene numbering that Sonarr maps to another season on purpose
+_RE_REL_SEASON = re.compile(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\s+season\b|\bseason\s+(\d{1,2})\b")
+
+
+def release_season_conflict(rel, eps, series_seasons):
+    """The release names its own season ('Souten no Ken - Regenesis 2nd Season - 03') and the show has that season in
+    Sonarr, but it was grabbed for another season's episodes (the missing 2006 S01). -> reason or ''"""
+    m = _RE_REL_SEASON.search(rel or "")
+    if not m or not eps:
+        return ""
+    rs = int(next(g for g in m.groups() if g))
+    tgt = {int(e.get("season") or 0) for e in eps if e.get("season") is not None}
+    if not tgt or 0 in tgt or rs in tgt or rs not in set(series_seasons or []):
+        return ""
+    lbl = ", ".join(f"S{int(e['season']):02d}E{int(e['episode']):02d}" for e in eps[:3] if e.get("episode") is not None)
+    return f"Release is season {rs} ('{m.group(0)}') but was grabbed for {lbl}; this show has its own season {rs} in Sonarr"
+
+
 def scan_arr_queues():
     """Stage 1 Queue Sweep: bad pre-rename grabs + stuck 'Manual Interaction Required' queue items."""
     auto_bl = db.get_setting("auto_blocklist_arr", "false").lower() == "true"
@@ -653,6 +671,10 @@ def scan_arr_queues():
                     title = parent.get("title") or "Sonarr Download"
                     eps = [{"season": (g.get("episode") or {}).get("seasonNumber"), "episode": (g.get("episode") or {}).get("episodeNumber"), "absolute": (g.get("episode") or {}).get("absoluteEpisodeNumber"), "title": (g.get("episode") or {}).get("title"), "air_date": (g.get("episode") or {}).get("airDate") or (str((g.get("episode") or {}).get("airDateUtc") or "")[:10] or None)} for g in group if g.get("episode")]
                     sev, rsn = evaluate_grab_rules("sonarr", rel, title, target_year=parent.get("year"), target_ids={"tvdb_id": parent.get("tvdbId"), "tmdb_id": parent.get("tmdbId"), "imdb_id": parent.get("imdbId")}, episodes=eps) if parent and rel else ("", "")
+                    if not sev and parent and rel:
+                        sc = release_season_conflict(rel, eps, [int(x.get("seasonNumber") or 0) for x in parent.get("seasons") or []])
+                        if sc:
+                            sev, rsn = "blatant", sc
                     ep_lbls = [f"S{int(e['season']):02d}E{int(e['episode']):02d}" for e in eps[:4] if e.get("season") is not None and e.get("episode") is not None]
                     tlbl = ", ".join(ep_lbls) + (f" (+{len(eps)-4} more)" if len(eps) > 4 else "") if ep_lbls else title
                 else:
