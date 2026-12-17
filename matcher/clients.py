@@ -381,10 +381,21 @@ def searxng_search(query, mapping_idx=None, cache=None):
         return []
     def _run():
         try:
-            qs = urllib.parse.urlencode({"q": query, "format": "json", "categories": "general"})
-            data = http_pool.http_json("GET", f"{config.SEARXNG_URL}/search?{qs}", timeout=12)
+            results = []
+            # Named engines first, then SearXNG's defaults if they give nothing usable
+            for engines in ([config.SEARXNG_ENGINES] if config.SEARXNG_ENGINES else []) + [""]:
+                params = {"q": query, "format": "json", "categories": "general"}
+                if engines:
+                    params["engines"] = engines
+                data = http_pool.http_json("GET", f"{config.SEARXNG_URL}/search?{urllib.parse.urlencode(params)}", timeout=15)
+                # some engines return redirect links with no host ('http:///url?...'): useless to the matcher
+                results = [r for r in (data.get("results") or []) if urllib.parse.urlparse(r.get("url") or "").netloc]
+                if results:
+                    break
+            if not results:
+                print(f"[WARN] SearXNG returned no usable results for '{query[:60]}' (unresponsive: {data.get('unresponsive_engines')})")
             out = []
-            for r in (data.get("results") or [])[:5]:
+            for r in results[:5]:
                 url = r.get("url") or ""
                 snip = (r.get("content") or "")[:220]
                 mapped_aids = [int(x) for x in re.findall(r"(?:anidb\.net/(?:anime/|a)|aid=)(\d{3,6})", url + " " + snip)]

@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "10.40"
+VERSION = "10.41"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -55,6 +55,8 @@ ANIME_RADARR_KEY = os.environ.get("RADARR_API_KEY") or os.environ.get("ANIME_RAD
 JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "").rstrip("/")
 JELLYFIN_KEY = os.environ.get("JELLYFIN_API_KEY", "")
 SEARXNG_URL = os.environ.get("SEARXNG_URL", "").rstrip("/")
+# Engines asked first (DuckDuckGo CAPTCHAs and Google CSE rate limits leave SearXNG's defaults empty); "" = SearXNG's defaults
+SEARXNG_ENGINES = os.environ.get("SEARXNG_ENGINES", "bing,yahoo").strip()
 # Release Hunter: searches Prowlarr for monitored episodes/movies Sonarr/Radarr couldn't find and pushes them back
 PROWLARR_URL = os.environ.get("PROWLARR_URL", "").rstrip("/")
 PROWLARR_KEY = os.environ.get("PROWLARR_API_KEY", "")

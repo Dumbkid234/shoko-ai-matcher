@@ -61,6 +61,7 @@ AniDB/Shoko, TVDB/Sonarr and TMDB/Radarr often disagree on anime seasons, split 
   - v10.38: Pending proposals are decided again once whenever the matching logic changes, so files waiting on an older version's guess get the current rules. A planned delete whose file is already gone just closes its alert. A TV season pack grabbed for a film-length special with the same name (8 numbered episodes for a 103-min compilation) is removed and blocklisted.
   - v10.39: fixes v10.38's scan, which stopped when saving the new 'logic version' setting.
   - v10.40: Arr Guard closes a file alert by itself once the file is gone. A grab for a special that has the show's own name (Gantz S00E02 'Gantz', the 2011 film) is refused when the release doesn't name the special's year, because a release named just 'Gantz' is the show.
+  - v10.41: web search through SearXNG asks the engines that work first (`SEARXNG_ENGINES`, default `bing,yahoo`) and falls back to SearXNG's defaults; broken redirect links are skipped, and an empty search is logged.
   - Then: a download stalled for 24 h (no seeds or connections), still downloading after 7 days, failed, or blocked at import for 72 h is removed and blocklisted, and its still-missing episodes or movie are searched again.
 - **Adopting hand-added folders**
   - `matcher/adopt.py` moves a pack dropped straight into the library into Sonarr/Radarr using what Shoko proved by hash: films (an AniDB *Movie* with one TMDB id) go to Radarr, staged through Radarr's own share; every other file goes to the TVDB slot the mapping lists give its AniDB episode. Missing series/movies are added first (your profile and root folder, no search). Files are moved, never copied; anything without a certain slot, or whose slot already has a file, stays where it is. Film copies Radarr already holds at least as well can be deleted.
@@ -182,6 +183,7 @@ Click **Test**, then **Save**.
 | `JELLYFIN_API_KEY` | No | — | Jellyfin API key (yielding stays off until both are set) |
 | `VRAM_PAUSE_THRESHOLD_MB` | No | `1100` | Pause and unload Ollama when Jellyfin's estimated transcode VRAM exceeds this (MiB) |
 | `SEARXNG_URL` | No | — | SearXNG URL with the JSON format enabled. Web search is off when unset |
+| `SEARXNG_ENGINES` | No | `bing,yahoo` | SearXNG engines the matcher asks first; empty uses SearXNG's defaults. DuckDuckGo and Google often block self-hosted instances |
 | `PROWLARR_URL` | No | — | Prowlarr URL (e.g. `http://prowlarr:9696`). Enables the Release Hunter |
 | `PROWLARR_API_KEY` | No | — | Prowlarr API key (Settings → General) |
 | `HUNT_DRY_RUN` | No | `false` | `true` makes the Release Hunter search and check but send nothing (for testing) |
