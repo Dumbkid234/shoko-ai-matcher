@@ -475,6 +475,15 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
         raise RuntimeError("No episodeFileId / movieFileId recorded on this audit row")
     fid = int(arr_file_id)
     ep_ids, parent_id, file_bn, was_monitored = [], None, "", []
+    # Already gone (Auto-Guard, Sonarr or a person removed it since the plan was made): nothing to delete, close the alert
+    try:
+        http_pool.arr_req(arr_type, "GET", f"/api/v3/{'episodefile' if arr_type == 'sonarr' else 'moviefile'}/{fid}", timeout=15)
+    except Exception as ex:
+        if "404" in str(ex) or "does not exist" in str(ex):
+            if audit_key:
+                with db.db_conn() as c:
+                    c.execute("UPDATE arr_audits SET status='resolved', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (audit_key,))
+            return f"{arr_type} file #{fid} was already removed; alert closed."
     if trigger_search or blocklist or unmonitor:
         try:
             if arr_type == "sonarr":

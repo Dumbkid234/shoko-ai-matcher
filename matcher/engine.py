@@ -1212,6 +1212,10 @@ def run_scan(force_rescan_pending=False):
             dumped_ids = {r["file_id"] for r in c.execute("SELECT file_id FROM avdump_log")}
 
         stale_dups = _stale_duplicate_proposals()
+        # New matching logic: pending proposals were decided by an older version and nobody has reviewed them yet,
+        # so decide them again once (v10.37 found 8 files still waiting on v10.34 proposals the new rules settle).
+        logic_ver = db.get_setting("pending_logic_version", "")
+        redo_pending = logic_ver != config.VERSION
         active_ids, to_process = set(), []
         for f in files:
             fid = int(f["ID"])
@@ -1219,13 +1223,18 @@ def run_scan(force_rescan_pending=False):
             st = existing.get(fid)
             if st in ("approved", "ignored", "anidb_upgraded"):
                 continue
-            if st == "pending" and not force_rescan_pending and fid not in stale_dups:
+            if st == "pending" and not force_rescan_pending and not redo_pending and fid not in stale_dups:
                 continue
             locs = f.get("Locations") or []
             rel_path = (locs[0].get("RelativePath") or locs[0].get("AbsolutePath") or f"File#{fid}") if locs else f"File#{fid}"
             to_process.append((fid, rel_path, os.path.basename(rel_path.replace("\\", "/"))))
 
         to_process.sort(key=lambda x: x[1].lower())
+        if redo_pending:
+            n_redo = sum(1 for fid, _, _ in to_process if existing.get(fid) == "pending")
+            if n_redo:
+                print(f"[SCAN] Matching logic changed ({logic_ver or 'unknown'} -> {config.VERSION}): re-deciding {n_redo} pending proposal(s)")
+            db.set_setting("pending_logic_version", config.VERSION)
         with db.db_conn() as c:
             stale_pending = [(fid,) for fid, st in existing.items() if st == "pending" and fid not in active_ids]
             if stale_pending:

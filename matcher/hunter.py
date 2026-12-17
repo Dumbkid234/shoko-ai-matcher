@@ -1687,6 +1687,16 @@ def fix_blocked_imports():
                                                           os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])).split()) & sp_words)]
             if len(named) == 1:
                 mains = named
+        if len(mains) >= 3 and int(ep.get("seasonNumber") or 0) == 0 and int(ep.get("runtime") or 0) >= 60:
+            # A film-length special (Demon Slayer S00E15 'Hashira Geiko-hen', the 103-min compilation) grabbed as the TV
+            # season of the same name: the files are numbered regular episodes, so this is the season, not the special
+            numbered = [v for v in mains if _re.search(r"(?i)(?:^|[\s._\-\[(])(?:S\d{1,2}E\d{1,3}|E?\d{1,3})(?=[\s._\-\])]|$)",
+                                                        os.path.splitext(os.path.basename(str(v.get("path") or "")))[0][:12])
+                        and not _re.search(r"(?i)\b(part|pt|vol|cd|disc)\b", os.path.basename(str(v.get("path") or "")))]
+            if len(numbered) >= 3 and len(numbered) * 2 >= len(mains):
+                if _remove_queue(x, blocklist=True, why=f"it is the TV season ({len(numbered)} numbered episodes), not the {int(ep.get('runtime'))}-min special '{ep.get('title')}'"):
+                    done += 1
+                continue
         if len(mains) > 1:
             if int(ep.get("seasonNumber") or 0) == 0 and len(mains) <= 6 and not ep.get("hasFile"):
                 # one special (a film) delivered as several parts: Sonarr keeps a special as one file, so these
