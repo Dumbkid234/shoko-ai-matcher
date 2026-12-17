@@ -520,6 +520,16 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
             print(f"[WARN] Pre-delete lookup failed ({arr_type} #{fid}): {ex}")
 
     grab_ids = _find_grab_history_ids(arr_type, parent_id, fid, ep_ids, file_bn) if (blocklist and parent_id) else []
+    early_unmon = False
+    if unmonitor and arr_type == "sonarr" and ep_ids and not early_unmon:
+        # Unmonitor FIRST: marking the grab failed makes Sonarr search for a replacement at once ('Redownload failed'),
+        # and while the episode is still monitored it grabs the same wrong release again (Moriarty OVA 1/2 came back
+        # two minutes after being deleted)
+        try:
+            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ep_ids, "monitored": False}, timeout=15)
+            early_unmon = True
+        except Exception as ex:
+            print(f"[WARN] Unmonitor before delete failed ({fid}): {ex}")
     ep_path = f"/api/v3/episodefile/{fid}" if arr_type == "sonarr" else f"/api/v3/moviefile/{fid}"
     http_pool.arr_req(arr_type, "DELETE", ep_path, timeout=20)
     if audit_key:
@@ -557,7 +567,7 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
                 searched = f" & searched movie #{parent_id}"
         except Exception as ex:
             searched = f" (search failed: {ex})"
-    unmon_str = ""
+    unmon_str = f" + unmonitored ({len(ep_ids)} ep)" if early_unmon else ""
     if unmonitor and arr_type == "sonarr" and ep_ids:
         try:
             http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ep_ids, "monitored": False}, timeout=15)
