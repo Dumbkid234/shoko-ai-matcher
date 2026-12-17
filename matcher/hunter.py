@@ -1185,7 +1185,7 @@ def clean_stale_blocked():
     Downloads for episodes still missing are left alone (the import fix or you may still place them). -> removed"""
     if not config.ANIME_SONARR_URL:
         return 0
-    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000&includeEpisode=true", timeout=90) or {}
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000&includeEpisode=true&includeUnknownSeriesItems=true", timeout=90) or {}
     by_dl = {}
     for x in q.get("records") or []:
         by_dl.setdefault(x.get("downloadId") or x["id"], []).append(x)
@@ -1195,6 +1195,10 @@ def clean_stale_blocked():
                       " ".join(m for st in r.get("statusMessages") or [] for m in st.get("messages") or []).lower() for r in rows)
         if not nothing and any(r.get("trackedDownloadState") != "importBlocked" for r in rows):
             continue
+        if not rows[0].get("seriesId") and isinstance(dl, str):
+            g = _grab_record(dl)   # a download Sonarr can't name ('unable to parse'): its grab record knows the series
+            if g:
+                rows = [dict(r, seriesId=g["seriesId"]) for r in rows]
         if rows[0].get("seriesId") and isinstance(dl, str):
             try:
                 left = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(rows[0]['seriesId'])}"
