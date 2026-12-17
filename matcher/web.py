@@ -524,7 +524,9 @@ class WebHandler(BaseHTTPRequestHandler):
                     raise ValueError(f"Unsupported setting: {k}")
                 db.set_setting(k, v)
                 msg = f"Saved {k} = {v}"
-                if k == "group_big_model" and v == "true":
+                if k == "group_big_model" and v == "true" and config.LLM_OPENAI_URL:
+                    msg = f"Reasoning on: {config.LLM_OPENAI_MODEL} answers the grouping AI with thinking turned on (no extra download)"
+                elif k == "group_big_model" and v == "true":
                     if not clients.model_info(config.REASON_MODEL)[0]:
                         _, jm = jobs.submit("pull_reason_model", f"Download {config.REASON_MODEL}",
                                             lambda: clients.pull_model(config.REASON_MODEL, lambda t: config.set_state(progress=t)))
