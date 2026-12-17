@@ -258,7 +258,10 @@ def signals(ev, row):
         warn.append(f"agrees: Shoko's episode title '{st[:50]}' matches the slot '{at[:50]}', so the file is probably right")
     if fm and ev.get("shoko_ep_min") and _mismatch(fm, ev["shoko_ep_min"]):
         warn.append(f"link_suspect: file is {fm:.0f} min but the Shoko episode it is linked to is {ev['shoko_ep_min']:.0f} min")
-    if rel.get("absolute_numbered") and rel.get("episode") is not None and rel["episode"] == ev.get("shoko_ep_number") and slot and rel["episode"] != slot[1]:
+    # a release that names its season in words ('Regenesis 2nd Season - 09') numbers episodes within that season:
+    # not absolute numbering, so searching again won't grab the same file once the season rule blocks it
+    season_worded = bool(re.search(r"(?i)\b\d{1,2}(?:st|nd|rd|th)\s+season\b|\bseason\s+\d{1,2}\b", (rel or {}).get("name") or ""))
+    if rel.get("absolute_numbered") and not season_worded and rel.get("episode") is not None and rel["episode"] == ev.get("shoko_ep_number") and slot and rel["episode"] != slot[1]:
         warn.append(f"numbering: '{rel['name'][:60]}' uses absolute/AniDB numbering ({rel['episode']}); Sonarr maps that number to {row.get('target_label', '')[:6]}, so searching again grabs the same file")
     return wrong, warn
 
@@ -343,6 +346,13 @@ def decide(rows_ev):
         repeat = any(x[1].get("repeat") for x in targets)
         lbl = targets[0][0].get("target_label", "")[:70]
         sig = "; ".join(targets[0][2])
+        # a repeat of a release that names another season in words ('Regenesis 2nd Season') is now stopped at grab
+        # time (season rule), so searching again is safe: delete and re-search, don't give up on the episode
+        rel_name = (targets[0][1].get("release") or {}).get("name") or ""
+        sw = re.search(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\s+season\b|\bseason\s+(\d{1,2})\b", rel_name)
+        slot = targets[0][1].get("slot")
+        if repeat and not numbering and sw and slot and int(next(g for g in sw.groups() if g)) != int(slot[0]):
+            repeat = False
         if (numbering or repeat) and targets[0][0].get("arr_type") == "sonarr":
             why = numbering[0].split(": ", 1)[1] if numbering else "the same wrong episode came back after the last search"
             return ("delete_unmonitor", 88, f"[Evidence: {sig}] Delete, blocklist and unmonitor {lbl}: {why}. Grab this episode by hand (pick a release named SxxEyy) and turn monitoring back on.",

@@ -367,6 +367,13 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
         if ckey in _QUEUE_LLM_CACHE:
             return _QUEUE_LLM_CACHE[ckey]
     is_s00 = bool(episodes and any(int(e.get("season") or 0) == 0 for e in episodes))
+    if is_s00 and len(episodes) == 1:
+        # the special's own title in the release name is that special ('City Hunter Movie-Shinjuku Private Eyes 2019'
+        # for S00E07 'Shinjuku Private Eyes'); the model once read S00E07 as 'Season 1 Episode 7' and blocked it
+        et = parser.norm_title(episodes[0].get("title") or "")
+        rn = parser.norm_title(rel)
+        if len(et) >= 8 and (f" {et} " in f" {rn} " or parser.titles_genuinely_match(episodes[0].get("title") or "", rel)):
+            return "", ""
     if not ((arr_type == "radarr") or is_s00 or (_token_overlap(rel, title) < 0.45) or _lesson_hit("grab", f"{rel} {title}")
             or _extra_show_words(rel, title)):
         return "", ""
@@ -390,7 +397,8 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
             "If the torrent name carries an episode title, compare it with TARGET EPISODE TITLES: if they share no meaning "
             "(different words, different events), it is another adaptation or another episode -> match=false.\n"
             + lessons_for("grab", f"{rel} {title}") +
-            f"APP: {arr_type} | TARGET: {title} ({target_year or '?'}) | SLOT: {tlbl}\n"
+            "Slot labels: S00Exx is the SPECIALS season (films, OVAs, specials), never Season 1; S01E07 is Season 1 Episode 7.\n"
+                        f"APP: {arr_type} | TARGET: {title} ({target_year or '?'}) | SLOT: {tlbl}\n"
             + (f"TARGET EPISODE TITLES: {'; '.join(str(e.get('title') or '') for e in (episodes or [])[:4])}\n" if episodes else "")
             + _episode_title_fact(rel, episodes)
             + (f"TARGET SHOW'S SEASONS ON TVDB (a later season can be a sequel/spin-off under its own name): {seasons}\n" if seasons else "")
