@@ -213,6 +213,17 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             if arr_type == "sonarr" and eps and (eps[0].get("season") or 0) > 0:
                 warns.append(f"Release contains '{mo.group(1)}' (special/OVA grabbed for regular S{int(eps[0].get('season') or 0):02d}E{int(eps[0].get('episode') or 0):02d})")
 
+    # 2b. A special that shares the show's own name (Gantz S00E02 'Gantz', the 2011 live-action film): a release named
+    # just the show ('[RH] Gantz [DVDRip]') is the show itself unless it names the special's own year
+    if arr_type == "sonarr" and len(eps) == 1 and int(eps[0].get("season") or 0) == 0 and not parser._RE_SE.search(rel):
+        e_t = parser.norm_title(eps[0].get("title") or "")
+        e_d = parser.parse_date(eps[0].get("air_date"))
+        if e_t and e_t == parser.norm_title(target_title or "") and e_d:
+            yrs = {int(y) for y in re.findall(r"(?<!\d)((?:19|20)\d{2})(?!\d)", rel)}
+            if e_d.year not in yrs:
+                blatant.append(f"The special S00E{int(eps[0].get('episode') or 0):02d} has the show's own name '{eps[0].get('title')}'; "
+                               f"this release doesn't name its year ({e_d.year}), so it is the show, not the special")
+
     # 3. Future / Impossible fresh Blu-ray check
     if arr_type == "sonarr" and eps:
         dts = [parser.parse_date(e.get("air_date")) for e in eps]
@@ -1804,6 +1815,20 @@ def run_ai_task_planner(only_title=None):
                 rows = [dict(r) for r in c.execute("SELECT * FROM arr_audits WHERE status='open' AND title=?", (only_title,)).fetchall()]
             else:
                 rows = [dict(r) for r in c.execute("SELECT * FROM arr_audits WHERE status='open' ORDER BY title").fetchall()]
+        # A file alert whose file is already gone (deleted by Auto-Guard, Sonarr or a person) has nothing left to decide
+        gone = []
+        for r in rows:
+            if r.get("stage") in ("post_hash", "dup_cross_app", "dup_same") and r.get("arr_file_id"):
+                try:
+                    http_pool.arr_req(r["arr_type"], "GET", f"/api/v3/{'episodefile' if r['arr_type'] == 'sonarr' else 'moviefile'}/{int(r['arr_file_id'])}", timeout=15)
+                except Exception as ex:
+                    if "404" in str(ex) or "does not exist" in str(ex):
+                        gone.append(r["audit_key"])
+        if gone:
+            with db.db_conn() as c:
+                c.executemany("UPDATE arr_audits SET status='resolved', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", [(k,) for k in gone])
+            print(f"[ARR-AUDIT] Closed {len(gone)} alert(s) whose file is already gone")
+            rows = [r for r in rows if r["audit_key"] not in set(gone)]
         if not rows:
             return True, "No open Arr Guard items to plan."
 
