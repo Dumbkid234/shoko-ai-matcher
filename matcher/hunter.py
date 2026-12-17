@@ -1184,6 +1184,19 @@ def _special_file_from_same_release(ep, rec):
         ef = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(ep['episodeFileId'])}", timeout=30) or {}
     except Exception:
         return False
+    # Sonarr's history: an earlier grab of this exact release name, imported for this episode afterwards
+    try:
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?episodeId={int(ep['id'])}&pageSize=30", timeout=30) or {}
+        recs = sorted((h.get("records") if isinstance(h, dict) else h) or [], key=lambda r: str(r.get("date") or ""))
+        want, seen_grab = parser.norm_title(rec.get("title") or ""), False
+        for r in recs:
+            if r.get("eventType") == "grabbed" and parser.norm_title(r.get("sourceTitle") or "") == want \
+                    and str((r.get("data") or {}).get("downloadId") or r.get("downloadId") or "") != str(rec.get("downloadId") or ""):
+                seen_grab = True
+            elif seen_grab and r.get("eventType") in ("downloadFolderImported", "episodeFileImported"):
+                return True
+    except Exception:
+        pass
     grp = str(ef.get("releaseGroup") or "").strip().lower()
     m = _re.search(r"-([A-Za-z0-9]+)\s*$", str(rec.get("title") or "")) or _re.search(r"^\[([^\]]+)\]", str(rec.get("title") or ""))
     rel_grp = (m.group(1) if m else "").lower()
