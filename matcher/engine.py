@@ -626,6 +626,11 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                         if local:
                             valid_series[local["series_id"]] = local["name"]
                             h["shoko_series_id"] = local["series_id"]
+                            # its episodes go first in the preload, so a title match is in plain sight
+                            leps = clients.shoko_list_episodes(local["series_id"], cache=cache)[:30]
+                            record_eps(local["series_id"], leps)
+                            preloaded.insert(0, f"SERIES {local['series_id']} (AniDB {aid}): {local['name']} (total_eps={len(leps)}, {h.get('episode_minutes')} min each, LENGTH FITS THIS FILE)\n  "
+                                             + "\n  ".join(f"{e['episode_id']}|{e['type'][:1]}{e['number']}|{e['title']}|{e['air_date']}|{'HAS_FILE' if e.get('has_file') else 'EMPTY'}" for e in leps))
                         else:
                             valid_anidb[int(aid)] = h.get("title") or f"AniDB #{aid}"
     except Exception as ex:
