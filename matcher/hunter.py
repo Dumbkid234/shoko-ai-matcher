@@ -1767,6 +1767,30 @@ def _radarr_file_fits(fname, m):
     return not want or bool(want & _small_numbers(fname))
 
 
+def _radarr_folder_empty(rec):
+    """Radarr sees no files at the download's output path (checked by path, not just by download id)."""
+    try:
+        folder = str(rec.get("outputPath") or "")
+        if not folder:
+            return False
+        items = http_pool.arr_req("radarr", "GET", f"/api/v3/manualimport?folder={urllib.parse.quote(folder)}&filterExistingFiles=false", timeout=120) or []
+        return not any(str(i.get("path") or "").lower().endswith(_VIDEO) for i in items)
+    except Exception:
+        return False
+
+
+def _radarr_remove_queue(rec, blocklist, why):
+    try:
+        keep = config.seed_protected(rec.get("indexer"))
+        http_pool.arr_req("radarr", "DELETE", f"/api/v3/queue/{int(rec['id'])}?removeFromClient={'false' if keep else 'true'}"
+                          f"&blocklist={'true' if blocklist else 'false'}", timeout=60)
+        config.diag_log("QUEUE_CLEAN", f"Removed '{rec.get('title')}' from Radarr's queue ({why})" + (", blocklisted" if blocklist else ""))
+        return True
+    except Exception as ex:
+        print(f"[WARN] Radarr queue clean: could not remove {rec.get('title')}: {ex}")
+        return False
+
+
 def radarr_grab_movie(download_id):
     """The movie Radarr's 'grabbed' history record names for a download -> movie dict or None."""
     try:
@@ -1811,6 +1835,11 @@ def fix_blocked_radarr():
             continue
         vids = sorted((i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)), key=lambda i: -int(i.get("size") or 0))
         if not vids:
+            if x.get("status") == "completed" and not int(x.get("sizeleft") or 0) and _radarr_folder_empty(x):
+                # a finished download whose files are gone (cleaned up or moved away): nothing can ever be imported.
+                # Cleared without blocklisting, so the release can still be grabbed again.
+                if _radarr_remove_queue(x, blocklist=False, why="its downloaded files no longer exist"):
+                    done += 1
             continue
         mains = [v for v in vids if int(v.get("size") or 0) > 0.3 * int(vids[0].get("size") or 1)]
         quality = lambda v: v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
