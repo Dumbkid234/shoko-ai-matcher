@@ -1277,6 +1277,15 @@ def _release_is_series(rec, cache):
     names = [ser.get("title") or "", ser.get("sortTitle") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []]
     if "_anidb" not in ser:
         ser["_anidb"] = _main_titles(tvdb_id=ser.get("tvdbId"))
+        # the offline anime database's synonyms too: 'Youkoso Japari Park' is 'Welcome to Japari Park', and Sonarr
+        # had no alternate titles for it while the AniDB title lookup came back empty
+        try:
+            from . import animedb
+            for h in animedb.lookup_title(ser.get("title") or "")[:3]:
+                full = animedb.by_id(anidb_id=h.get("anidb_id"), mal_id=h.get("mal_id"), anilist_id=h.get("anilist_id")) or {}
+                ser["_anidb"] += [h.get("title") or ""] + list(full.get("synonyms") or [])
+        except Exception:
+            pass
     names += ser["_anidb"]
     known = set().union(*[_stem_tokens(n) for n in names if n])
     words = {w for w in _stem_tokens(shown) if not w.isdigit()}
