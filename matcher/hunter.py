@@ -343,6 +343,11 @@ def _franchise_same(ep_title, show_title, radarr_title):
 def _special_in_radarr(ep, show_title=""):
     """A Sonarr special that Radarr already has as a movie (a film listed as S00Exx). -> the Radarr title or None"""
     t = ep.get("title") or ""
+    compact = lambda x: _re.sub(r"[^a-z0-9]", "", str(x or "").lower())
+    if len(compact(t)) >= 5:
+        for title, names in _radarr_names():
+            if any(compact(n) == compact(t) for n in names):   # 'Gantz:O' is Radarr's 'GANTZ:O'
+                return title
     if len(audit._title_tokens(t)) < 2:
         return None
     df = audit._title_df()

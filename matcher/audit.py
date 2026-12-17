@@ -702,6 +702,14 @@ def rescue_stuck_queue_item(audit_key):
             raise RuntimeError("Could not determine Sonarr seriesId for stuck download")
         all_eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(sid)}", timeout=20) or []
         by_se = {(int(e.get("seasonNumber") or 0), int(e.get("episodeNumber") or 0)): int(e["id"]) for e in all_eps}
+        has_file = {int(e["id"]) for e in all_eps if e.get("hasFile")}
+        # the episodes Sonarr grabbed this download for: a file is only ever imported to those (an 'S00E01' TV special
+        # read as S01E01 replaced the real episode 1 once)
+        try:
+            qrec = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000", timeout=30) or {}
+            grabbed = {int(x["episodeId"]) for x in qrec.get("records") or [] if x.get("downloadId") == dl_id and x.get("episodeId")}
+        except Exception:
+            grabbed = set()
         by_abs = {int(e["absoluteEpisodeNumber"]): int(e["id"]) for e in all_eps if e.get("absoluteEpisodeNumber")}
 
         files_payload = []
@@ -724,6 +732,13 @@ def rescue_stuck_queue_item(audit_key):
                         ep_ids = [by_se[(1, parsed["episode"])]]
             if not ep_ids:
                 continue
+            rel_s0 = parsed["season"] == 0 or re.search(r"(?i)\bS00E\d", bn) is not None
+            if rel_s0 and any(int(e.get("seasonNumber") or 0) > 0 for e in all_eps if int(e["id"]) in ep_ids):
+                continue   # the file names a special, Sonarr's reading put it on a regular episode
+            if grabbed and not set(ep_ids) <= grabbed:
+                continue   # never onto an episode this download wasn't grabbed for
+            if not grabbed and set(ep_ids) & has_file:
+                continue   # unknown grab: never over an episode that already has its file
             files_payload.append({
                 "path": p, "seriesId": int(sid), "episodeIds": ep_ids,
                 "quality": it.get("quality"), "languages": it.get("languages") or [],
