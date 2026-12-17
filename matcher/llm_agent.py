@@ -261,13 +261,21 @@ def add_lesson(domain, example, verdict, why, source="review"):
                   (domain, example[:400], verdict, why[:400], source))
 
 
+_SEEDED = []
+
+
+def _ensure_seed(c):
+    if not _SEEDED:
+        for d, ex, v, why in _SEED_LESSONS:
+            c.execute("INSERT OR IGNORE INTO llm_lessons (domain, example, verdict, why, source) VALUES (?,?,?,?, 'seed')", (d, ex, v, why))
+        _SEEDED.append(1)
+
+
 def lessons_for(domain, text, k=6):
     """The lessons most related to this case (shared title words), seeded ones included. -> prompt block or ''"""
     try:
         with db.db_conn() as c:
-            if not c.execute("SELECT 1 FROM llm_lessons WHERE source='seed' LIMIT 1").fetchone():
-                for d, ex, v, why in _SEED_LESSONS:
-                    c.execute("INSERT OR IGNORE INTO llm_lessons (domain, example, verdict, why, source) VALUES (?,?,?,?, 'seed')", (d, ex, v, why))
+            _ensure_seed(c)
             rows = [dict(r) for r in c.execute("SELECT example, verdict, why FROM llm_lessons WHERE domain=? ORDER BY id DESC LIMIT 300", (domain,))]
     except Exception:
         return ""
@@ -284,6 +292,7 @@ def _lesson_hit(domain, text):
     words = {w for w in parser.norm_title(text).split() if len(w) >= 4}
     try:
         with db.db_conn() as c:
+            _ensure_seed(c)
             exs = [r["example"] for r in c.execute("SELECT example FROM llm_lessons WHERE domain=? AND verdict='wrong'", (domain,))]
     except Exception:
         return False
