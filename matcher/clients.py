@@ -793,7 +793,14 @@ def shoko_mediainfo(file_id, cache=None):
             alangs = [str(a.get("LanguageCode") or a.get("Language") or "").lower() for a in auds if a.get("LanguageCode") or a.get("Language")]
             slangs = [str(s.get("LanguageCode") or s.get("Language") or "").lower() for s in subs if s.get("LanguageCode") or s.get("Language")]
             dur_g, dur_v = _parse_dur_min(gen.get("Duration") or mi.get("Duration")), _parse_dur_min(v0.get("Duration"))
-            if isinstance(dur_g, (int, float)) and isinstance(dur_v, (int, float)) and dur_v > 0 and dur_g > 1.5 * dur_v:
+            try:   # frames / frame rate: what the video really lasts, whatever the container header says
+                fc, fr = float(v0.get("FrameCount") or 0), float(v0.get("FrameRate") or 0)
+                dur_f = round(fc / fr / 60.0, 1) if fc > 0 and fr > 0 else None
+            except Exception:
+                dur_f = None
+            if not isinstance(dur_v, (int, float)) or dur_v <= 0:
+                dur_v = dur_f
+            if isinstance(dur_v, (int, float)) and dur_v > 0 and (not isinstance(dur_g, (int, float)) or dur_g > 1.5 * dur_v):
                 dur_g = dur_v   # a broken container header (600 min for a 24 min episode): the video stream knows better
             return {
                 "duration_min": dur_g,

@@ -265,6 +265,9 @@ _SEED_LESSONS = [
     ("match", "'Solo Leveling (2024) - S00E01 - How to Get Stronger' (a recap special) linked to Episode 4 'I've Gotta Get Stronger'", "wrong",
      "Sharing a word or two with an episode's title doesn't make a file that episode: a special/recap (S00, short, different title) "
      "goes to the matching special (S/O type), never to a regular episode that already has a file."),
+    ("match", "'Summer Pockets (2025) - S00E01 - Omnibus 01 Across the Seven Seas' linked to Episode 6 'Across the Seven Seas' (which already has a file)", "wrong",
+     "An omnibus/recap compilation special (S00, 'Omnibus N', 'Recap', 'Digest', 'Soushuuhen') is named after the arc it sums up; it is not that "
+     "episode. When AniDB has no matching special for it, answer matched=false: it stays unlinked, never a duplicate of a regular episode."),
     ("match", "a 2-minute file Sonarr filed as a special, whose hash Shoko identifies as 'Credits 3 - Opening 2'", "wrong",
      "Openings, endings and trailers (AniDB types C and T) are never an episode or a special; such a file in an episode slot is a wrong grab."),
 ]

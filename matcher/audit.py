@@ -252,8 +252,11 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             if s_rel is not None and s_arr is not None:
                 if s_rel == s_arr and e_rel != e_arr and e_rel != abs_arr:
                     blatant.append(f"Release says S{s_rel:02d}E{e_rel:02d} but Sonarr matched S{s_arr:02d}E{e_arr:02d}")
-                elif (s_rel == 0 or s_arr == 0) and s_rel != s_arr:
-                    warns.append(f"Release S{s_rel:02d}E{e_rel:02d} vs Sonarr S{s_arr:02d}E{e_arr:02d} (Specials/Season mismatch)")
+                elif (s_rel == 0 or s_arr == 0) and s_rel != s_arr and e_rel != 0:   # 'S01E00' is no episode number
+                    # Sonarr's own scene mapping says the release's SxxEyy is this slot (TVDB moved Trigun Stampede E12
+                    # 'High Noon at July' to S00E01): no contradiction
+                    if not (aep.get("scene_season") == s_rel and aep.get("scene_episode") == e_rel):
+                        warns.append(f"Release S{s_rel:02d}E{e_rel:02d} vs Sonarr S{s_arr:02d}E{e_arr:02d} (Specials/Season mismatch)")
             elif s_rel is None and s_arr is not None and s_arr > 0:
                 cour_reset = bool(re.search(r"\b(part|cour|season|s)\s*[2-9]\b|2nd|3rd|4th", rel, re.I))
                 if e_rel not in (e_arr, abs_arr) and not cour_reset and (abs_arr is None or e_arr == abs_arr or e_rel > abs_arr):
@@ -276,6 +279,8 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
 
     # 5. Year contradiction
     rel_yr = parser.extract_source_year(rel)
+    if rel_yr and arr_type == "radarr" and re.search(r"\(\d{4}\)\s*-\s*S\d{1,2}E\d{1,4}\b", rel):
+        rel_yr = None   # a Sonarr library name ('Lupin III (1971) - S00E47 - ...'): that year is the series', not the film's
     if rel_yr:
         if arr_type == "radarr" and target_year:
             diff = abs(rel_yr - int(target_year))
