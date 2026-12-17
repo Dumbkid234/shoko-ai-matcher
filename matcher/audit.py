@@ -651,7 +651,7 @@ def scan_arr_queues():
         if (arr_type == "sonarr" and not (config.ANIME_SONARR_URL and config.ANIME_SONARR_KEY)) or (arr_type == "radarr" and not (config.ANIME_RADARR_URL and config.ANIME_RADARR_KEY)):
             continue
         try:
-            qpath = "/api/v3/queue?pageSize=1000&includeSeries=true&includeEpisode=true" if arr_type == "sonarr" else "/api/v3/queue?pageSize=1000&includeMovie=true"
+            qpath = "/api/v3/queue?pageSize=1000&includeSeries=true&includeEpisode=true" if arr_type == "sonarr" else "/api/v3/queue?pageSize=1000&includeMovie=true&includeUnknownMovieItems=true"
             q = http_pool.arr_req(arr_type, "GET", qpath, timeout=20)
             recs = q.get("records", []) if isinstance(q, dict) else (q or [])
             by_dl = {}
@@ -679,6 +679,9 @@ def scan_arr_queues():
                     tlbl = ", ".join(ep_lbls) + (f" (+{len(eps)-4} more)" if len(eps) > 4 else "") if ep_lbls else title
                 else:
                     parent = r0.get("movie") or {}
+                    if not parent and r0.get("downloadId"):
+                        from . import hunter as _h
+                        parent = _h.radarr_grab_movie(r0["downloadId"]) or {}
                     title = parent.get("title") or "Radarr Download"
                     sev, rsn = evaluate_grab_rules("radarr", rel, title, target_year=parent.get("year"), target_ids={"tmdb_id": parent.get("tmdbId"), "imdb_id": parent.get("imdbId")}, movie_meta=parent) if parent and rel else ("", "")
                     tlbl = f"{title} ({parent.get('year') or '?'})"

@@ -1758,6 +1758,18 @@ def _radarr_file_fits(fname, m):
     return not want or bool(want & _small_numbers(fname))
 
 
+def radarr_grab_movie(download_id):
+    """The movie Radarr's 'grabbed' history record names for a download -> movie dict or None."""
+    try:
+        h = http_pool.arr_req("radarr", "GET", f"/api/v3/history?downloadId={urllib.parse.quote(str(download_id))}&pageSize=20", timeout=30) or {}
+        ids = {int(r["movieId"]) for r in (h.get("records") if isinstance(h, dict) else h) or [] if r.get("eventType") == "grabbed" and r.get("movieId")}
+        if len(ids) != 1:
+            return None
+        return http_pool.arr_req("radarr", "GET", f"/api/v3/movie/{ids.pop()}", timeout=30) or None
+    except Exception:
+        return None
+
+
 def fix_blocked_radarr():
     """Radarr grabs a film by its own search and then refuses it: 'matched to movie by ID, manual import required',
     'unable to parse file'. The movie it was grabbed for is known, so its main video file is imported to it when the
@@ -1766,12 +1778,18 @@ def fix_blocked_radarr():
     exactly one such movie still without a file. -> downloads imported"""
     if not config.ANIME_RADARR_URL:
         return 0
-    q = http_pool.arr_req("radarr", "GET", "/api/v3/queue?pageSize=500&includeMovie=true", timeout=60) or {}
+    q = http_pool.arr_req("radarr", "GET", "/api/v3/queue?pageSize=500&includeMovie=true&includeUnknownMovieItems=true", timeout=60) or {}
     movies = None
     done = 0
     for x in q.get("records") or []:
-        if x.get("trackedDownloadState") not in ("importBlocked", "importPending") or not x.get("movieId") or not x.get("downloadId"):
+        if x.get("trackedDownloadState") not in ("importBlocked", "importPending") or not x.get("downloadId"):
             continue
+        if not x.get("movieId"):
+            # Radarr lost track of which movie it was ('matched to movie by ID'): its grab record still says
+            g = radarr_grab_movie(x["downloadId"])
+            if not g:
+                continue
+            x = dict(x, movieId=g["id"], movie=g)
         msgs = " ".join(m for st in x.get("statusMessages") or [] for m in st.get("messages") or [])
         if not _RE_RADARR_FIXABLE.search(msgs) or _RE_NO_IMPORT.search(msgs):
             continue
@@ -1790,7 +1808,10 @@ def fix_blocked_radarr():
         plan = []
         if len(mains) == 1:
             v = mains[0]
-            if m.get("hasFile") or not (_radarr_file_fits(os.path.basename(v["path"]), m) or _radarr_file_fits(x.get("title") or "", m)):
+            if m.get("hasFile"):
+                print(f"[IMPORT] Left for review (Radarr): '{m.get('title')}' already has a file; '{x.get('title')}' is only worth importing if it is an upgrade (Arr Guard lists it)")
+                continue
+            if not (_radarr_file_fits(os.path.basename(v["path"]), m) or _radarr_file_fits(x.get("title") or "", m)):
                 print(f"[IMPORT] Left for review (Radarr): '{x.get('title')}' doesn't clearly name '{m.get('title')}'")
                 continue
             plan.append((v, m))
