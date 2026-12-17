@@ -365,7 +365,10 @@ def upsert_arr_audit(audit_key, stage, arr_type, severity, title, target_label, 
     with db.db_conn() as c:
         row = c.execute("SELECT status FROM arr_audits WHERE audit_key=?", (audit_key,)).fetchone()
         if row and row["status"] in ("dismissed", "blocklisted", "deleted", "alt_order", "remapped", "rescued"):
-            return False
+            # A queued grab the AI waved through as 'alternate order' comes back when a fixed rule now proves it wrong
+            # (Fist of the Blue Sky: 'Regenesis 2nd Season' grabs for the 2006 S01, dismissed by the planner)
+            if not (row["status"] == "alt_order" and stage == "pre_rename" and severity == "blatant"):
+                return False
         c.execute("""
         INSERT INTO arr_audits (audit_key, stage, arr_type, severity, title, target_label, actual_label, reason, queue_id, download_id, arr_file_id, shoko_file_id, status, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', CURRENT_TIMESTAMP)
@@ -2108,6 +2111,18 @@ def run_ai_task_planner(only_title=None):
                 if ("Wrong Duplicate Episode!" in (x.get("reason") or "") or "Exact ED2K duplicate" in (x.get("reason") or ""))
                 and (not (x.get("target_label") or "").startswith("S00") or "Exact ED2K duplicate" in (x.get("reason") or ""))
             ]
+            # 'Alternate order' is about how files are numbered, never about a download in the queue, and never when the
+            # plan itself says the files are another show (the planner wrote 'spin-off/sequel, not the original' and
+            # still chose to dismiss: Fist of the Blue Sky)
+            pre_items = [x for x in items if x.get("stage") == "pre_rename"]
+            if action == "dismiss_alt_order" and (pre_items or re.search(r"(?i)spin-?off|sequel|prequel|remake|reboot|different (show|series)|not the (original|same)|wrong (show|series)", summary or "")):
+                bl = [x for x in pre_items if x.get("queue_id")]
+                if pre_items and len(bl) == len(items):
+                    action, conf = "blocklist_queue", min(conf, 85)
+                    summary = f"[Guardrail: queued grabs can't be an alternate order; they are the wrong release] Cancel & blocklist {len(bl)} queued grab(s). {summary}"
+                else:
+                    action, conf = "manual_review", min(conf, 55)
+                    summary = f"[Guardrail: the plan says these are another show, which isn't an alternate order] {summary}"
             if action == "dismiss_alt_order" and (atype == "radarr" or dup_cross_items or main_wrong_dups):
                 if atype == "radarr":
                     action, conf = "manual_review", min(conf, 50)
