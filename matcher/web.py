@@ -153,7 +153,9 @@ def queue_watcher_loop():
     time.sleep(35)
     while True:
         try:
-            if config.scan_lock.locked() or config.audit_lock.locked():
+            # Only Arr Guard's own jobs (remaps, deletes) conflict with queue fixes; a library scan (which can spend
+            # many minutes in the AI) doesn't, so stuck downloads aren't left waiting behind it
+            if config.audit_lock.locked():
                 telemetry.bump("queue_watch_skipped_busy")
             else:
                 fl, bl, st = audit.scan_arr_queues()
