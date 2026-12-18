@@ -151,8 +151,11 @@ def _sonarr_slot_state(series_title, season, episode, shoko_eid, cache):
     try:
         ef = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(ep['episodeFileId'])}", timeout=15) or {}
         bn = os.path.basename(str(ef.get("relativePath") or ef.get("path") or "").replace("\\", "/"))
+        cache.get_or_set(("ev_occupant", series_title, season, episode), lambda: {"ef_id": int(ef.get("id") or 0), "name": bn, "size": int(ef.get("size") or 0)})
         data = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(bn, safe='')}", timeout=10)
         items = data.get("List", []) if isinstance(data, dict) else (data or [])
+        if not items:
+            return "unknown_file"   # a file Shoko has no record of: nothing proves what it is
         if items and shoko_eid:
             other = _shoko_file(items[0]["ID"])
             eids = {int(e.get("ID")) for b in (other.get("SeriesIDs") or []) for e in (b.get("EpisodeIDs") or []) if e.get("ID")}
@@ -220,6 +223,13 @@ def gather(row, cache=None):
         ev["target_slot"] = f"S{ts:02d}E{te:02d}"
         try:
             ev["target_state"] = _sonarr_slot_state(row.get("title"), ts, te, shoko_eid, cache)
+            occ = cache.get_or_set(("ev_occupant", row.get("title"), ts, te), lambda: None)
+            if occ:
+                ev["target_file"] = occ
+            if row.get("arr_file_id"):
+                me = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(row['arr_file_id'])}", timeout=15) or {}
+                ev["file_name"] = os.path.basename(str(me.get("relativePath") or "").replace("\\", "/"))
+                ev["file_size"] = int(me.get("size") or 0)
         except Exception:
             ev["target_state"] = "unknown"
     return ev
@@ -342,6 +352,26 @@ def decide(rows_ev):
     empty_moves = [x for x in post if x[1].get("target_state") == "empty"]
     if empty_moves and len(empty_moves) == len(post):
         return ("remap_show", 88, f"[Evidence] {empty_moves[0][1]['target_slot']} is empty and this file belongs there: move it (remap), don't delete it. Then re-search the slot it leaves.", {"remap": True})
+    # A file that belongs in a slot already holding a copy of the same episode: keep the better copy in the right
+    # slot (Honey and Clover: 'Hachimitsu to Clover II - 12' BD sat in special S00E01 while S02E12 had a DVD copy)
+    occupied = [x for x in post if x[1].get("target_state") in ("same_episode", "unknown_file") and x[1].get("target_file") and x[1].get("file_name")
+                and x[0].get("arr_type") == "sonarr" and x[0].get("arr_file_id")]
+    if occupied and len(occupied) == len(post) and len(occupied) <= 3:
+        upgrades, drops, lines = [], [], []
+        for row, ev, _, _ in occupied:
+            mine = (audio_rank(ev["file_name"]), quality_rank(ev["file_name"]), ev.get("file_size") or 0)
+            theirs = (audio_rank(ev["target_file"]["name"]), quality_rank(ev["target_file"]["name"]), ev["target_file"].get("size") or 0)
+            if mine > theirs:
+                upgrades.append({"audit_key": row["audit_key"], "occupant_ef_id": ev["target_file"]["ef_id"], "arr_file_id": int(row["arr_file_id"])})
+                lines.append(f"{ev['target_slot']}: this copy is better, it replaces {ev['target_file']['name'][:60]}")
+            else:
+                drops.append({"audit_key": row["audit_key"], "arr_file_id": int(row["arr_file_id"])})
+                lines.append(f"{ev['target_slot']} already has the better copy: delete this one")
+        proven = all(x[1].get("target_state") == "same_episode" for x in occupied)
+        return ("sort_duplicates", 92 if proven else 85,
+                ("[Evidence] The file is that episode (AniDB hash) and its slot already holds a copy" if proven else
+                 "[Evidence] The file is that episode (AniDB hash); its slot holds a file Shoko doesn't know, filed there by Sonarr") + ": "
+                + "; ".join(lines) + ". The special's slot is left empty and monitored.", {"upgrades": upgrades, "drops": drops})
     targets = [x for x in post if x[0].get("arr_file_id")]
     if 1 <= len(targets) <= 3 and all(delete_allowed(x[2]) for x in targets):
         numbering = [w for x in targets for w in x[3] if w.startswith("numbering")]
