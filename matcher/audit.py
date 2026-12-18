@@ -495,6 +495,30 @@ def _find_grab_history_ids(arr_type, parent_id, arr_file_id, ep_ids=None, file_b
         return []
 
 
+def users_own_file(arr_type, arr_file_id):
+    """The file was moved in from a folder in your own library (the app's 'adopt' or your own manual import), not
+    downloaded: Sonarr/Radarr's import record says it was dropped from inside one of their root folders. Your own
+    files are never deleted automatically (SEED Destiny's hchcsen 480i episodes had been adopted from your folder and
+    were deleted as a 'second release'; Sonarr has no recycle bin). Unknown -> False. -> bool"""
+    try:
+        f = http_pool.arr_req(arr_type, "GET", f"/api/v3/{'episodefile' if arr_type == 'sonarr' else 'moviefile'}/{int(arr_file_id)}", timeout=15) or {}
+        roots = [str(r.get("path") or "").rstrip("/") + "/" for r in config.ttl_cached(f"arr_roots:{arr_type}", 3600,
+                 lambda: http_pool.arr_req(arr_type, "GET", "/api/v3/rootfolder", timeout=20) or [])]
+        parent = f.get("seriesId") if arr_type == "sonarr" else f.get("movieId")
+        path = f.get("path") or ""
+        if not parent or not path:
+            return False
+        q = f"/api/v3/history/series?seriesId={int(parent)}&eventType=3" if arr_type == "sonarr" else f"/api/v3/history/movie?movieId={int(parent)}&eventType=3"
+        for h in http_pool.arr_req(arr_type, "GET", q, timeout=30) or []:
+            d = h.get("data") or {}
+            if (d.get("importedPath") or "") == path:
+                dropped = d.get("droppedPath") or ""
+                return any(dropped.startswith(r) for r in roots if r != "/")
+    except Exception:
+        return False
+    return False
+
+
 def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=False, blocklist=True, unmonitor=False):
     if not arr_file_id:
         raise RuntimeError("No episodeFileId / movieFileId recorded on this audit row")
@@ -2649,6 +2673,9 @@ def auto_guard():
             pass
         elif len(rows) != len(keys) or not all(r["status"] == "open" and (any(k in (r["reason"] or "") for k in _PROVEN_DUP) or _both_copies_proven(r)) for r in rows):
             skipped += 1
+            continue
+        if t["action"] != "sort_duplicates" and any(users_own_file(t.get("arr_type") or "sonarr", x["arr_file_id"]) for x in targets if x.get("arr_file_id")):
+            skipped += 1   # one of your own files (adopted from your folder): only you delete it
             continue
         try:
             execute_approved_ai_task(t["task_key"])
