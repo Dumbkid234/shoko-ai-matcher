@@ -1400,7 +1400,7 @@ def recent(limit=50):
 # opening/ending videos, previews, menus, commercials: never an episode or a special
 _RE_EXTRA_FILE = _re.compile(r"(?:\bNC(?:OP|ED)\d*[a-z]?\b|(?<![A-Za-z])(?:OP|ED)\s?\d{1,2}[a-z]?(?![A-Za-z0-9])|"
                             r"(?i:\bcreditless\b|\bclean\s(?:opening|ending)\b|\bpreview\b|\byokoku\b|\bmenu\b|\btrailer\b|"
-                            r"\bteaser\b)|\bPV\s?\d*\b|\bCM\s?\d+\b)")
+                            r"\bteaser\b)|\bPV\s?\d*\b|\bCM\s?\d+\b|\bBD\s?Box\s(?:CM|PV)\b)")
 _VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm")
 
 
@@ -1645,6 +1645,13 @@ def _release_is_series(rec, cache):
     if int((p.get("series") or {}).get("id") or 0) == sid:
         return "same"
     shown = (p.get("parsedEpisodeInfo") or {}).get("seriesTitle") or ""
+    # Sonarr leaves technical tags in a show name it half-read ('Macross II (BDRip 1440x  HEVC FLACx2 2'): the name
+    # ends at the first bracket
+    shown = _re.split(r"\s*[\[(]", shown)[0].strip()
+    if not shown:
+        # Sonarr can't read a name with no episode numbers ('Macross II (BDRip 1440x1080p x265 ...)[sxales](v2)'):
+        # the show name is what our own parser takes from it
+        shown = parser.parse_anime_filename(rel).get("title") or ""
     names = [ser.get("title") or "", ser.get("sortTitle") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []]
     if "_anidb" not in ser:
         ser["_anidb"] = _main_titles(tvdb_id=ser.get("tvdbId"))
@@ -1758,6 +1765,34 @@ def _number_by_title(vids, series_id, eps):
     return [v for v, _ in mapped]
 
 
+def _number_some_unread(vids, eps):
+    """Sonarr read most of a pack but not every file ('Macross II - 01v2 (BDRip 1440x1080p ...)'): an unread file that
+    names exactly one episode number, of the one season the download was grabbed for, still empty and not read by
+    another file, is that episode. -> None"""
+    seasons = {int(e.get("seasonNumber") or 0) for e in eps.values()}
+    if len(seasons) != 1 or 0 in seasons:
+        return
+    taken = {int(e.get("id") or 0) for v in vids for e in v.get("episodes") or []}
+    by_no = {int(e.get("episodeNumber") or 0): (i, e) for i, e in eps.items()}
+    for v in vids:
+        if v.get("episodes"):
+            continue
+        name = os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]
+        name = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", name)
+        found = {int(m.group(1)) for m in _RE_FILE_EPNUM.finditer(name)}
+        if len(found) != 1:
+            continue
+        n = found.pop()
+        if n not in by_no:
+            continue
+        i, e = by_no[n]
+        if i in taken or e.get("hasFile"):
+            continue
+        taken.add(i)
+        v["episodes"] = [{"id": i, "seasonNumber": e.get("seasonNumber"), "episodeNumber": n, "hasFile": e.get("hasFile"),
+                          "monitored": e.get("monitored", True)}]
+
+
 def _pack_extra_ok(item, rel_title):
     """A pack's file for episodes Sonarr didn't list in the grab ('E01-04' grabbed for E04, 'Seasons 01-02' grabbed for
     S01E01-02) still goes in when those episodes are empty and monitored and the name says so plainly: the file is
@@ -1776,6 +1811,8 @@ def _pack_extra_ok(item, rel_title):
 
 _RE_NO_IMPORT = _re.compile(r"not an? (?:custom format )?upgrade|sample|already imported|existing file on disk|no files found|"
                            r"unpack|password|not enough free space", _re.I)
+# refusals that belong to one file of a pack: that file is left out, the others still go in
+_RE_PER_FILE = _re.compile(r"(?i)\bsample\b|already imported|existing file on disk|not an? (?:custom format )?upgrade")
 _RE_COUR = _re.compile(r"\b(?:part|cour)\s*\d|\b\d+(?:st|nd|rd|th)\s+(?:season|cour)\b", _re.I)
 
 
@@ -1830,7 +1867,7 @@ def import_blocked_regular():
         grabbed_specials = {i for i, e in eps.items() if int(e.get("seasonNumber") or 0) == 0 and not e.get("hasFile")}
         eps = {i: e for i, e in eps.items() if int(e.get("seasonNumber") or 0) > 0}   # specials have their own fix
         if ((not eps and not grabbed_specials) or (all(e.get("hasFile") for e in eps.values()) and not grabbed_specials)
-                or (_RE_NO_IMPORT.search(_re.sub(r"(?i)\bsample\b", " ", msgs) if len(rows) > 1 else msgs) and not short)
+                or (_RE_NO_IMPORT.search(_RE_PER_FILE.sub(" ", msgs) if len(rows) > 1 else msgs) and not short)
                 or _RE_COUR.search(r0.get("title") or "")):
             # in a pack, one file Sonarr calls a sample (Tenchi's 230 MB '13.5') no longer blocks the others: that
             # file alone is left out below
@@ -1853,9 +1890,14 @@ def import_blocked_regular():
         except Exception:
             continue
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6
-                and (short or not any("sample" in str(x.get("reason") or "").lower() for x in i.get("rejections") or []))]
+                and not any(_RE_PER_FILE.search(str(x.get("reason") or "")) and not (short and "sample" in str(x.get("reason") or "").lower())
+                            for x in i.get("rejections") or [])]
+        # openings, endings and promos in a pack never go in, and never block the episodes (Macross II's NCOP, NCED,
+        # 'BD Box CM' kept episodes 01 and 06 out)
+        vids = [v for v in vids if not _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])]
         vids = _number_by_title(vids, int(r0["seriesId"]), eps)
         _number_unread_files(vids, eps)
+        _number_some_unread(vids, eps)
         plan, used, ok = [], set(), bool(vids)
         for v in vids:
             ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}
