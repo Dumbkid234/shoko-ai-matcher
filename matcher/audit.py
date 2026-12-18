@@ -541,7 +541,12 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
         except Exception as ex:
             print(f"[WARN] Unmonitor before delete failed ({fid}): {ex}")
     ep_path = f"/api/v3/episodefile/{fid}" if arr_type == "sonarr" else f"/api/v3/moviefile/{fid}"
-    http_pool.arr_req(arr_type, "DELETE", ep_path, timeout=20)
+    try:
+        http_pool.arr_req(arr_type, "DELETE", ep_path, timeout=20)
+    except Exception as ex:
+        if "404" not in str(ex) and "does not exist" not in str(ex):
+            raise
+        # removed in the meantime (two Auto-Guard passes at once): the goal is reached
     if audit_key:
         with db.db_conn() as c:
             c.execute("UPDATE arr_audits SET status='deleted', fix_action=?, updated_at=CURRENT_TIMESTAMP WHERE audit_key=?",
