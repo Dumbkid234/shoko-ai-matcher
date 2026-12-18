@@ -154,6 +154,8 @@ def _sonarr_slot_state(series_title, season, episode, shoko_eid, cache):
         cache.get_or_set(("ev_occupant", series_title, season, episode), lambda: {"ef_id": int(ef.get("id") or 0), "name": bn, "size": int(ef.get("size") or 0)})
         data = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(bn, safe='')}", timeout=10)
         items = data.get("List", []) if isinstance(data, dict) else (data or [])
+        if not items:
+            return "unknown_file"   # a file Shoko has no record of: nothing proves what it is
         if items and shoko_eid:
             other = _shoko_file(items[0]["ID"])
             eids = {int(e.get("ID")) for b in (other.get("SeriesIDs") or []) for e in (b.get("EpisodeIDs") or []) if e.get("ID")}
@@ -352,7 +354,7 @@ def decide(rows_ev):
         return ("remap_show", 88, f"[Evidence] {empty_moves[0][1]['target_slot']} is empty and this file belongs there: move it (remap), don't delete it. Then re-search the slot it leaves.", {"remap": True})
     # A file that belongs in a slot already holding a copy of the same episode: keep the better copy in the right
     # slot (Honey and Clover: 'Hachimitsu to Clover II - 12' BD sat in special S00E01 while S02E12 had a DVD copy)
-    occupied = [x for x in post if x[1].get("target_state") == "same_episode" and x[1].get("target_file") and x[1].get("file_name")
+    occupied = [x for x in post if x[1].get("target_state") in ("same_episode", "unknown_file") and x[1].get("target_file") and x[1].get("file_name")
                 and x[0].get("arr_type") == "sonarr" and x[0].get("arr_file_id")]
     if occupied and len(occupied) == len(post) and len(occupied) <= 3:
         upgrades, drops, lines = [], [], []
@@ -365,7 +367,10 @@ def decide(rows_ev):
             else:
                 drops.append({"audit_key": row["audit_key"], "arr_file_id": int(row["arr_file_id"])})
                 lines.append(f"{ev['target_slot']} already has the better copy: delete this one")
-        return ("sort_duplicates", 92, "[Evidence] The file is that episode (AniDB hash) and its slot already holds a copy: "
+        proven = all(x[1].get("target_state") == "same_episode" for x in occupied)
+        return ("sort_duplicates", 92 if proven else 85,
+                ("[Evidence] The file is that episode (AniDB hash) and its slot already holds a copy" if proven else
+                 "[Evidence] The file is that episode (AniDB hash); its slot holds a file Shoko doesn't know, filed there by Sonarr") + ": "
                 + "; ".join(lines) + ". The special's slot is left empty and monitored.", {"upgrades": upgrades, "drops": drops})
     targets = [x for x in post if x[0].get("arr_file_id")]
     if 1 <= len(targets) <= 3 and all(delete_allowed(x[2]) for x in targets):
