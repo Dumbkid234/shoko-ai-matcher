@@ -221,7 +221,7 @@ def _next_best(arr, query, want, season=None):
 # ------------------------------------------------------------------------------------------------ Sonarr
 _RE_RANGE = _re.compile(r"(?:^|[\s(\[#_.-])(\d{1,4})\s*(?:-|~|to)\s*(\d{1,4})(?:\s*(?:fin|end|complete))?(?=$|[\s)\]_.])", _re.I)
 _RE_SEASON_ONLY = _re.compile(r"\b(?:S|Season\s*)(\d{1,2})\b(?!\s*E\d)", _re.I)
-_RE_MULTI_SEASON = _re.compile(r"\bS\d{1,2}\s*(?:\+|-|~|&)\s*S?\d{1,2}\b|\bseasons?\s*\d+\s*(?:-|~|&|and)\s*\d+", _re.I)
+_RE_MULTI_SEASON = _re.compile(r"\bS\d{1,2}\s*(?:\+|-|~|&|and)\s*S?\d{1,2}\b|\bseasons?\s*\d+\s*(?:-|~|&|and)\s*\d+", _re.I)
 
 
 def _episode_range(rel_title):
@@ -967,6 +967,60 @@ def _names_exactly(rel_title, tgt):
     return bool(nt) and nt in want - {""}
 
 
+def _other_anime(rel_title, ser, season=None):
+    """The release's show name is another anime in the offline database: '[F-R] Souten no Ken Re-Genesis / Fist of the
+    Blue Sky Re-Genesis S01' is AniDB 13540 (2018), not Fist of the Blue Sky (2006, AniDB 4750), though Sonarr mapped
+    it there. Unknown names say nothing. -> bool"""
+    try:
+        from . import animedb
+    except Exception:
+        return False
+    def ids(name):
+        return {int(x["anidb_id"]) for x in animedb.lookup_title(name) if x.get("anidb_id")}
+    t = _re.sub(r"^\s*\[[^\]]*\]\s*", "", rel_title or "")
+    t = _re.split(r"\s+(?:S\d{1,2}\b|\(|\[|-\s*\d)", t)[0]
+    rel_ids = set()
+    for seg in t.split(" / "):
+        rel_ids |= ids(seg.strip())
+    if not rel_ids:
+        return False
+    mine = set()
+    if season is not None and ser.get("tvdbId"):
+        # the AniDB entries this TVDB season is: Fist of the Blue Sky S01 is the 2006 show (4750), S02 is Re:Genesis
+        # (13540), so a 'Re-Genesis S01' pack Sonarr maps to S01 is the wrong season, though the same Sonarr series
+        try:
+            mappings.MAPPINGS.refresh_if_needed()
+            for ep in (1, 2):
+                mine |= {int(h[0]) for h in mappings.MAPPINGS.resolve_episode(tvdb_id=ser["tvdbId"], season=int(season), episode=ep,
+                                                                              media_type="show") or []}
+        except Exception:
+            pass
+    if not mine and season is not None and ser.get("tvdbId"):
+        # this season isn't in the mapping lists, but another season is that anime: the release is that season
+        for other in sorted({int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []} - {0, int(season)}):
+            try:
+                theirs = {int(h[0]) for h in mappings.MAPPINGS.resolve_episode(tvdb_id=ser["tvdbId"], season=other, episode=1,
+                                                                                media_type="show") or []}
+            except Exception:
+                theirs = set()
+            if theirs and rel_ids <= theirs:
+                return True
+    if not mine:
+        for n in [ser.get("title") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []]:
+            mine |= ids(_re.sub(r"\s*\(\d{4}\)\s*$", "", n))
+    return bool(mine) and not (rel_ids & mine)
+
+
+def _profile_score(title, series_id):
+    """Sonarr's own custom-format score for a name it couldn't number (no score came with the search result):
+    '[ScarletNeko] Puni Puni Poemy [480p][AV1]' scores -10000 on your profile. -> int or None"""
+    try:
+        p = http_pool.arr_req("sonarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(title)}", timeout=30) or {}
+        return int(p.get("customFormatScore")) if p.get("customFormatScore") is not None else None
+    except Exception:
+        return None
+
+
 def _alive(r):
     return r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0
 
@@ -1031,7 +1085,8 @@ def fill_missing(now, report):
         # ('Strike Witches (S1 +S2 + 501st + Movie), Brave Witches (S1 + OVA)').
         mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and _any_version_ok(r)
                 and (audit.release_title_score(r.get("title") or "", tgt) or 0) >= 0.5 and not _bundle(r.get("title") or "")
-                and not _other_year(r.get("title") or "", ser.get("year")) and not _too_heavy(r, ser, size_sn)]
+                and not _other_year(r.get("title") or "", ser.get("year")) and not _too_heavy(r, ser, size_sn)
+                and not _other_anime(r.get("title") or "", ser, sn)]
         def guard_ok(r, nums):
             # the grab guard's own rules, checked before grabbing rather than refused after ('Hello World and Another
             # World' for the 3-episode Another World)
@@ -1070,7 +1125,8 @@ def fill_missing(now, report):
                     if (int(r.get("mappedSeriesId") or 0) == sid and rej and all(_RE_UNMAPPED.search(x) for x in rej)
                             and not _RE_NOT_SERIES.search(t) and (not rng or (rng[0] <= 1 and rng[1] >= size_sn))
                             and int(r.get("size") or 0) >= 80e6 * size_sn and (audit.release_title_score(t, tgt) or 0) >= 0.8
-                            and _names_exactly(t, tgt) and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn)):
+                            and _names_exactly(t, tgt) and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn)
+                            and not _bundle(t) and not _other_anime(t, ser, sn) and (_profile_score(t, sid) or 0) >= 0):
                         loose.append(r)
                 if loose:
                     all_ids = [int(e["id"]) for e in config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: []) if int(e.get("seasonNumber") or 0) == sn]
@@ -1662,6 +1718,46 @@ def _number_unread_files(vids, eps):
         v["episodes"] = [{"id": i, "seasonNumber": e.get("seasonNumber"), "episodeNumber": n, "hasFile": e.get("hasFile"), "monitored": e.get("monitored", True)}]
 
 
+_RE_LEAD_NO = _re.compile(r"^\s*(?:E|EP|Episode\s*)?(\d{1,3})(\.\d)?\s*[-._ ]+\s*(\S.*)$", _re.I)
+
+
+def _number_by_title(vids, series_id, eps):
+    """A pack whose files are named '01 Ryoko Resurrected' ... '13 Here Comes Jurai' (Tenchi Muyo! Ryo-Ohki, seasons
+    1 and 2 in one download): Sonarr reads every file as the whole season ('Single episode file contains all
+    episodes'). Each file goes to the one episode of the show whose title is the file's title AND whose episode or
+    absolute number is its leading number; a '07.5' file is a special between episodes and is left out. Episodes of
+    another season in the same pack are added when empty and monitored. Only when Sonarr reads no file as a single
+    episode, and every file resolves. -> the files to import (vids unchanged when this doesn't apply)"""
+    if not vids or any(len(v.get("episodes") or []) == 1 for v in vids):
+        return vids
+    allep = config.ttl_cached(f"sonarr_eps:{int(series_id)}", 600,
+                              lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}", timeout=60) or [])
+    regular = [e for e in allep if int(e.get("seasonNumber") or 0) > 0]
+    mapped = []
+    for v in vids:
+        name = os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]
+        name = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", name).strip()
+        m = _RE_LEAD_NO.match(name)
+        if not m:
+            return vids
+        if m.group(2):
+            continue   # '07.5 Mihoshi's Space Adventure': a special between episodes
+        n, t = int(m.group(1)), m.group(3)
+        hits = [e for e in regular if parser.titles_genuinely_match(t, e.get("title") or "")
+                and n in (e.get("absoluteEpisodeNumber"), e.get("episodeNumber"))]
+        if len(hits) != 1:
+            return vids
+        mapped.append((v, hits[0]))
+    if not mapped or len({int(e["id"]) for _, e in mapped}) != len(mapped):
+        return vids
+    for v, e in mapped:
+        v["episodes"] = [{"id": int(e["id"]), "seasonNumber": e.get("seasonNumber"), "episodeNumber": e.get("episodeNumber"),
+                          "hasFile": e.get("hasFile"), "monitored": e.get("monitored", True)}]
+        if not e.get("hasFile") and e.get("monitored", True):
+            eps.setdefault(int(e["id"]), e)
+    return [v for v, _ in mapped]
+
+
 def _pack_extra_ok(item, rel_title):
     """A pack's file for episodes Sonarr didn't list in the grab ('E01-04' grabbed for E04, 'Seasons 01-02' grabbed for
     S01E01-02) still goes in when those episodes are empty and monitored and the name says so plainly: the file is
@@ -1754,6 +1850,7 @@ def import_blocked_regular():
         except Exception:
             continue
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6]
+        vids = _number_by_title(vids, int(r0["seriesId"]), eps)
         _number_unread_files(vids, eps)
         plan, used, ok = [], set(), bool(vids)
         for v in vids:
