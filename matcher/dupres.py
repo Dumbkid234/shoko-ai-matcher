@@ -211,15 +211,21 @@ def shoko_release_pass(dry=False):
         kept = [f for f in cands[0].get("Files") or [] if not f.get("IsRedundant")]
         real = sum(1 for c in cands[1:] for f in c.get("Files") or [] if f.get("IsRedundant") and not _different_cut(f, kept))
         whole = real > MAX_COPIES_PER_SERIES
-        if whole:
-            # a whole second release of the show (SEED Destiny: Sonarr's 480p episodes beside your own 1080p HD
-            # Remaster remux folder, 49 files): which one Sonarr should manage is your call, never a bulk delete
+        if whole and all(str(c.get("Resolution") or "") == str(cands[0].get("Resolution") or "") for c in cands[1:]):
+            # a whole second release of the show at the same resolution: which one Sonarr should manage is your
+            # call, never a bulk delete (another resolution is marked a variation below)
             lines.append(f"{s['SeriesTitle']}: left for you: {real} files are a whole second release")
             left += real
         for c in cands[1:]:
+            # a whole second release at another resolution is a second version of the show you keep on purpose
+            # (SEED and SEED Destiny: the 480p broadcast-era Blu-ray beside the 1080p HD Remaster, your call to keep
+            # both): every file of it is marked a variation, nothing is deleted
+            other_version = whole and (c.get("Resolution") or "") and cands[0].get("Resolution") \
+                and str(c.get("Resolution")) != str(cands[0].get("Resolution"))
             for red in [f for f in c.get("Files") or [] if f.get("IsRedundant")]:
                 name = os.path.basename(red.get("AbsolutePath") or "")
-                why = _different_cut(red, kept)
+                why = _different_cut(red, kept) or (f"a whole {c.get('Resolution')} release beside the "
+                                                    f"{cands[0].get('Resolution')} one: a second version kept on purpose" if other_version else "")
                 if why:
                     if not dry:
                         http_pool.shoko_req("PUT", f"/api/v3/File/{int(red['VideoLocalID'])}/Variation?value=true", timeout=20)
