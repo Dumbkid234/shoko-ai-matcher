@@ -509,9 +509,20 @@ def users_own_file(arr_type, arr_file_id):
         if not parent or not path:
             return False
         q = f"/api/v3/history/series?seriesId={int(parent)}&eventType=3" if arr_type == "sonarr" else f"/api/v3/history/movie?movieId={int(parent)}&eventType=3"
-        for h in http_pool.arr_req(arr_type, "GET", q, timeout=30) or []:
+        q = q.replace("&eventType=3", "")
+        hist = http_pool.arr_req(arr_type, "GET", q, timeout=30) or []
+        # follow renames back to the path the file had when it was imported
+        names = {path}
+        for _ in range(5):
+            more = {(h.get("data") or {}).get("sourcePath") for h in hist
+                    if str(h.get("eventType") or "").lower().endswith("renamed") and (h.get("data") or {}).get("path") in names}
+            more = {m for m in more if m} - names
+            if not more:
+                break
+            names |= more
+        for h in hist:
             d = h.get("data") or {}
-            if (d.get("importedPath") or "") == path:
+            if str(h.get("eventType") or "") in ("downloadFolderImported", "3") and (d.get("importedPath") or "") in names:
                 dropped = d.get("droppedPath") or ""
                 return any(dropped.startswith(r) for r in roots if r != "/")
     except Exception:
