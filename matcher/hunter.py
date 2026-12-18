@@ -1718,6 +1718,46 @@ def _number_unread_files(vids, eps):
         v["episodes"] = [{"id": i, "seasonNumber": e.get("seasonNumber"), "episodeNumber": n, "hasFile": e.get("hasFile"), "monitored": e.get("monitored", True)}]
 
 
+_RE_LEAD_NO = _re.compile(r"^\s*(?:E|EP|Episode\s*)?(\d{1,3})(\.\d)?\s*[-._ ]+\s*(\S.*)$", _re.I)
+
+
+def _number_by_title(vids, series_id, eps):
+    """A pack whose files are named '01 Ryoko Resurrected' ... '13 Here Comes Jurai' (Tenchi Muyo! Ryo-Ohki, seasons
+    1 and 2 in one download): Sonarr reads every file as the whole season ('Single episode file contains all
+    episodes'). Each file goes to the one episode of the show whose title is the file's title AND whose episode or
+    absolute number is its leading number; a '07.5' file is a special between episodes and is left out. Episodes of
+    another season in the same pack are added when empty and monitored. Only when Sonarr reads no file as a single
+    episode, and every file resolves. -> the files to import (vids unchanged when this doesn't apply)"""
+    if not vids or any(len(v.get("episodes") or []) == 1 for v in vids):
+        return vids
+    allep = config.ttl_cached(f"sonarr_eps:{int(series_id)}", 600,
+                              lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}", timeout=60) or [])
+    regular = [e for e in allep if int(e.get("seasonNumber") or 0) > 0]
+    mapped = []
+    for v in vids:
+        name = os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]
+        name = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", name).strip()
+        m = _RE_LEAD_NO.match(name)
+        if not m:
+            return vids
+        if m.group(2):
+            continue   # '07.5 Mihoshi's Space Adventure': a special between episodes
+        n, t = int(m.group(1)), m.group(3)
+        hits = [e for e in regular if parser.titles_genuinely_match(t, e.get("title") or "")
+                and n in (e.get("absoluteEpisodeNumber"), e.get("episodeNumber"))]
+        if len(hits) != 1:
+            return vids
+        mapped.append((v, hits[0]))
+    if not mapped or len({int(e["id"]) for _, e in mapped}) != len(mapped):
+        return vids
+    for v, e in mapped:
+        v["episodes"] = [{"id": int(e["id"]), "seasonNumber": e.get("seasonNumber"), "episodeNumber": e.get("episodeNumber"),
+                          "hasFile": e.get("hasFile"), "monitored": e.get("monitored", True)}]
+        if not e.get("hasFile") and e.get("monitored", True):
+            eps.setdefault(int(e["id"]), e)
+    return [v for v, _ in mapped]
+
+
 def _pack_extra_ok(item, rel_title):
     """A pack's file for episodes Sonarr didn't list in the grab ('E01-04' grabbed for E04, 'Seasons 01-02' grabbed for
     S01E01-02) still goes in when those episodes are empty and monitored and the name says so plainly: the file is
@@ -1810,6 +1850,7 @@ def import_blocked_regular():
         except Exception:
             continue
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6]
+        vids = _number_by_title(vids, int(r0["seriesId"]), eps)
         _number_unread_files(vids, eps)
         plan, used, ok = [], set(), bool(vids)
         for v in vids:
