@@ -116,6 +116,8 @@ def apply(pl):
     from . import engine
     if pl["keep_new"]:
         engine.approve_proposal_row(row)
+    if audit.users_own_file("sonarr", pl["drop_arr_file_id"]):
+        raise RuntimeError("that copy came from one of your own folders: never deleted automatically")
     msg = audit.delete_arr_bad_file("sonarr", pl["drop_arr_file_id"], trigger_search=False, blocklist=False, unmonitor=True)
     with db.db_conn() as c:
         c.execute("UPDATE proposals SET status=?, reason=?, updated_at=CURRENT_TIMESTAMP WHERE file_id=?",
@@ -241,6 +243,8 @@ def shoko_release_pass(dry=False):
                       and _hash_linked(_shoko_file(red["VideoLocalID"]), eid) and _hash_linked(_shoko_file(k["VideoLocalID"]), eid)
                       and _rank(_place_rel(k["VideoLocalID"], k["PlaceID"]), k.get("FileSize"), k["VideoLocalID"])
                       >= _rank(rel, red.get("FileSize"), red["VideoLocalID"]))
+                if ok and audit.users_own_file("sonarr", h["arr_file_id"]):
+                    ok = False   # one of your own files: left for you
                 if ok:
                     if not dry:
                         audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False, unmonitor=True)
@@ -292,7 +296,7 @@ def shoko_release_pass(dry=False):
                     fits = [(l, h) for l, h in sonarr if dur and rt(h) and abs(rt(h) - dur) <= max(5, 0.15 * dur)]
                 if len(fits) == 1:
                     for l, h in sonarr:
-                        if l is fits[0][0]:
+                        if l is fits[0][0] or audit.users_own_file("sonarr", h["arr_file_id"]):
                             continue
                         if not dry:
                             audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False, unmonitor=False)
@@ -304,6 +308,9 @@ def shoko_release_pass(dry=False):
                 left += 1
                 continue
             for l, h in sonarr:
+                if audit.users_own_file("sonarr", h["arr_file_id"]):
+                    left += 1
+                    continue
                 if not dry:
                     audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False, unmonitor=True)
                 removed += 1
