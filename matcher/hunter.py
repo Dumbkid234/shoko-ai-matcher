@@ -1743,6 +1743,40 @@ def _same_release_imported(rec):
 STALE_BLOCKED_HOURS = 48
 
 
+def _imported_from(download_id):
+    """Sonarr's history has an import from this download. -> bool"""
+    try:
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?downloadId={urllib.parse.quote(str(download_id))}&pageSize=50", timeout=30) or {}
+    except Exception:
+        return False
+    h = h.get("records", []) if isinstance(h, dict) else h
+    return any(x.get("eventType") in ("downloadFolderImported", "episodeFileImported") for x in h)
+
+
+def _all_have_files(rows):
+    """Every episode these queue rows are for has a file now (read fresh: the queue's own copies go stale). -> bool"""
+    ids = {int((r.get("episode") or {}).get("id") or r.get("episodeId") or 0) for r in rows} - {0}
+    if not ids:
+        return False
+    try:
+        eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(rows[0]['seriesId'])}", timeout=60) or []
+    except Exception:
+        return False
+    have = {int(e["id"]) for e in eps if e.get("hasFile")}
+    return ids <= have
+
+
+def _untrack(rec, why):
+    """Sonarr stops tracking a finished download; the client keeps it, nothing is blocklisted. -> 1 or 0"""
+    try:
+        http_pool.arr_req("sonarr", "DELETE", f"/api/v3/queue/{int(rec['id'])}?removeFromClient=false&blocklist=false", timeout=60)
+        config.diag_log("QUEUE_CLEAN", f"Sonarr stopped tracking '{rec.get('title')}' ({why}); the download client keeps it")
+        return 1
+    except Exception as ex:
+        print(f"[WARN] Queue clean: could not untrack {rec.get('title')}: {ex}")
+        return 0
+
+
 def clean_stale_blocked():
     """A download blocked at import for 2+ days whose episodes all already have files can't add anything: Sonarr refused
     it as no upgrade, or matched it to the wrong episode ('Part 2 - 10' read as 1x10). It is removed and blocklisted.
@@ -1773,6 +1807,13 @@ def clean_stale_blocked():
                 # its files are gone (imported one by one, then cleaned up by the client): a dead queue entry
                 removed += _remove_queue(rows[0], blocklist=False, why="no files left in the download to import")
                 continue
+        if rows[0].get("seriesId") and isinstance(dl, str) and str(rows[0].get("status") or "").lower() == "completed" \
+                and _imported_from(dl) and _all_have_files(rows):
+            # its files are in the library already, yet Sonarr keeps it and imports it over and over (Getter Robo's
+            # pack: 200+ imports for 51 files), or into slots a remap emptied. Sonarr stops tracking it; the client
+            # keeps it (it's the source of those files, maybe still seeding), nothing is blocklisted.
+            removed += _untrack(rows[0], "its files are already imported and every episode has a file")
+            continue
         eps = [r.get("episode") for r in rows]
         if eps and all(e and e.get("hasFile") for e in eps) and rows[0].get("seriesId") and _same_release_imported(rows[0]):
             # a second download of a release whose files Sonarr already imported (parallel searches grabbed it twice)
