@@ -466,7 +466,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 else:
                     _, msg = posters.dismiss(int(sid))
             elif self.path == "/nsfw_scan":
-                _, msg = jobs.submit("nsfw", "Find 18+ tag suggestions", nsfw.scan)
+                _, msg = jobs.submit("nsfw", "Find 18+ tag suggestions", nsfw.scan, True)
             elif self.path == "/nsfw_apply_franchise":
                 _, msg = nsfw.apply_franchise()
             elif self.path in ("/nsfw_apply", "/nsfw_reject", "/nsfw_undo"):

@@ -22,8 +22,9 @@ import time
 from . import config, db, http_pool
 
 TAG_NAME = "18+"
-LLM_BUDGET_S = 900        # model time per run; the rest waits for the next run
-LLM_MAX_PER_RUN = 60
+LLM_BUDGET_S = 900        # model time per scheduled run (the job queue is shared); the rest waits for the next run
+LLM_BUDGET_MANUAL_S = 3600  # when you click Find Suggestions
+LLM_MAX_PER_RUN = 200
 
 PROFILE = (
     "The owner tags a show 18+ ONLY when sexual titillation is what the show is selling: fan service is the main draw "
@@ -180,8 +181,9 @@ def _ask(s, sig, examples):
     return v, max(0, min(100, int(j.get("confidence") or 0))), str(j.get("reason") or "")[:240]
 
 
-def scan():
+def scan(manual=False):
     """Find 18+ suggestions for shows you haven't decided. Nothing is tagged. -> (ok, message)"""
+    budget = LLM_BUDGET_MANUAL_S if manual else LLM_BUDGET_S
     _ensure()
     lib = _library()
     with db.db_conn() as c:
@@ -206,7 +208,7 @@ def scan():
             ask.append((s, sig))
     t0, judged, said_tag = time.time(), 0, 0
     for s, sig in sorted(ask, key=lambda x: -(max(0, x[1]["ecchi"]) + max(0, x[1]["nudity"]) + max(0, x[1]["sex"])))[:LLM_MAX_PER_RUN]:
-        if time.time() - t0 > LLM_BUDGET_S:
+        if time.time() - t0 > budget:
             break
         config.set_state(progress=f"18+ suggestions: judging {s['name'][:60]}")
         try:
