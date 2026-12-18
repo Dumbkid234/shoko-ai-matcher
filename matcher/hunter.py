@@ -895,7 +895,7 @@ def hunt_sonarr(budget, now, report):
 
 
 # ------------------------------------------------------------------------------------------------ any version
-FILL_SEASONS_PER_RUN = 12     # Sonarr season searches per run for seasons nothing in your profile can fill
+FILL_SEASONS_PER_RUN = 24     # Sonarr season searches per run for seasons nothing in your profile can fill
 FILL_MAX_GB_PER_RUN = 250     # downloads this pass may start per run (the downloads drive is shared)
 FILL_SIZE_FLOOR = 0.4         # a release this share of Sonarr's minimum size still counts (old SD shows run small)
 _RE_SIZE_MIN = _re.compile(r"([\d.]+)\s*(KB|MB|GB|TB) is smaller than minimum allowed ([\d.]+)\s*(KB|MB|GB|TB)", _re.I)
@@ -921,7 +921,7 @@ def _penalised_formats(r, profile_id):
     return {str(f.get("name") or "") for f in r.get("customFormats") or [] if sc.get(str(f.get("name") or ""), 0) < 0}
 
 
-_LAST_RESORT_PENALTIES = {"av1"}   # a codec you'd rather not have, but better than no copy at all (old shows)
+_LAST_RESORT_PENALTIES = {"av1", "anime lq groups"}   # rather a poor copy than no copy at all (old shows): your call
 
 
 def _last_resort_ok(r, profile_id):
@@ -980,23 +980,126 @@ _RE_DISC = _re.compile(r"\b(?:BDMV|ISO|full[\s._-]*disc|untouched|COMPLETE[\s._-
 MAX_GB_PER_MIN = 0.4          # a 1080p remux runs ~0.25-0.35 GB a minute
 
 
-def _too_heavy(r, ser, season_size):
+def _too_heavy(r, ser, season_size, whole=False):
     """A disc image, or far more data per minute than even a remux: 'Strike.Witches.501st...Take.Off.S01.1080p.JPN.
     Blu-ray.AVC.LPCM' was 108 GB for twelve 4-minute episodes. Sonarr can't import disc folders either."""
     if _RE_DISC.search(r.get("title") or ""):
         return True
-    n = len(r.get("mappedEpisodeNumbers") or []) or (season_size if r.get("fullSeason") else 1)
+    n = season_size if whole else (len(r.get("mappedEpisodeNumbers") or []) or (season_size if r.get("fullSeason") else 1))
     rt = int(ser.get("runtime") or 0) or 24
     return int(r.get("size") or 0) / 1e9 > MAX_GB_PER_MIN * rt * max(1, n)
+
+
+_RE_UNKNOWN_SERIES = _re.compile(r"^unknown series", _re.I)
+# made for viewers of another language, with no English: '[Leg: Shin Seiki Animes]' (Portuguese subtitles)
+_RE_FOREIGN_ONLY = _re.compile(r"\b(?:leg|legendad[oa]s?|legendas|dublad[oa]|vostfr|vosta|vosi|sub[\s._-]?(?:esp|ita|fra?|ptbr|pt)|"
+                               r"castellano|latino|pt[\s._-]?br)\b", _re.I)
+_RE_ENGLISH = _re.compile(r"\b(?:eng(?:lish)?|en|dual[\s._-]?audio|multi[\s._-]?subs?|multisub)\b", _re.I)
+
+
+def _foreign_only(t):
+    return bool(_RE_FOREIGN_ONLY.search(t or "")) and not _RE_ENGLISH.search(t or "")
+_RE_YEAR = _re.compile(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)")
+
+
+def _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt, season_years=()):
+    """A pack whose only fault is that Sonarr can't number it, or can't tie it to a show, and that names exactly
+    this show and this one season: 'Getter Robo S01 (1973) 1 - 51' for Getter Robo season 1 (51 episodes, 1974).
+    A season tag must match; a pack with none counts only for a one-season show. A year must be the show's (±1),
+    and an episode range must be this season, start to end. -> bool"""
+    t = r.get("title") or ""
+    rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+    mapped = int(r.get("mappedSeriesId") or 0)
+    if not rej or _bundle(t) or _RE_MULTI_SEASON.search(t) or _foreign_only(t):
+        return False
+    if mapped == sid:
+        if not all(_RE_UNMAPPED.search(x) for x in rej):
+            return False
+    elif mapped or not all(_RE_UNKNOWN_SERIES.search(x) or _RE_UNMAPPED.search(x) for x in rej):
+        return False
+    tags = {int(m.group(1)) for m in _RE_SEASON_ONLY.finditer(t)}
+    if tags and tags != {sn}:
+        return False
+    if _RE_NOT_SERIES.search(_RE_SEASON_ONLY.sub(" ", t)):
+        return False
+    rng = _episode_range(t)
+    if rng and not (rng[0] <= 1 and size_sn <= rng[1] <= size_sn + 2):
+        return False
+    if not tags and regular != {sn} and (not rng or sn != min(regular)):
+        return False   # no season named: only the first season of a longer show, and only with its whole range
+    yr = int(ser.get("year") or 0)
+    if yr and any(abs(int(y) - yr) > 1 for y in _RE_YEAR.findall(t)):
+        return False
+    if int(r.get("size") or 0) < 80e6 * size_sn:
+        return False
+    return (_names_exactly(t, tgt) and (audit.release_title_score(t, tgt) or 0) >= 0.8
+            and not _named_for_another(t, ser, season_years))
+
+
+def _unknown_single(r, sn, all_eps, ser, tgt):
+    """The one episode an unrecognised single-episode release is: Sonarr said 'Unknown Series', the name is exactly
+    this show, and it carries one number (the episode in a one-season show or under a matching season tag, else
+    the absolute number). -> Sonarr episode dict or None"""
+    t = r.get("title") or ""
+    rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+    if int(r.get("mappedSeriesId") or 0) or not rej or not all(_RE_UNKNOWN_SERIES.search(x) for x in rej):
+        return None
+    if _bundle(t) or _foreign_only(t) or _episode_range(t) or _RE_MULTI_SEASON.search(t) or _RE_NOT_SERIES.search(_RE_SEASON_ONLY.sub(" ", t)):
+        return None
+    p = parser.parse_anime_filename(t)
+    n = p.get("episode")
+    if not n or (p.get("ep_end") and p["ep_end"] != n) or int(r.get("size") or 0) < 40e6:
+        return None
+    yr = int(ser.get("year") or 0)
+    if yr and any(abs(int(y) - yr) > 1 for y in _RE_YEAR.findall(t)):
+        return None
+    if not _names_exactly(t, tgt) or _named_for_another(t, ser, {int(str(e.get("airDate") or "0")[:4] or 0)
+                                                                  for e in all_eps if e.get("seasonNumber") == sn}):
+        return None
+    tags = {int(m.group(1)) for m in _RE_SEASON_ONLY.finditer(t)} | ({int(p["season"])} if p.get("season") is not None else set())
+    regular = {int(e.get("seasonNumber") or 0) for e in all_eps if int(e.get("seasonNumber") or 0) > 0}
+    if tags and tags != {sn}:
+        return None
+    if tags or regular == {sn}:
+        hit = [e for e in all_eps if e.get("seasonNumber") == sn and e.get("episodeNumber") == n]
+    else:
+        hit = [e for e in all_eps if e.get("absoluteEpisodeNumber") == n and e.get("seasonNumber") == sn]
+    return hit[0] if len(hit) == 1 else None
+
+
+def _show_name(rel_title):
+    """The release's show name, normalised, without episode range, season tag or 'complete/batch' words."""
+    rng = _episode_range(rel_title)
+    if rng:   # 'Getter Robo (1973) 1 - 51' parses as 'Getter Robo 1'
+        rel_title = _re.sub(r"(?<![\d.])0*%d\s*(?:-|~|to)\s*0*%d(?!\d)" % rng, " ", rel_title, count=1)
+    return parser.norm_title(_RE_SEASON_ONLY.sub(" ", _re.sub(r"\b(?:the\s+)?(?:complete|batch|series|collection|tv|bd|dvd|box)\b", " ",
+                                   parser.parse_anime_filename(rel_title).get("title") or "", flags=_re.I)))
 
 
 def _names_exactly(rel_title, tgt):
     """No numbers to check a pack against, so its show name must be this show and nothing more: 'Hello World and
     Another World' is not 'Another World (2019)'."""
-    nt = parser.norm_title(_re.sub(r"\b(?:the\s+)?(?:complete|batch|series|collection|tv|bd|dvd|box)\b", " ",
-                                   parser.parse_anime_filename(rel_title).get("title") or "", flags=_re.I))
+    nt = _show_name(rel_title)
     want = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [tgt.get("title")] + list(tgt.get("alt_titles") or [])}
     return bool(nt) and nt in want - {""}
+
+
+def _named_for_another(rel_title, ser, season_years=()):
+    """The release's show name is the main title of another anime from another year, and of none from this show's:
+    'SAINT SEIYA - Knights of the Zodiac S02' is the 2019 Netflix series, though the 1986 Saint Seiya was also sold
+    as 'Knights of the Zodiac'. An alias alone can't tie a release to this show. -> bool"""
+    try:
+        from . import animedb
+        nt = _show_name(rel_title)
+        hits = [h for h in animedb.lookup_title(nt, limit=12) if parser.norm_title(h.get("title") or "") == nt and h.get("year")]
+    except Exception:
+        return False
+    years = {int(ser.get("year") or 0)} | {int(y) for y in season_years if y}
+    years.discard(0)
+    if not years or not hits:
+        return False
+    # a TVDB season can be a later anime under its own name ('Saint Seiya' S04 = The Hades Chapter, 2002)
+    return not any(abs(int(h["year"]) - y) <= 1 for h in hits for y in years)
 
 
 def _other_anime(rel_title, ser, season=None):
@@ -1116,6 +1219,9 @@ def fill_missing(now, report):
         key, label = f"sonarr:fill:{sid}:{sn}", f"{title} S{sn:02d} (any version)"
         missing = {int(e["episodeNumber"]): e for e in seasons[(sid, sn)]}
         size_sn = max(1, _season_size(sid, sn))
+        sn_years = {int(str(e.get("airDate") or "0")[:4] or 0) for e in config.ttl_cached(
+            f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])
+            if e.get("seasonNumber") == sn}
         try:
             res = http_pool.arr_req("sonarr", "GET", f"/api/v3/release?seriesId={sid}&seasonNumber={sn}", timeout=240) or []
         except Exception as ex:
@@ -1135,7 +1241,7 @@ def fill_missing(now, report):
         mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and id(r) in ok_ids
                 and (audit.release_title_score(r.get("title") or "", tgt) or 0) >= 0.5 and not _bundle(r.get("title") or "")
                 and not _other_year(r.get("title") or "", ser.get("year")) and not _too_heavy(r, ser, size_sn)
-                and not _other_anime(r.get("title") or "", ser, sn)]
+                and not _other_anime(r.get("title") or "", ser, sn) and not _named_for_another(r.get("title") or "", ser, sn_years)]
         def guard_ok(r, nums):
             # the grab guard's own rules, checked before grabbing rather than refused after ('Hello World and Another
             # World' for the 3-episode Another World)
@@ -1161,26 +1267,38 @@ def fill_missing(now, report):
                     covered |= nums
             why = f"{len(picks)} episode release(s)" if picks else ""
         if not picks:
-            # 3. a complete pack Sonarr can't number, for a show with one season only
+            # 3. a complete pack Sonarr can't number ('Trava - Fist Planet'), or one it can't even tie to a show
+            # ('[Various Groups] Getter Robo S01 (1973) 1 - 51' -> Unknown Series): old shows are mostly shared this way
             regular = {int(e.get("seasonNumber") or 0) for e in config.ttl_cached(
                 f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])
                 if int(e.get("seasonNumber") or 0) > 0}
-            if regular == {sn} and len(missing) >= 0.5 * size_sn:
-                loose = []
-                for r in res:
-                    t = r.get("title") or ""
-                    rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
-                    rng = _episode_range(t)
-                    if (int(r.get("mappedSeriesId") or 0) == sid and rej and all(_RE_UNMAPPED.search(x) for x in rej)
-                            and not _RE_NOT_SERIES.search(t) and (not rng or (rng[0] <= 1 and rng[1] >= size_sn))
-                            and int(r.get("size") or 0) >= 80e6 * size_sn and (audit.release_title_score(t, tgt) or 0) >= 0.8
-                            and _names_exactly(t, tgt) and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn)
-                            and not _bundle(t) and not _other_anime(t, ser, sn) and _pack_score_ok(t, ser)):
-                        loose.append(r)
+            if len(missing) >= 0.5 * size_sn:
+                loose = [r for r in res if _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt, sn_years)
+                         and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn, whole=True)
+                         and not _other_anime(r.get("title") or "", ser, sn) and _pack_score_ok(r.get("title") or "", ser)]
                 if loose:
                     all_ids = [int(e["id"]) for e in config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: []) if int(e.get("seasonNumber") or 0) == sn]
                     best = max(loose, key=lambda r: (int(r.get("qualityWeight") or 0), int(r.get("seeders") or 0), -int(r.get("size") or 0)))
-                    picks, why = [(best, all_ids)], "complete pack Sonarr can't number, assigned to the whole season"
+                    picks, why = [(best, all_ids)], ("complete pack Sonarr can't number, assigned to the whole season"
+                                                     if int(best.get("mappedSeriesId") or 0) == sid else
+                                                     "complete pack Sonarr didn't recognise, named exactly for this show and season")
+        if not why.startswith("complete pack"):
+            # 4. single episodes Sonarr can't tie to a show at all ('[Johnny-englishsubs]_UFO_Robot_Grendizer_31_ S01'),
+            # named exactly for this show, numbered, and one of the gaps: grabbed onto that episode
+            all_eps = config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: [])
+            covered = {n for r, ids in picks for n in (r.get("mappedEpisodeNumbers") or [])}
+            extra = {}
+            for r in sorted(res, key=lambda r: (int(r.get("qualityWeight") or 0), int(r.get("seeders") or 0)), reverse=True):
+                ep = _unknown_single(r, sn, all_eps, ser, tgt)
+                if not ep or int(ep["episodeNumber"]) not in missing or int(ep["episodeNumber"]) in covered or ep["id"] in extra:
+                    continue
+                if _too_heavy(r, ser, 1) or _other_anime(r.get("title") or "", ser, sn) or not guard_ok(r, {int(ep["episodeNumber"])}):
+                    continue
+                extra[ep["id"]] = r
+                covered.add(int(ep["episodeNumber"]))
+            if extra:
+                picks += [(r, [eid]) for eid, r in extra.items()]
+                why = (why + " + " if why else "") + f"{len(extra)} episode release(s) Sonarr didn't recognise, named exactly for this show"
         if not picks:
             _log(key, label, now, None, f"nothing usable in any version ({len(res)} result(s))")
             report["missed"].append(f"{label}: nothing usable in any version")
