@@ -357,18 +357,28 @@ def decide(rows_ev):
     occupied = [x for x in post if x[1].get("target_state") in ("same_episode", "unknown_file") and x[1].get("target_file") and x[1].get("file_name")
                 and x[0].get("arr_type") == "sonarr" and x[0].get("arr_file_id")]
     if occupied and len(occupied) == len(post) and len(occupied) <= 3:
-        upgrades, drops, lines = [], [], []
+        upgrades, drops, lines, sure = [], [], [], True
+
+        def _grp(n):
+            m = re.search(r"-([A-Za-z0-9]+)(?:\.[a-z0-9]{2,4})?$", str(n or "").strip()) or re.match(r"\s*\[([^\]]+)\]", str(n or "").rsplit("/", 1)[-1])
+            return m.group(1).lower() if m else ""
         for row, ev, _, _ in occupied:
+            known = ev.get("target_state") == "same_episode"
             mine = (audio_rank(ev["file_name"]), quality_rank(ev["file_name"]), ev.get("file_size") or 0)
             theirs = (audio_rank(ev["target_file"]["name"]), quality_rank(ev["target_file"]["name"]), ev["target_file"].get("size") or 0)
             if mine > theirs:
                 upgrades.append({"audit_key": row["audit_key"], "occupant_ef_id": ev["target_file"]["ef_id"], "arr_file_id": int(row["arr_file_id"])})
+                # a hash-proven copy replacing a worse one is what any Sonarr upgrade does: safe even when Shoko
+                # never hashed the occupant
                 lines.append(f"{ev['target_slot']}: this copy is better, it replaces {ev['target_file']['name'][:60]}")
             else:
                 drops.append({"audit_key": row["audit_key"], "arr_file_id": int(row["arr_file_id"])})
+                # deleting the proven copy keeps the unverified one: only sure when it is the same group's release
+                if not known and not (_grp(ev["file_name"]) and _grp(ev["file_name"]) == _grp(ev["target_file"]["name"])):
+                    sure = False
                 lines.append(f"{ev['target_slot']} already has the better copy: delete this one")
         proven = all(x[1].get("target_state") == "same_episode" for x in occupied)
-        return ("sort_duplicates", 92 if proven else 85,
+        return ("sort_duplicates", 92 if (proven or sure) else 85,
                 ("[Evidence] The file is that episode (AniDB hash) and its slot already holds a copy" if proven else
                  "[Evidence] The file is that episode (AniDB hash); its slot holds a file Shoko doesn't know, filed there by Sonarr") + ": "
                 + "; ".join(lines) + ". The special's slot is left empty and monitored.", {"upgrades": upgrades, "drops": drops})
@@ -412,8 +422,12 @@ def as_lines(ev, wrong, warn, row):
         num = f" (S{rel['season']:02d}E{rel['episode']:02d})" if rel.get("season") is not None else (f" (absolute {rel['episode']})" if rel.get("episode") is not None else "")
         out.append(f"Release: {rel['name'][:80]}{num}")
     if ev.get("target_slot"):
-        st = {"same_episode": "already holds this episode", "empty": "is empty", "other_file": "holds a different file", "unknown": "unknown"}.get(ev.get("target_state"), "?")
+        st = {"same_episode": "already holds this episode", "empty": "is empty", "other_file": "holds a different file",
+              "unknown_file": "holds a file Shoko doesn't know", "unknown": "unknown"}.get(ev.get("target_state"), "?")
+        tf = ev.get("target_file") or {}
+        if tf.get("name"):
+            st += f" ({str(tf['name']).rsplit('/', 1)[-1][-70:]})"
         out.append(f"Target {ev['target_slot']}: {st}")
-    out.append(f"Wrong-file signals: {len(wrong)}" + (" (" + "; ".join(w.split(':', 1)[0] for w in wrong) + ")" if wrong else "") + (" - enough to delete" if delete_allowed(wrong) else " - not enough to delete"))
+    out.append(f"Wrong-file signals: {len(wrong)}" + (" (" + "; ".join(w.split(':', 1)[0] for w in wrong) + ")" if wrong else "") + (" - enough to delete" if delete_allowed(wrong) else " - not enough to delete as a wrong file"))
     out += [f"Warning: {w.split(': ', 1)[1]}" for w in warn]
     return out

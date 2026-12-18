@@ -419,7 +419,7 @@ def _tvdb_folded(shoko_ep, shoko_series_name, arr_hint):
     return bool(extra) and extra <= set(parser.norm_title(aep.get("title") or "").split())
 
 
-def blocklist_arr_queue_item(arr_type, queue_id=None, download_id="", release_title="", audit_key=None):
+def blocklist_arr_queue_item(arr_type, queue_id=None, download_id="", release_title="", audit_key=None, skip_redownload=False):
     qid = int(queue_id) if queue_id else find_queue_item_id(arr_type, download_id, release_title)
     if not qid:
         raise RuntimeError(f"Item is no longer in {arr_type} queue (may have already finished importing)")
@@ -429,7 +429,7 @@ def blocklist_arr_queue_item(arr_type, queue_id=None, download_id="", release_ti
         keep = any(int(r.get("id") or 0) == qid and config.seed_protected(r.get("indexer")) for r in q.get("records") or [])
     except Exception:
         keep = True   # unsure where it came from: keep it seeding rather than risk a private tracker's rules
-    http_pool.arr_req(arr_type, "DELETE", f"/api/v3/queue/{qid}?removeFromClient={'false' if keep else 'true'}&blocklist=true&skipRedownload=false",
+    http_pool.arr_req(arr_type, "DELETE", f"/api/v3/queue/{qid}?removeFromClient={'false' if keep else 'true'}&blocklist=true&skipRedownload={'true' if skip_redownload else 'false'}",
                       timeout=20)
     if audit_key:
         with db.db_conn() as c:
@@ -796,7 +796,11 @@ def scan_arr_queues():
                         flagged += 1
                     if was_new and auto_bl and sev == "blatant":
                         try:
-                            blocklist_arr_queue_item(arr_type, queue_id=int(r0["id"]), audit_key=akey)
+                            # A special reached only through a shared absolute number: every release with that number
+                            # collides again (Honey and Clover S00E01 re-grabbed 'Clover II - 12' from another indexer at
+                            # once), so no automatic re-search; the Hunter looks for the special by its own title.
+                            blocklist_arr_queue_item(arr_type, queue_id=int(r0["id"]), audit_key=akey,
+                                                     skip_redownload=str(rsn or "").startswith("Grabbed for special"))
                             blocklisted += 1
                         except Exception as ex:
                             print(f"[WARN] Queue auto-blocklist failed ({arr_type} #{r0['id']}): {ex}")
