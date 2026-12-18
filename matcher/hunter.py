@@ -1804,6 +1804,8 @@ def _pack_extra_ok(item, rel_title):
 
 _RE_NO_IMPORT = _re.compile(r"not an? (?:custom format )?upgrade|sample|already imported|existing file on disk|no files found|"
                            r"unpack|password|not enough free space", _re.I)
+# refusals that belong to one file of a pack: that file is left out, the others still go in
+_RE_PER_FILE = _re.compile(r"(?i)\bsample\b|already imported|existing file on disk|not an? (?:custom format )?upgrade")
 _RE_COUR = _re.compile(r"\b(?:part|cour)\s*\d|\b\d+(?:st|nd|rd|th)\s+(?:season|cour)\b", _re.I)
 
 
@@ -1858,7 +1860,7 @@ def import_blocked_regular():
         grabbed_specials = {i for i, e in eps.items() if int(e.get("seasonNumber") or 0) == 0 and not e.get("hasFile")}
         eps = {i: e for i, e in eps.items() if int(e.get("seasonNumber") or 0) > 0}   # specials have their own fix
         if ((not eps and not grabbed_specials) or (all(e.get("hasFile") for e in eps.values()) and not grabbed_specials)
-                or (_RE_NO_IMPORT.search(_re.sub(r"(?i)\bsample\b", " ", msgs) if len(rows) > 1 else msgs) and not short)
+                or (_RE_NO_IMPORT.search(_RE_PER_FILE.sub(" ", msgs) if len(rows) > 1 else msgs) and not short)
                 or _RE_COUR.search(r0.get("title") or "")):
             # in a pack, one file Sonarr calls a sample (Tenchi's 230 MB '13.5') no longer blocks the others: that
             # file alone is left out below
@@ -1881,7 +1883,8 @@ def import_blocked_regular():
         except Exception:
             continue
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6
-                and (short or not any("sample" in str(x.get("reason") or "").lower() for x in i.get("rejections") or []))]
+                and not any(_RE_PER_FILE.search(str(x.get("reason") or "")) and not (short and "sample" in str(x.get("reason") or "").lower())
+                            for x in i.get("rejections") or [])]
         # openings, endings and promos in a pack never go in, and never block the episodes (Macross II's NCOP, NCED,
         # 'BD Box CM' kept episodes 01 and 06 out)
         vids = [v for v in vids if not _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])]
