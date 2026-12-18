@@ -958,6 +958,15 @@ def _too_heavy(r, ser, season_size):
     return int(r.get("size") or 0) / 1e9 > MAX_GB_PER_MIN * rt * max(1, n)
 
 
+def _names_exactly(rel_title, tgt):
+    """No numbers to check a pack against, so its show name must be this show and nothing more: 'Hello World and
+    Another World' is not 'Another World (2019)'."""
+    nt = parser.norm_title(_re.sub(r"\b(?:the\s+)?(?:complete|batch|series|collection|tv|bd|dvd|box)\b", " ",
+                                   parser.parse_anime_filename(rel_title).get("title") or "", flags=_re.I))
+    want = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [tgt.get("title")] + list(tgt.get("alt_titles") or [])}
+    return bool(nt) and nt in want - {""}
+
+
 def _alive(r):
     return r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0
 
@@ -1060,7 +1069,8 @@ def fill_missing(now, report):
                     rng = _episode_range(t)
                     if (int(r.get("mappedSeriesId") or 0) == sid and rej and all(_RE_UNMAPPED.search(x) for x in rej)
                             and not _RE_NOT_SERIES.search(t) and (not rng or (rng[0] <= 1 and rng[1] >= size_sn))
-                            and int(r.get("size") or 0) >= 80e6 * size_sn and (audit.release_title_score(t, tgt) or 0) >= 0.8):
+                            and int(r.get("size") or 0) >= 80e6 * size_sn and (audit.release_title_score(t, tgt) or 0) >= 0.8
+                            and _names_exactly(t, tgt) and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn)):
                         loose.append(r)
                 if loose:
                     all_ids = [int(e["id"]) for e in config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: []) if int(e.get("seasonNumber") or 0) == sn]
