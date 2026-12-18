@@ -2525,6 +2525,19 @@ def execute_all_safe_nondestructive_tasks():
 _PROVEN_DUP = ("Wrong Duplicate Episode!", "Exact ED2K duplicate")
 
 
+def _both_copies_proven(row):
+    """'Two different slots hold' the same Shoko episode, and AniDB's hash links BOTH files to it: they are the same
+    episode, so deleting the extra one loses nothing (its slot is unmonitored). Mobile Suit Gundam SEED S00E09/E10
+    and SEED Destiny S00E05/E06 both list Special Editions III and IV."""
+    m = re.search(r"kept copy: Shoko file #(\d+)", row.get("reason") or "")
+    if not m or "Two different slots hold" not in (row.get("reason") or "") or not row.get("shoko_file_id"):
+        return False
+    try:
+        return all(evidence._link_source(int(f)) == "anidb_hash" for f in (m.group(1), row["shoko_file_id"]))
+    except Exception:
+        return False
+
+
 def _radarr_copy_as_good(row):
     """Cross-app duplicate row: Radarr's copy ranks at least as high as Sonarr's (audio, quality, size)."""
     try:
@@ -2609,12 +2622,12 @@ def auto_guard():
             skipped += 1
             continue
         with db.db_conn() as c:
-            rows = [dict(r) for r in c.execute(f"SELECT reason, status, actual_label, arr_file_id FROM arr_audits WHERE audit_key IN ({','.join('?' * len(keys))})", keys)]
+            rows = [dict(r) for r in c.execute(f"SELECT reason, status, actual_label, arr_file_id, shoko_file_id FROM arr_audits WHERE audit_key IN ({','.join('?' * len(keys))})", keys)]
         if t["action"] == "delete_unmonitor" and rows and all(r["status"] == "open" and "Cross-App Duplicate" in (r["reason"] or "") and _radarr_copy_as_good(r) for r in rows):
             # the same AniDB episode by hash in Sonarr and in Radarr: films belong in Radarr, so the Sonarr copy goes
             # when Radarr's is at least as good (Gundam Hathaway: the very same release in both)
             pass
-        elif len(rows) != len(keys) or not all(r["status"] == "open" and any(k in (r["reason"] or "") for k in _PROVEN_DUP) for r in rows):
+        elif len(rows) != len(keys) or not all(r["status"] == "open" and (any(k in (r["reason"] or "") for k in _PROVEN_DUP) or _both_copies_proven(r)) for r in rows):
             skipped += 1
             continue
         try:
@@ -2779,7 +2792,7 @@ def _audit_duplicate_episode_groups(ep_groups, arr_idx, mapping_idx, cache, igno
                     same_slot = extra["tlbl"].split(" - ")[0] == keeper["tlbl"].split(" - ")[0]
                     why = (f"Duplicate files linked to same Shoko episode ({ep_lbl}): keeping the better copy {keeper['fn'][:80]}; this copy ({extra['fn'][:60]}) can be deleted."
                            if same_slot else
-                           f"Two different slots hold {ep_lbl}: {keeper['tlbl']} matches it best (score {keeper['score']} vs {extra['score']}). This slot ({extra['tlbl']}) likely holds the wrong file; verify before deleting.")
+                           f"Two different slots hold {ep_lbl}: {keeper['tlbl']} matches it best (score {keeper['score']} vs {extra['score']}). This slot ({extra['tlbl']}) likely holds the wrong file; verify before deleting. (kept copy: Shoko file #{keeper['ent']['fid']})")
                     hits.append({
                         "audit_key": f"dups:{extra['atype']}:{extra['ah']['arr_file_id']}",
                         "stage": "dup_same", "arr_type": extra["atype"], "severity": "warn",
