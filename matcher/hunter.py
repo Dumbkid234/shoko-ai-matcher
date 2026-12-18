@@ -1683,6 +1683,19 @@ _RE_NO_IMPORT = _re.compile(r"not an? (?:custom format )?upgrade|sample|already 
 _RE_COUR = _re.compile(r"\b(?:part|cour)\s*\d|\b\d+(?:st|nd|rd|th)\s+(?:season|cour)\b", _re.I)
 
 
+def _sample_on_short(msgs, series_id):
+    """Sonarr's only objection is 'Sample', for a short-form show or one it has no runtime for: Sonarr judges a sample
+    against the show's episode length, so a real 3.5-minute episode of a 3-minute show (Irresponsible Galaxy Tylor,
+    2017, runtime 0 on record) looks like one. Video files under 50 MB still never count. -> bool"""
+    if not series_id or not _re.search(r"\bsample\b", msgs or "", _re.I):
+        return False
+    if _RE_NO_IMPORT.search(_re.sub(r"(?i)\bsample\b", " ", msgs or "")):
+        return False   # anything else wrong too
+    ser = config.ttl_cached(f"sonarr_series:{int(series_id)}", 3600,
+                            lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(series_id)}", timeout=30) or {})
+    return int(ser.get("runtime") or 0) <= 10
+
+
 def import_blocked_regular():
     """Regular episodes (S01+) Sonarr won't import on its own ('matched to series by ID', 'not found in the grabbed
     release'): imported when Sonarr's own reading of every video file agrees with the episodes it grabbed the download
@@ -1706,7 +1719,10 @@ def import_blocked_regular():
     done, claimed, claimed_by, series_cache = 0, set(), set(), {}
     for dl, rows in by_dl.items():
         r0 = rows[0]
-        if any(r.get("trackedDownloadState") != "importBlocked" for r in rows) or not r0.get("seriesId"):
+        msgs0 = " ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
+        short = _sample_on_short(msgs0, r0.get("seriesId"))
+        if (any(r.get("trackedDownloadState") not in (("importBlocked", "importPending") if short else ("importBlocked",)) for r in rows)
+                or not r0.get("seriesId")):
             continue
         eps = {int(r["episodeId"]): r.get("episode") or {} for r in rows if r.get("episodeId")}
         if eps and set(eps) <= claimed and parser.norm_title(r0.get("title") or "") in claimed_by:
@@ -1718,7 +1734,7 @@ def import_blocked_regular():
         grabbed_specials = {i for i, e in eps.items() if int(e.get("seasonNumber") or 0) == 0 and not e.get("hasFile")}
         eps = {i: e for i, e in eps.items() if int(e.get("seasonNumber") or 0) > 0}   # specials have their own fix
         if ((not eps and not grabbed_specials) or (all(e.get("hasFile") for e in eps.values()) and not grabbed_specials)
-                or _RE_NO_IMPORT.search(msgs) or _RE_COUR.search(r0.get("title") or "")):
+                or (_RE_NO_IMPORT.search(msgs) and not short) or _RE_COUR.search(r0.get("title") or "")):
             continue
         verdict = _release_is_series(r0, series_cache)
         if verdict == "other":
