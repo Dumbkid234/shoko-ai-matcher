@@ -1475,6 +1475,9 @@ def scheduler_loop():
                 from . import hunter as _hunter2
                 jobs.submit("specials", "Monitor OVA/movie specials", _hunter2.monitor_specials)
             jobs.submit("guard_auto", "Arr Guard: automatic safe fixes", audit.auto_guard)
+            if time.time() - float(db.get_setting("nsfw_last", "0") or 0) > 7 * 86400:
+                from . import nsfw as _nsfw
+                jobs.submit("nsfw", "Find 18+ tag suggestions (weekly)", _nsfw.scan)
             from . import tmdb_links as _tl, hunter as _h3
             jobs.submit("tmdb_links", "Link series missing a TMDB link", _tl.run)
             jobs.submit("dupes_xapp", "Remove Sonarr copies of Radarr films (same file)",
