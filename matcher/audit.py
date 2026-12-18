@@ -2293,9 +2293,16 @@ def run_ai_task_planner(only_title=None):
                     action, conf = "manual_review", min(conf, 55)
                     summary = f"[Guardrail: AI picked a file that is not the audit's extra copy; compare both copies yourself] {summary}"
                 else:
-                    payload["targets"] = [{"audit_key": chosen["audit_key"], "arr_file_id": int(chosen["arr_file_id"])}]
+                    # every copy the audit itself marked as the extra one goes in the same plan (SEED Destiny S00E05 and
+                    # S00E06: Special Editions III and IV, both also in Mobile Suit Gundam SEED S00E09/E10)
+                    extra = [chosen] + [x for x in dup_cands if x is not chosen and "likely holds the wrong file" in (x.get("reason") or "")
+                                        and "likely holds the wrong file" in (chosen.get("reason") or "")]
+                    extra = extra[:3]
+                    payload["targets"] = [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in extra]
                     # Deterministic text: the model's own wording has contradicted the file actually deleted
-                    summary = f"Delete the extra copy in {chosen.get('target_label') or 'this slot'} (Sonarr file #{int(chosen['arr_file_id'])}). Audit: {chosen.get('reason') or ''}"
+                    summary = (f"Delete the extra cop{'y' if len(extra) == 1 else 'ies'} in " + "; ".join(x.get('target_label') or 'this slot' for x in extra)
+                               + " and unmonitor " + ("that slot" if len(extra) == 1 else "those slots")
+                               + f" (the episode already has a file in another slot, so a monitored empty slot would only download it again). Audit: {chosen.get('reason') or ''}")
             elif action == "propose_override":
                 radarr_yr_conflict = False
                 if atype == "radarr" and post_items:
@@ -2464,7 +2471,9 @@ def execute_approved_ai_task(task_key):
         targets = payload.get("targets") or []
         if not targets or len(targets) > 3:
             raise RuntimeError("Task exceeds safe delete limit (max 3 files)")
-        msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=False, blocklist=False) for tg in targets]
+        # unmonitored: the episode has its file in another slot, and Sonarr re-downloads a monitored empty slot
+        msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=False, blocklist=False,
+                                    unmonitor=(atype == "sonarr")) for tg in targets]
         with db.db_conn() as c:
             c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
         return " | ".join(msgs)
@@ -2532,6 +2541,22 @@ def _radarr_copy_as_good(row):
         return False
 
 
+def _close_stale_tasks():
+    """A proposed plan whose alerts are all resolved or gone has nothing left to do (Mobile Suit Gundam 00: a Smart
+    Import plan stayed 'proposed' after both stuck items had been imported). -> number closed"""
+    n = 0
+    with db.db_conn() as c:
+        for t in c.execute("SELECT task_key, payload_json FROM ai_tasks WHERE status='proposed'").fetchall():
+            try:
+                keys = json.loads(t["payload_json"] or "{}").get("audit_keys") or []
+            except Exception:
+                continue
+            if keys and not any(c.execute("SELECT 1 FROM arr_audits WHERE audit_key=? AND status='open'", (k,)).fetchone() for k in keys):
+                c.execute("UPDATE ai_tasks SET status='stale', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (t["task_key"],))
+                n += 1
+    return n
+
+
 def auto_guard():
     """Scheduled Arr Guard pass, so fixes don't wait for a click: plan open findings, apply the safe non-destructive
     tasks (remaps, alt-order dismissals), and carry out deletes ONLY when every file they remove is proven by Shoko's
@@ -2539,6 +2564,7 @@ def auto_guard():
     duplicate'), at 90%+ confidence and at most 3 files. Anything else stays for you to review. -> (ok, message)"""
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
+    _close_stale_tasks()
     with db.db_conn() as c:
         if not c.execute("SELECT 1 FROM arr_audits WHERE status='open' LIMIT 1").fetchone():
             try:
