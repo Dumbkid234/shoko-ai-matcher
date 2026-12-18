@@ -1645,6 +1645,10 @@ def _release_is_series(rec, cache):
     if int((p.get("series") or {}).get("id") or 0) == sid:
         return "same"
     shown = (p.get("parsedEpisodeInfo") or {}).get("seriesTitle") or ""
+    if not shown:
+        # Sonarr can't read a name with no episode numbers ('Macross II (BDRip 1440x1080p x265 ...)[sxales](v2)'):
+        # the show name is what our own parser takes from it
+        shown = parser.parse_anime_filename(rel).get("title") or ""
     names = [ser.get("title") or "", ser.get("sortTitle") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []]
     if "_anidb" not in ser:
         ser["_anidb"] = _main_titles(tvdb_id=ser.get("tvdbId"))
