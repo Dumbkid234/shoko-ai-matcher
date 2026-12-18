@@ -1830,7 +1830,10 @@ def import_blocked_regular():
         grabbed_specials = {i for i, e in eps.items() if int(e.get("seasonNumber") or 0) == 0 and not e.get("hasFile")}
         eps = {i: e for i, e in eps.items() if int(e.get("seasonNumber") or 0) > 0}   # specials have their own fix
         if ((not eps and not grabbed_specials) or (all(e.get("hasFile") for e in eps.values()) and not grabbed_specials)
-                or (_RE_NO_IMPORT.search(msgs) and not short) or _RE_COUR.search(r0.get("title") or "")):
+                or (_RE_NO_IMPORT.search(_re.sub(r"(?i)\bsample\b", " ", msgs) if len(rows) > 1 else msgs) and not short)
+                or _RE_COUR.search(r0.get("title") or "")):
+            # in a pack, one file Sonarr calls a sample (Tenchi's 230 MB '13.5') no longer blocks the others: that
+            # file alone is left out below
             continue
         verdict = _release_is_series(r0, series_cache)
         if verdict == "other":
@@ -1849,7 +1852,8 @@ def import_blocked_regular():
                                       "&filterExistingFiles=false", timeout=60) or []
         except Exception:
             continue
-        vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6]
+        vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6
+                and (short or not any("sample" in str(x.get("reason") or "").lower() for x in i.get("rejections") or []))]
         vids = _number_by_title(vids, int(r0["seriesId"]), eps)
         _number_unread_files(vids, eps)
         plan, used, ok = [], set(), bool(vids)
