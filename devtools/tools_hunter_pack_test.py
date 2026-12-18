@@ -54,7 +54,15 @@ SINGLES = [
     (pack("[X] UFO Robot Grendizer 31", UNKNOWN, 0, 0.01), 1, eps([(1, 74)]), None),                       # too small to be real
 ]
 
+FOREIGN = [("Goldorak.S01E70.MULTi.1080p.WEBRip.DD2.0.x265-[BATGirl]", True), ("[DragsterPS] Saint Seiya S01 [1080p] [Multi-Audio] [Multi-Subs]", False),
+           ("Macross [DUAL] [BD 1080p] [Leg: Shin Seiki Animes]", True), ("Show.S01.MULTi.1080p.BluRay.x264-ENGLiSH", False),
+           ("[Erai-raws] Show - 01 [1080p][Multiple Subtitle]", False), ("Show S01 VOSTFR 1080p", True), ("Show.S01.TRUEFRENCH.720p", True)]
+
 fail = 0
+for t, want in FOREIGN:
+    if hunter._foreign_only(t) != want:
+        fail += 1
+        print("FAIL foreign", t)
 for r, sn, size, regular, want in PACKS:
     got = hunter._whole_season_pack(r, SID, sn, size, regular, GETTER, GT)
     if got != want:
@@ -66,4 +74,4 @@ for r, sn, all_eps, want in SINGLES:
     if got != want:
         fail += 1
         print("FAIL single", r["title"], sn, got)
-print(f"{len(PACKS) + len(SINGLES)} cases, failures: {fail}")
+print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN)} cases, failures: {fail}")
