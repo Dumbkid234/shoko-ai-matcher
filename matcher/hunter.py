@@ -479,6 +479,40 @@ def _add_to_radarr(film, search=True):
     http_pool.arr_req("radarr", "POST", "/api/v3/movie", payload=body, timeout=60)
 
 
+def _owned_by_date(show, e):
+    """A film-length special the mapping lists can't place, but that Shoko already holds: an episode of one of this
+    show's AniDB entries with a file, that aired within 3 days of the special and runs within 10 minutes of it
+    (Gundam Reconguista in G S00E13-15 'Movie III-V' are episodes 3-5 of AniDB 13108 'Collection', hand-added
+    hchcsen remuxes; the lists only map S00E11). Exactly one such episode, or None. -> Shoko episode dict"""
+    rt, ad = int(e.get("runtime") or 0), str(e.get("airDate") or "")[:10]
+    if (rt and rt < FILM_MIN_MINUTES) or len(ad) != 10 or not show.get("tvdbId"):
+        return None
+    try:
+        import datetime as _dt
+        day = _dt.date.fromisoformat(ad)
+        mappings.MAPPINGS.refresh_if_needed()
+        aids = mappings.MAPPINGS.lookup(tvdb_id=show["tvdbId"], media_type="show")[:8]
+    except Exception:
+        return None
+    found = []
+    for aid in aids:
+        def _eps(aid=aid):
+            try:
+                sid = int(http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}/Series", timeout=20)["IDs"]["ID"])
+                return clients.shoko_list_episodes(sid) or []
+            except Exception:
+                return []
+        for se in config.ttl_cached(f"hunter_shoko_eps_{int(aid)}", 3600, _eps):
+            try:
+                close = abs((_dt.date.fromisoformat(str(se.get("air_date") or "")[:10]) - day).days) <= 3
+            except Exception:
+                continue
+            dur = float(se.get("duration_min") or 0)
+            if close and se.get("has_file") and dur >= FILM_MIN_MINUTES and (not rt or abs(dur - rt) <= 10):
+                found.append(se)
+    return found[0] if len(found) == 1 else None
+
+
 def route_film(show, e, dry=False):
     """-> 'added' | 'in_radarr' | None. Adds the film to Radarr (or finds it there) and unmonitors the Sonarr special."""
     if partly_monitored(show if show.get("seasons") else (http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(show['id'])}", timeout=30) or show)):
@@ -490,7 +524,14 @@ def route_film(show, e, dry=False):
         return None   # Sonarr is already downloading it: let that finish
     film = _film_for_special(show, e)
     if not film:
-        return None
+        own = _owned_by_date(show, e)
+        if not own:
+            return None
+        if not dry and e.get("monitored") and not e.get("hasFile"):
+            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(e["id"])], "monitored": False}, timeout=30)
+            config.diag_log("FILMS", f"'{show.get('title')}' S00E{int(e['episodeNumber']):02d} '{e.get('title')}' is already in your library "
+                                     f"(Shoko: '{own.get('title')}', same air date and length): special unmonitored, nothing downloaded")
+        return "owned"
     if _shoko_files_for_aid(film["aid"]):
         # already in the library outside Sonarr/Radarr (a hand-added pack): nothing to download
         if not dry and e.get("monitored") and not e.get("hasFile"):
