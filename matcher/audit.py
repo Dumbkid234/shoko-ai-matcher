@@ -193,6 +193,8 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
     eps = episodes or []
     is_batch = (len(eps) > 1) or bool(parser._RE_MULTI_EP.search(rel)) or (arr_type == "sonarr" and bool(re.search(r"\bS\d{1,2}\b(?!E\d)", rel, re.I)) and not parser._RE_SE.search(rel))
     title_ctx = (target_title or "") + " " + " ".join((target_ids or {}).get("alt_titles") or [])
+    # the episodes' own titles too: 'Lady Tsunade's Marriage Interview' (Rock Lee S01E50) is an episode, not a promo
+    title_ctx += " " + " ".join(str(e.get("title") or "") for e in (episodes or [])[:6])
 
     # 1. Explicit ID tag contradiction
     src_ids = parser.extract_path_ids(rel)
