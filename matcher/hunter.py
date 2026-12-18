@@ -926,6 +926,14 @@ def _any_version_ok(r):
     return True
 
 
+_RE_BUNDLE = _re.compile(r"\+.*\+|\(\s*s\d+\s*\+|\b(?:movies?|films?)\b.*\b(?:ova|s\d)|\b(?:ova|s\d+)\b.*\b(?:movies?|films?)\b", _re.I)
+
+
+def _bundle(title):
+    """Several shows, seasons or films in one download ('Strike Witches (S1 +S2 + 501st + Movie), Brave Witches')."""
+    return bool(_RE_BUNDLE.search(title) or _RE_MULTI_SEASON.search(title))
+
+
 def _alive(r):
     return r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0
 
@@ -983,7 +991,13 @@ def fill_missing(now, report):
             _log(key, label, now, None, f"season search failed: {str(ex)[:80]}")
             continue
         res = [r for r in res if _alive(r) and not _RE_SUBS_ONLY.search(r.get("title") or "")]
-        mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and _any_version_ok(r)]
+        tgt = {"title": title, "alt_titles": [a.get("title") for a in ser.get("alternateTitles") or []] + _main_titles(tvdb_id=ser.get("tvdbId")),
+               "tvdb_id": ser.get("tvdbId")}
+        # Sonarr's mapping alone isn't enough: 'Yandere Dark Elf S01E01 A Girl I Met in Another World' was mapped to
+        # Another World (2019). The release has to name this show, and a bundle of several shows/seasons is skipped
+        # ('Strike Witches (S1 +S2 + 501st + Movie), Brave Witches (S1 + OVA)').
+        mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and _any_version_ok(r)
+                and (audit.release_title_score(r.get("title") or "", tgt) or 0) >= 0.5 and not _bundle(r.get("title") or "")]
         packs = sorted((r for r in mine if r.get("fullSeason")), key=_any_rank, reverse=True)
         picks, why = [], ""
         if packs and len(missing) >= 0.5 * size_sn:
@@ -1001,7 +1015,6 @@ def fill_missing(now, report):
             regular = {int(e.get("seasonNumber") or 0) for e in config.ttl_cached(
                 f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])
                 if int(e.get("seasonNumber") or 0) > 0}
-            tgt = {"title": title, "alt_titles": [a.get("title") for a in ser.get("alternateTitles") or []], "tvdb_id": ser.get("tvdbId")}
             if regular == {sn} and len(missing) >= 0.5 * size_sn:
                 loose = []
                 for r in res:
