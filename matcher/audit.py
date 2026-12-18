@@ -2532,6 +2532,22 @@ def _radarr_copy_as_good(row):
         return False
 
 
+def _close_stale_tasks():
+    """A proposed plan whose alerts are all resolved or gone has nothing left to do (Mobile Suit Gundam 00: a Smart
+    Import plan stayed 'proposed' after both stuck items had been imported). -> number closed"""
+    n = 0
+    with db.db_conn() as c:
+        for t in c.execute("SELECT task_key, payload_json FROM ai_tasks WHERE status='proposed'").fetchall():
+            try:
+                keys = json.loads(t["payload_json"] or "{}").get("audit_keys") or []
+            except Exception:
+                continue
+            if keys and not any(c.execute("SELECT 1 FROM arr_audits WHERE audit_key=? AND status='open'", (k,)).fetchone() for k in keys):
+                c.execute("UPDATE ai_tasks SET status='stale', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (t["task_key"],))
+                n += 1
+    return n
+
+
 def auto_guard():
     """Scheduled Arr Guard pass, so fixes don't wait for a click: plan open findings, apply the safe non-destructive
     tasks (remaps, alt-order dismissals), and carry out deletes ONLY when every file they remove is proven by Shoko's
@@ -2539,6 +2555,7 @@ def auto_guard():
     duplicate'), at 90%+ confidence and at most 3 files. Anything else stays for you to review. -> (ok, message)"""
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
+    _close_stale_tasks()
     with db.db_conn() as c:
         if not c.execute("SELECT 1 FROM arr_audits WHERE status='open' LIMIT 1").fetchone():
             try:
