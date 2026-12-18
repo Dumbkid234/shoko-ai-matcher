@@ -194,7 +194,7 @@ def _language_gated(arr, profile_id):
     return _GATED[key]
 
 
-FALLBACK_SEARCHES = 6         # Sonarr/Radarr interactive searches per run for next-best releases (each hits every indexer)
+FALLBACK_SEARCHES = 12        # Sonarr/Radarr interactive searches per run for next-best releases (each hits every indexer)
 
 
 def _next_best(arr, query, want, season=None):
@@ -934,6 +934,16 @@ def _bundle(title):
     return bool(_RE_BUNDLE.search(title) or _RE_MULTI_SEASON.search(title))
 
 
+_RE_YEAR_TAG = _re.compile(r"[(\[]\s*((?:19[5-9]|20[0-3])\d)\s*[)\]]")
+
+
+def _other_year(title, year):
+    """The release names a year in brackets and it isn't this show's: 'Loner Life in Another World (2024)' is not
+    Another World (2019), however well the words match."""
+    ys = [int(y) for y in _RE_YEAR_TAG.findall(title or "")]
+    return bool(ys and year and all(abs(y - int(year)) > 1 for y in ys))
+
+
 def _alive(r):
     return r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0
 
@@ -997,7 +1007,8 @@ def fill_missing(now, report):
         # Another World (2019). The release has to name this show, and a bundle of several shows/seasons is skipped
         # ('Strike Witches (S1 +S2 + 501st + Movie), Brave Witches (S1 + OVA)').
         mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and _any_version_ok(r)
-                and (audit.release_title_score(r.get("title") or "", tgt) or 0) >= 0.5 and not _bundle(r.get("title") or "")]
+                and (audit.release_title_score(r.get("title") or "", tgt) or 0) >= 0.5 and not _bundle(r.get("title") or "")
+                and not _other_year(r.get("title") or "", ser.get("year"))]
         packs = sorted((r for r in mine if r.get("fullSeason")), key=_any_rank, reverse=True)
         picks, why = [], ""
         if packs and len(missing) >= 0.5 * size_sn:
