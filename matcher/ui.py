@@ -49,7 +49,7 @@ button.tog-danger{background:var(--err-bg);border-color:var(--err);color:#FCA5A5
 input[type=search],input[type=text],input[type=number],select{background:var(--input);color:var(--text);border:1px solid var(--border);padding:7px 11px;border-radius:8px;font-size:13px;outline:none}
 input:focus,select:focus{border-color:var(--accent)}
 .panel{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px}
-#tools-bar,#audit-bar,#ov-bar,#grp-bar,#pst-bar{display:none;gap:8px;flex-wrap:wrap;align-items:center}
+#tools-bar,#audit-bar,#ov-bar,#grp-bar,#pst-bar,#nsfw-bar{display:none;gap:8px;flex-wrap:wrap;align-items:center}
 #prog-card{display:none}
 #prog-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;font-size:13px}
 #prog-stage{padding:2px 9px;border-radius:999px;font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
@@ -125,6 +125,7 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
       <button id="t-ignored" onclick="switchTab('ignored')" title="Files you chose to ignore from matching">Ignored (0)</button>
       <button id="t-groups" onclick="switchTab('groups')" title="Sanity-check Shoko groups (your Jellyfin collections via Shokofin): new entries left on their own, strays, and which series represents each collection">Shoko Groups</button>
       <button id="t-posters" onclick="switchTab('posters')" title="Upgrade AniDB posters to the same artwork in high resolution (TMDB / AniList), side by side">Posters</button>
+      <button id="t-nsfw" onclick="switchTab('nsfw')" title="Suggestions for your 18+ Shoko tag (Jellyfin parental controls), judged against your own line; nothing is tagged until you approve">18+ Tags</button>
     </div>
     <div class="ctrl">
       <button class="pri" onclick="doAction('/scan',null,null,this)" title="Scan newly unrecognized Shoko files (Pass 1 + Pass 2 AI) & run quick Arr Audit">Scan Now</button>
@@ -163,6 +164,12 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
     <button id="btn-hunt" onclick="toggleSetting('hunt_auto',this)" title="When on, the Release Hunter runs every 12 hours by itself and sends what it finds to Sonarr/Radarr (20 Prowlarr searches per run, so indexer API limits are respected)">Auto-Hunt: --</button>
   </div>
 
+  <div id="nsfw-bar" class="panel">
+    <span style="font-size:13px"><b>18+ Tags:</b> suggests your Shoko <i>18+</i> tag for shows whose main draw is fan service or sexual content, by your own answers. Comedies, romances, action and dark dramas with sexual content stay untagged. Every approve or reject teaches it.</span>
+    <button class="pri" onclick="doAction('/nsfw_scan',null,null,this)" title="Look at shows you haven't decided yet: the rest of franchises you tagged, and shows near the line judged against your examples (up to 15 minutes of model time per run)">Find Suggestions</button>
+    <button class="ok" onclick="doAction('/nsfw_apply_franchise',null,null,this)" title="Tag every pending suggestion that is only the rest of a franchise you already tagged">Approve Franchise Ones</button>
+    <span id="nsfw-sum" class="dim" style="font-size:12px"></span>
+  </div>
   <div id="pst-bar" class="panel">
     <span style="font-size:13px"><b>Posters:</b> keeps the AniDB artwork but finds it in high resolution. Only the <i>same</i> artwork qualifies (matched by image fingerprint); strong matches can be applied automatically.</span>
     <button class="pri" onclick="doAction('/posters_scan',null,null,this)" title="Check the next batch of series (oldest checks first) for a larger copy of their AniDB poster in Shoko (TMDB) or AniList">Find Posters</button>
@@ -480,8 +487,24 @@ function renderTable(){
   document.getElementById('ov-bar').style.display=(curTab==='overrides'?'flex':'none');
   document.getElementById('grp-bar').style.display=(curTab==='groups'?'flex':'none');
   document.getElementById('pst-bar').style.display=(curTab==='posters'?'flex':'none');
+  document.getElementById('nsfw-bar').style.display=(curTab==='nsfw'?'flex':'none');
   const th=document.getElementById('th-row'), tb=document.getElementById('tb');
 
+  if(curTab==='nsfw'){
+    document.getElementById('nsfw-sum').textContent=lastData.nsfw_summary||'';
+    th.innerHTML='<tr><th>Series</th><th>AniDB weights</th><th>Why</th><th>Confidence</th><th>Actions</th></tr>';
+    const rows=(lastData.rows||[]).filter(r=>!q||r.name.toLowerCase().includes(q));
+    if(!rows.length){tb.innerHTML='<tr><td colspan="5" class="dim" style="text-align:center;padding:28px">No 18+ suggestions waiting. Click Find Suggestions to check your library.</td></tr>';return;}
+    tb.innerHTML=rows.map(r=>{const g=r.signals||{}, sid=r.series_id;
+      const w=k=>g[k]>=0?`${k} ${g[k]}`:'';
+      const mal=r.mal?` <a href="${esc(r.mal)}" target="_blank" rel="noopener" title="Open this show on MyAnimeList">MAL</a>`:'';
+      let acts=r.status==='applied'?`<span class="b hi">Tagged</span><button onclick="doAction('/nsfw_undo',null,'sid=${sid}',this)" title="Take the 18+ tag off this show again">Undo</button>`
+        :r.status==='rejected'?`<span class="b md">Not 18+</span><button onclick="doAction('/nsfw_undo',null,'sid=${sid}',this)" title="Reopen this suggestion and forget the decision">Undo</button>`
+        :`<button class="ok" onclick="doAction('/nsfw_apply',null,'sid=${sid}',this)" title="Add the 18+ tag in Shoko; Shokofin passes it to Jellyfin">Tag 18+</button><button onclick="doAction('/nsfw_reject',null,'sid=${sid}',this)" title="Leave it untagged and remember it as an example of your line">Not 18+</button>`;
+      return `<tr><td><b>${esc(r.name)}</b>${mal}</td><td><small>${[w('ecchi'),w('nudity'),w('sex')].filter(Boolean).join(' · ')}</small></td>
+        <td><small>${esc(r.why||'')}</small></td><td>${r.confidence||0}%</td><td>${acts}</td></tr>`;}).join('');
+    return;
+  }
   if(curTab==='posters'){
     document.getElementById('pst-sum').textContent=lastData.posters_summary||'';
     [['btn-pst-auto','poster_auto','Auto-Upgrade'],['btn-pst-jf','poster_jf_refresh','Refresh Jellyfin']].forEach(([id,k,l])=>{const b=document.getElementById(id);const on=!!(lastData.settings&&lastData.settings[k]);b.textContent=l+': '+(on?'ON':'OFF');b.className=on?'ok':'';});
@@ -754,7 +777,7 @@ async function poll(){
     document.getElementById('t-anidb_upgraded').textContent=`AniDB Upgraded (${c.anidb_upgraded||0})`;
     document.getElementById('t-ignored').textContent=`Ignored (${c.ignored||0})`;
     document.getElementById('lbl-flag').textContent=`Flagged (${c.flagged||0})`;
-    ['pending','audit','overrides','approved','anidb_upgraded','manual','ignored','groups','posters'].forEach(t=>{
+    ['pending','audit','overrides','approved','anidb_upgraded','manual','ignored','groups','posters','nsfw'].forEach(t=>{
       document.getElementById('t-'+t).className=(t===curTab?'on':(t==='audit'&&(c.audit||0)>0?'alert-tab':''));
     });
 

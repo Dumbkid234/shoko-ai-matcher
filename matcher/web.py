@@ -7,7 +7,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import llm_agent, audit, clients, config, db, engine, http_pool, jobs, mappings, signalr, telemetry, ui, verify, groups, posters
+from . import llm_agent, audit, clients, config, db, engine, http_pool, jobs, mappings, signalr, telemetry, ui, verify, groups, posters, nsfw
 
 # Header the Web UI sends on every POST. Browsers won't let another website add it to a
 # cross-site request, so actions (deletes, remaps) can't be triggered from other pages.
@@ -65,6 +65,8 @@ def get_api_state(tab="pending", since_sig=""):
         rows = [{k: v for k, v in r.items() if k != "detail_json"} for r in groups.fix_rows()]
     if tab == "posters":
         rows = posters.rows()
+    if tab == "nsfw":
+        rows = nsfw.rows()
 
     if tab == "manual":
         try:
@@ -77,7 +79,7 @@ def get_api_state(tab="pending", since_sig=""):
     unchanged = bool(since_sig) and since_sig == sig
 
     return {
-        "version": config.VERSION, "model": config.OLLAMA_MODEL, "vram_limit_mb": config.VRAM_PAUSE_MB, "gpu": clients.gpu_snapshot(), "verify_summary": verify.last_result().get("summary"), "verify_at": verify.last_result().get("ran_at"), "groups_summary": groups.last_result().get("summary"), "posters_summary": posters.last_result().get("summary"),
+        "version": config.VERSION, "model": config.OLLAMA_MODEL, "vram_limit_mb": config.VRAM_PAUSE_MB, "gpu": clients.gpu_snapshot(), "verify_summary": verify.last_result().get("summary"), "verify_at": verify.last_result().get("ran_at"), "groups_summary": groups.last_result().get("summary"), "posters_summary": posters.last_result().get("summary"), "nsfw_summary": nsfw.last_result().get("summary"),
         "anibridge_edges": mappings.MAPPINGS.anibridge_edges,
         "state": config.get_state_snapshot(), "avdump": _get_avdump_info(),
         "settings": {
@@ -203,7 +205,7 @@ class WebHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         if parsed.path == "/api/state":
             tab = (qs.get("tab") or ["pending"])[0]
-            if tab not in ("pending", "audit", "overrides", "approved", "anidb_upgraded", "ignored", "manual", "groups", "posters"):
+            if tab not in ("pending", "audit", "overrides", "approved", "anidb_upgraded", "ignored", "manual", "groups", "posters", "nsfw"):
                 tab = "pending"
             self._send_json(200, get_api_state(tab, (qs.get("sig") or [""])[0]))
             return
@@ -463,6 +465,20 @@ class WebHandler(BaseHTTPRequestHandler):
                     _, msg = posters.undo(int(sid))
                 else:
                     _, msg = posters.dismiss(int(sid))
+            elif self.path == "/nsfw_scan":
+                _, msg = jobs.submit("nsfw", "Find 18+ tag suggestions", nsfw.scan)
+            elif self.path == "/nsfw_apply_franchise":
+                _, msg = nsfw.apply_franchise()
+            elif self.path in ("/nsfw_apply", "/nsfw_reject", "/nsfw_undo"):
+                sid = (form.get("sid") or ["0"])[0]
+                if not sid.isdigit():
+                    msg = "Missing series id"
+                elif self.path == "/nsfw_apply":
+                    _, msg = nsfw.apply(int(sid))
+                elif self.path == "/nsfw_reject":
+                    _, msg = nsfw.reject(int(sid))
+                else:
+                    _, msg = nsfw.undo(int(sid))
             elif self.path == "/groups_check":
                 _, msg = jobs.submit("groups", "Check Shoko groups", groups.check)
             elif self.path == "/groups_ai":
