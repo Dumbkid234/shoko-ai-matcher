@@ -159,7 +159,7 @@ def release_title_score(release_title, target):
     return mine
 
 
-def release_names_other_show(release_title, target, library=None):
+def release_names_other_show(release_title, target, library=None, episodes=None):
     """Does a release name a different show than the series it was grabbed or imported for?
     target / library entries: {"title", "alt_titles"}. -> (severity, reason): ('blatant'|'warn'|'', text)"""
     mine = release_title_score(release_title, target)
@@ -177,11 +177,17 @@ def release_names_other_show(release_title, target, library=None):
     if other >= 0.8:
         return "blatant", f"Release names '{rel_t}', which is your series '{other_name}', not '{target.get('title')}'"
     if mine == 0 and len(_title_tokens(rel_t)) >= 2:
+        # a pack named by episode titles only ('01 Ryoko Resurrected' for Tenchi Muyo! Ryo-Ohki S01E01): the name is
+        # this slot's own episode, not another show
+        bare = re.sub(r"^\s*\d{1,3}(?:\.\d)?\s*[-._ ]+\s*", "", rel_t)
+        if any(parser.titles_genuinely_match(bare, str(e.get("title") or "")) or parser.titles_genuinely_match(rel_t, str(e.get("title") or ""))
+               for e in episodes or [] if e.get("title")):
+            return "", ""
         return "warn", f"Release title '{rel_t}' shares no words with '{target.get('title')}' or its alternate titles"
     return "", ""
 
 
-def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None, target_ids=None, episodes=None, movie_meta=None):
+def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None, target_ids=None, episodes=None, movie_meta=None, already_out=False):
     """Evaluate a pre-rename grab or queue item. Returns (severity, reason_str): '', 'warn', or 'blatant'."""
     rel = (release_title or "").strip()
     if not rel:
@@ -228,7 +234,9 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                                f"this release doesn't name its year ({e_d.year}), so it is the show, not the special")
 
     # 3. Future / Impossible fresh Blu-ray check
-    if arr_type == "sonarr" and eps:
+    # a file already downloaded was released: a future TVDB date is TVDB's error (Welsh & Shedar S01E12, an early
+    # Amazon drop dated 2027-01-14), not a sign of the wrong file
+    if arr_type == "sonarr" and eps and not already_out:
         dts = [parser.parse_date(e.get("air_date")) for e in eps]
         known_dts = [d for d in dts if d is not None]
         if known_dts and all(d > today for d in known_dts):
@@ -283,7 +291,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             tgt = lib.get(target_title or "") or {"title": target_title, "alt_titles": []}
             tgt = {"title": tgt["title"], "tvdb_id": tgt.get("tvdb_id") or (target_ids or {}).get("tvdb_id"),
                    "alt_titles": list(tgt["alt_titles"]) + list((target_ids or {}).get("alt_titles") or [])}
-            sev_t, why_t = release_names_other_show(rel, tgt, list(lib.values()))
+            sev_t, why_t = release_names_other_show(rel, tgt, list(lib.values()), episodes=eps)
             if sev_t == "blatant":
                 blatant.append(why_t)
             elif sev_t == "warn":
@@ -336,6 +344,7 @@ def validate_arr_source(arr_hint, filename, mi=None):
             target_year=arr_hint.get("year"),
             target_ids={"tvdb_id": arr_hint.get("tvdb_id"), "tmdb_id": arr_hint.get("tmdb_id"), "imdb_id": arr_hint.get("imdb_id"), "alt_titles": arr_hint.get("alt_titles") or []},
             episodes=arr_hint.get("episodes") or [],
+            already_out=True,
         )
         if rsn:
             reasons.append(rsn)
