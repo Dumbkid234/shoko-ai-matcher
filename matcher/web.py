@@ -171,6 +171,12 @@ def queue_watcher_loop():
                 hunter.fix_blocked_radarr()
                 hunter.clean_stale_blocked()
                 hunter.decide_stalled_queue()
+                # the Release Hunter starts when it is due, not only on the 6-hour scan tick (a restart pushed that tick
+                # back, so missing episodes waited up to 12 h)
+                if (db.get_setting("hunt_auto", "false").lower() == "true" and config.PROWLARR_URL
+                        and time.time() - int(db.get_setting("hunt_last_run", "0") or 0) >= hunter.MIN_HOURS_BETWEEN_RUNS * 3600
+                        and (jobs._running or {}).get("key") != "hunt"):
+                    jobs.submit("hunt", "Release Hunter: missing episodes & movies", hunter.run)
         except Exception as e:
             telemetry.record_error("queue_watcher", e)
             print(f"[WARN] Queue watcher error: {e}")
