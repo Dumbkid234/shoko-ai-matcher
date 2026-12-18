@@ -1789,6 +1789,7 @@ def import_blocked_regular():
 STALL_HOURS = 24              # a download with a warning (stalled, no seeds/connections) this long is replaced
 SLOW_DAYS = 7                 # still downloading after this long is replaced
 BLOCKED_DECIDE_HOURS = 72     # anything still blocked at import after this long gets a decision
+FLAGGED_BLOCKED_HOURS = 2     # ... or after this long when the grab guard also flagged it
 
 
 def _age_hours(rec):
@@ -1803,6 +1804,11 @@ def decide_stalled_queue():
     stalled (a warning for 24 h: no seeds, no connections), still downloading after 7 days, failed, or blocked at import
     for 72 h is removed, blocklisted, and its still-missing episodes or movie are searched again. -> decisions"""
     decided = []
+    # the grab guard already said these downloads are the wrong material: blocked at import too, so waiting achieves
+    # nothing ('Hello World and Another World' for the 3-episode Another World sat blocked for hours)
+    with db.db_conn() as c:
+        flagged = {r[0] for r in c.execute("SELECT download_id FROM arr_audits WHERE status='open' AND stage='pre_rename' "
+                                           "AND COALESCE(download_id,'')<>''")}
     for arr in ("sonarr", "radarr"):
         if not (config.ANIME_SONARR_URL if arr == "sonarr" else config.ANIME_RADARR_URL):
             continue
@@ -1817,6 +1823,8 @@ def decide_stalled_queue():
             why = None
             if state in ("importBlocked", "importPending") and hrs >= BLOCKED_DECIDE_HOURS:
                 why = f"blocked at import for {int(hrs)} h ({msgs[:120]})"
+            elif state in ("importBlocked", "importPending") and dl in flagged and hrs >= FLAGGED_BLOCKED_HOURS:
+                why = f"blocked at import for {int(hrs)} h and the grab guard flagged it as the wrong release"
             elif state == "failedPending" or status == "failed":
                 why = f"download failed ({msgs[:120] or status})"
             elif state == "downloading" and r0.get("trackedDownloadStatus") == "warning" and hrs >= STALL_HOURS:
