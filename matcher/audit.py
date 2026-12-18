@@ -610,6 +610,15 @@ def handle_arr_grab_webhook(body):
         ep_lbls = [f"S{int(e['season']):02d}E{int(e['episode']):02d} ({e['title'] or 'TBA'}, {e['air_date'] or 'no date'})" for e in eps[:3] if e.get("season") is not None and e.get("episode") is not None]
         target_label = ", ".join(ep_lbls) + (f" (+{len(eps)-3} more)" if len(eps) > 3 else "") if ep_lbls else title
         sev, rsn = evaluate_grab_rules("sonarr", release_title, title, target_year=s.get("year"), target_ids={"tvdb_id": s.get("tvdbId"), "tmdb_id": s.get("tmdbId"), "imdb_id": s.get("imdbId")}, episodes=eps)
+        if not sev and s.get("id"):
+            # checked at grab time too: a small usenet file imports before the next queue scan (Honey and Clover:
+            # '[EJF] Honey and Clover - 12' was in S00E01 a minute after the grab)
+            try:
+                ab = special_by_shared_absolute(release_title, eps, s.get("id"))
+            except Exception:
+                ab = ""
+            if ab:
+                sev, rsn = "blatant", ab
     else:
         return "Grab ignored (unrecognized payload)"
 
@@ -633,7 +642,7 @@ def handle_arr_grab_webhook(body):
                     c.execute("UPDATE arr_audits SET queue_id=?, updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (qid, audit_key))
                 if auto_bl:
                     try:
-                        blocklist_arr_queue_item(arr_type, queue_id=qid, audit_key=audit_key)
+                        blocklist_arr_queue_item(arr_type, queue_id=qid, audit_key=audit_key, skip_redownload=str(rsn or "").startswith("Grabbed for special"))
                         print(f"[AUTO-BLOCKLIST] Killed & blocklisted {arr_type} queue #{qid}: {release_title}")
                     except Exception as ex:
                         print(f"[WARN] Auto-blocklist failed for {arr_type} queue #{qid}: {ex}")
