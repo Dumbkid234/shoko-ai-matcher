@@ -1504,6 +1504,42 @@ def _wait_sonarr_cmd(cmd_id, timeout_s=180):
     return "timeout"
 
 
+def _all_proven_dups(targets):
+    keys = [t.get("audit_key") for t in targets]
+    if not all(keys):
+        return False
+    with db.db_conn() as c:
+        rows = c.execute(f"SELECT reason FROM arr_audits WHERE audit_key IN ({','.join('?' * len(keys))})", keys).fetchall()
+    return len(rows) == len(keys) and all(any(k in (r["reason"] or "") for k in _PROVEN_DUP) for r in rows)
+
+
+def _untrack_finished_downloads(sid, series_title):
+    """A finished download Sonarr still tracks is imported again into the slots a remap empties: Saint Seiya's
+    DragsterPS 'S02' pack refilled S02E01-16 minutes after its files were moved to S01E16-31. Before moving, such
+    downloads leave Sonarr's queue; the client keeps them (still seeding), nothing is blocklisted. -> count"""
+    try:
+        q = http_pool.arr_req("sonarr", "GET", f"/api/v3/queue?pageSize=2000&seriesIds={int(sid)}", timeout=60) or {}
+    except Exception as ex:
+        print(f"[WARN] Remap: could not read Sonarr's queue for {series_title}: {ex}")
+        return 0
+    seen, n = set(), 0
+    for r in q.get("records") or []:
+        if int(r.get("seriesId") or 0) != int(sid) or str(r.get("status") or "").lower() != "completed":
+            continue
+        dl = r.get("downloadId") or r["id"]
+        if dl in seen:
+            continue
+        seen.add(dl)
+        try:
+            http_pool.arr_req("sonarr", "DELETE", f"/api/v3/queue/{int(r['id'])}?removeFromClient=false&blocklist=false", timeout=60)
+            config.diag_log("REMAP", f"{series_title}: stopped Sonarr tracking finished download '{r.get('title')}' before moving its files "
+                                     "(it would import them again into the emptied slots); the client keeps it")
+            n += 1
+        except Exception as ex:
+            print(f"[WARN] Remap: could not untrack {r.get('title')}: {ex}")
+    return n
+
+
 def execute_sonarr_remap(series_title, batch_ctx=None):
     if not config.audit_lock.acquire(blocking=False):
         return False, "Another audit/remap is already running"
@@ -1537,6 +1573,7 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
                     origins[m["audit_key"]] = origin.capture(sid, ef, imports)
         except Exception as ox:
             print(f"[WARN] Remap: could not record file origins for {series_title}: {ox}")
+        _untrack_finished_downloads(sid, series_title)
         tmp_dir = os.path.join(spath, "_remap_tmp")
         _mkdirs(tmp_dir)
         _rprog(2, f"Remapping {series_title}: moving {len(plan)} file(s) atomically...", f"Step 2/4: Atomic move ({len(plan)} files)")
@@ -2318,7 +2355,8 @@ def run_ai_task_planner(only_title=None):
                 del_targets = [x for x in post_items if x.get("arr_file_id")]
                 non_blatant = [x for x in del_targets if x.get("severity") != "blatant" and "Wrong Duplicate Episode!" not in (x.get("reason") or "") and "Exact ED2K duplicate" not in (x.get("reason") or "")]
                 s00_non_dup = [x for x in del_targets if (x.get("target_label") or "").startswith("S00") and "Wrong Duplicate Episode!" not in (x.get("reason") or "") and "Exact ED2K duplicate" not in (x.get("reason") or "")]
-                if not del_targets or len(del_targets) > 3:
+                proven_all = bool(del_targets) and all(any(k in (x.get("reason") or "") for k in _PROVEN_DUP) for x in del_targets)
+                if not del_targets or len(del_targets) > (MAX_PROVEN_DUP_DELETES if proven_all else 3):
                     action, conf = "manual_review", min(conf, 50)
                     summary = f"[Guardrail: bulk delete >3 files blocked ({len(del_targets)} files)] {summary}"
                 elif non_blatant or s00_non_dup:
@@ -2474,8 +2512,15 @@ def execute_approved_ai_task(task_key):
         return f"Approved: cleared {cnt} alternate-ordering alert(s) for {title}."
     if act == "delete_blocklist_search":
         targets = payload.get("targets") or []
-        if not targets or len(targets) > 3:
-            raise RuntimeError("Task exceeds safe delete limit (max 3 files)")
+        if not targets or len(targets) > MAX_PROVEN_DUP_DELETES or (len(targets) > 3 and not _all_proven_dups(targets)):
+            raise RuntimeError("Task exceeds safe delete limit (max 3 files, or AniDB-hash-proven extra copies)")
+        if atype == "sonarr":
+            try:
+                ef0 = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(targets[0]['arr_file_id'])}", timeout=15) or {}
+                if ef0.get("seriesId"):
+                    _untrack_finished_downloads(int(ef0["seriesId"]), title)   # or it imports the same copies again
+            except Exception:
+                pass
         msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=True, blocklist=True) for tg in targets]
         with db.db_conn() as c:
             c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
@@ -2582,6 +2627,7 @@ def execute_all_safe_nondestructive_tasks():
 
 
 _PROVEN_DUP = ("Wrong Duplicate Episode!", "Exact ED2K duplicate")
+MAX_PROVEN_DUP_DELETES = 30   # extra copies AniDB's hash proves, whose episode keeps a valid copy: a whole pack imported twice
 
 
 def _both_copies_proven(row):
@@ -2682,11 +2728,14 @@ def auto_guard():
             continue
         targets = (json.loads(t["payload_json"] or "{}").get("targets") or [])
         keys = [x.get("audit_key") for x in targets if x.get("audit_key")]
-        if not targets or len(targets) > 3 or len(keys) != len(targets):
+        if not targets or len(targets) > MAX_PROVEN_DUP_DELETES or len(keys) != len(targets):
             skipped += 1
             continue
         with db.db_conn() as c:
             rows = [dict(r) for r in c.execute(f"SELECT reason, status, actual_label, arr_file_id, shoko_file_id FROM arr_audits WHERE audit_key IN ({','.join('?' * len(keys))})", keys)]
+        if len(targets) > 3 and not all(any(k in (r["reason"] or "") for k in _PROVEN_DUP) for r in rows):
+            skipped += 1   # more than 3 files: only when AniDB's hash proves every one is an extra copy
+            continue
         if t["action"] == "delete_unmonitor" and rows and all(r["status"] == "open" and "Cross-App Duplicate" in (r["reason"] or "") and _radarr_copy_as_good(r) for r in rows):
             # the same AniDB episode by hash in Sonarr and in Radarr: films belong in Radarr, so the Sonarr copy goes
             # when Radarr's is at least as good (Gundam Hathaway: the very same release in both)
