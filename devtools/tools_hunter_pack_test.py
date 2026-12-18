@@ -25,6 +25,8 @@ PACKS = [
     (pack("Getter Robo S01-S02", UNKNOWN, 0, 20.0), 1, 51, {1, 2}, False),                                      # several seasons
     (pack("Getter Robo Movie Collection", UNKNOWN, 0, 9.0), 1, 51, {1}, False),
     (pack("Getter Robo S01 (1973) 1 - 51", ["Wrong series"], 99, 14.9), 1, 51, {1}, False),
+    (pack("Getter Robo [DUAL] [BD 1080p] [Leg: Shin Seiki Animes]", UNKNOWN, 0, 20.0), 1, 51, {1}, False),      # Portuguese subtitles
+    (pack("Getter Robo [Dual Audio] [English Subs] [Leg]", UNKNOWN, 0, 20.0), 1, 51, {1}, True),
     (pack("Getter Robo (1973) 1 - 39", UNKNOWN, 0, 10.0), 2, 39, {1, 2}, False),                               # no season named: not S2                    # Sonarr: another show
 ]
 

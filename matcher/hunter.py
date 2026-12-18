@@ -991,6 +991,14 @@ def _too_heavy(r, ser, season_size, whole=False):
 
 
 _RE_UNKNOWN_SERIES = _re.compile(r"^unknown series", _re.I)
+# made for viewers of another language, with no English: '[Leg: Shin Seiki Animes]' (Portuguese subtitles)
+_RE_FOREIGN_ONLY = _re.compile(r"\b(?:leg|legendad[oa]s?|legendas|dublad[oa]|vostfr|vosta|vosi|sub[\s._-]?(?:esp|ita|fra?|ptbr|pt)|"
+                               r"castellano|latino|pt[\s._-]?br)\b", _re.I)
+_RE_ENGLISH = _re.compile(r"\b(?:eng(?:lish)?|en|dual[\s._-]?audio|multi[\s._-]?subs?|multisub)\b", _re.I)
+
+
+def _foreign_only(t):
+    return bool(_RE_FOREIGN_ONLY.search(t or "")) and not _RE_ENGLISH.search(t or "")
 _RE_YEAR = _re.compile(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)")
 
 
@@ -1002,7 +1010,7 @@ def _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt, season_years=()):
     t = r.get("title") or ""
     rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
     mapped = int(r.get("mappedSeriesId") or 0)
-    if not rej or _bundle(t) or _RE_MULTI_SEASON.search(t):
+    if not rej or _bundle(t) or _RE_MULTI_SEASON.search(t) or _foreign_only(t):
         return False
     if mapped == sid:
         if not all(_RE_UNMAPPED.search(x) for x in rej):
@@ -1036,7 +1044,7 @@ def _unknown_single(r, sn, all_eps, ser, tgt):
     rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
     if int(r.get("mappedSeriesId") or 0) or not rej or not all(_RE_UNKNOWN_SERIES.search(x) for x in rej):
         return None
-    if _bundle(t) or _episode_range(t) or _RE_MULTI_SEASON.search(t) or _RE_NOT_SERIES.search(_RE_SEASON_ONLY.sub(" ", t)):
+    if _bundle(t) or _foreign_only(t) or _episode_range(t) or _RE_MULTI_SEASON.search(t) or _RE_NOT_SERIES.search(_RE_SEASON_ONLY.sub(" ", t)):
         return None
     p = parser.parse_anime_filename(t)
     n = p.get("episode")
