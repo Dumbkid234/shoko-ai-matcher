@@ -143,3 +143,120 @@ def auto_resolve():
             print(f"[WARN] Duplicate resolve #{fid}: {ex}")
             left += 1
     return done, left
+
+
+# ------------------------------------------------------------------------------------------------ Shoko's own lists
+def _arr_of(rel_path, arr_idx):
+    """'sonarr' / 'radarr' with the arr hint, or ('', {}) for a file outside both (one you placed yourself)."""
+    fn = os.path.basename(str(rel_path or "").replace("\\", "/"))
+    h = arr_idx.lookup(rel_path, fn, parser.extract_path_ids(rel_path)) or {}
+    return (h.get("arr") or ""), h
+
+
+def _place_rel(file_id, place_id):
+    f = _shoko_file(file_id)
+    for loc in f.get("Locations") or []:
+        if int(loc.get("ID") or 0) == int(place_id):
+            return loc.get("RelativePath") or ""
+    return _path(f)
+
+
+def _different_cut(red, kept_files):
+    """Shoko's Release Management marks a file redundant whenever another release covers the same AniDB episode.
+    Often that is another cut, not a copy: the film next to its three TV parts (Psycho-Pass 3 First Inspector S00E19
+    vs 'Ziggurat Capture' parts; Burn the Witch S00E02 vs S01E01-03), or a film AniDB ties to two TV episodes
+    (Ghost in the Shell Arise Border 1 = Alternative Architecture E3-E4). -> reason or ''"""
+    eps = {(e["Type"], e["Number"]) for e in red.get("Episodes") or []}
+    regular = {x for x in eps if x[0] == "Episode"}
+    over = [f for f in kept_files if regular & {(e["Type"], e["Number"]) for e in f.get("Episodes") or []}]
+    if len(regular) > 1:
+        return f"it covers {len(regular)} episodes in one file (a compilation or film)"
+    if len(over) > 1:
+        return f"the other release splits the same episode over {len(over)} files (parts of a film)"
+    if over and {(e["Type"], e["Number"]) for e in over[0].get("Episodes") or []} != eps:
+        return "the other release's file covers a different set of episodes"
+    return ""
+
+
+def shoko_release_pass(dry=False):
+    """Works through Shoko's 'Release Management' and 'Duplicate Files' lists, the way you would:
+      * a file Shoko calls redundant that is really another cut is marked a variation in Shoko, so Shoko never
+        auto-deletes it (and stops listing it);
+      * a real second copy that sits in Sonarr is deleted there and its slot unmonitored, when Shoko's hash proves
+        it and the copy kept ranks at least as high (audio from the real tracks, then quality, then size);
+      * the same file at two locations, one of them a folder you placed yourself (or Radarr's film), loses the
+        Sonarr location (SEED Destiny Special Edition II: your hchcsen folder and Sonarr's S00E04).
+    Anything else is left listed. -> (summary, lines)"""
+    arr_idx, lines, marked, removed, left = clients.ArrIndex(), [], 0, 0, 0
+    try:
+        series = (http_pool.shoko_req("GET", "/api/v3/ReleaseManagement/Series?pageSize=200", timeout=60) or {}).get("List") or []
+    except Exception as ex:
+        series = []
+        lines.append(f"Release Management unavailable: {str(ex)[:80]}")
+    for s in series:
+        if not s.get("FilesToAutoDeleteCount"):
+            continue
+        try:
+            det = http_pool.shoko_req("GET", f"/api/v3/ReleaseManagement/Series/{int(s['SeriesID'])}", timeout=60) or {}
+        except Exception:
+            continue
+        cands = det.get("Candidates") or []
+        if not cands:
+            continue
+        kept = [f for f in cands[0].get("Files") or [] if not f.get("IsRedundant")]
+        for c in cands[1:]:
+            for red in [f for f in c.get("Files") or [] if f.get("IsRedundant")]:
+                name = os.path.basename(red.get("AbsolutePath") or "")
+                why = _different_cut(red, kept)
+                if why:
+                    if not dry:
+                        http_pool.shoko_req("PUT", f"/api/v3/File/{int(red['VideoLocalID'])}/Variation?value=true", timeout=20)
+                    marked += 1
+                    lines.append(f"{s['SeriesTitle']}: kept {name[:80]} (marked a variation: {why})")
+                    continue
+                # a real second copy of the same single episode
+                k = next((f for f in kept if {(e["Type"], e["Number"]) for e in f.get("Episodes") or []}
+                          == {(e["Type"], e["Number"]) for e in red.get("Episodes") or []}), None)
+                rel = _place_rel(red["VideoLocalID"], red["PlaceID"])
+                arr, h = _arr_of(rel, arr_idx)
+                eid = None
+                try:
+                    sf = _shoko_file(red["VideoLocalID"])
+                    eid = next((int(e["ID"]) for b in sf.get("SeriesIDs") or [] for e in b.get("EpisodeIDs") or []), None)
+                except Exception:
+                    pass
+                ok = (k and arr == "sonarr" and h.get("arr_file_id") and eid
+                      and _hash_linked(_shoko_file(red["VideoLocalID"]), eid) and _hash_linked(_shoko_file(k["VideoLocalID"]), eid)
+                      and _rank(_place_rel(k["VideoLocalID"], k["PlaceID"]), k.get("FileSize"), k["VideoLocalID"])
+                      >= _rank(rel, red.get("FileSize"), red["VideoLocalID"]))
+                if ok:
+                    if not dry:
+                        audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False, unmonitor=True)
+                    removed += 1
+                    lines.append(f"{s['SeriesTitle']}: removed the second copy {name[:80]} in Sonarr (kept {os.path.basename(k.get('AbsolutePath') or '')[:60]}); slot unmonitored")
+                else:
+                    left += 1
+                    lines.append(f"{s['SeriesTitle']}: left for you: {name[:80]}")
+    # the same file at several locations
+    try:
+        dups = http_pool.shoko_req("GET", "/api/v3/DuplicateFiles/Episodes?pageSize=200", timeout=60) or {}
+    except Exception:
+        dups = {}
+    for e in dups.get("List") or []:
+        for f in e.get("Files") or []:
+            locs = [(l, *_arr_of(l.get("RelativePath") or "", arr_idx)) for l in f.get("Locations") or []]
+            sonarr = [(l, h) for l, a, h in locs if a == "sonarr" and h.get("arr_file_id")]
+            others = [l for l, a, h in locs if a != "sonarr"]
+            if not sonarr or not others or any(l.get("IsSymbolicLink") for l, _, _ in locs):
+                left += 1
+                continue
+            for l, h in sonarr:
+                if not dry:
+                    audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False, unmonitor=True)
+                removed += 1
+                lines.append(f"Same file twice: removed Sonarr's {os.path.basename(l.get('RelativePath') or '')[:80]} "
+                             f"(kept {os.path.basename(others[0].get('RelativePath') or '')[:70]}); slot unmonitored")
+    summary = f"Shoko releases: {marked} other cut(s) marked as variations, {removed} second cop(ies) removed" + (f", {left} left for you" if left else "")
+    if marked or removed:
+        config.diag_log("DUP_RESOLVE", summary + " | " + " ; ".join(lines[:6]))
+    return summary, lines

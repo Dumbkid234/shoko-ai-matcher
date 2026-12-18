@@ -2586,6 +2586,11 @@ def auto_guard():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     _close_stale_tasks()
+    try:
+        from . import dupres as _dr
+        _dr.shoko_release_pass()
+    except Exception as ex:
+        print(f"[WARN] Shoko release pass: {ex}")
     with db.db_conn() as c:
         if not c.execute("SELECT 1 FROM arr_audits WHERE status='open' LIMIT 1").fetchone():
             try:
