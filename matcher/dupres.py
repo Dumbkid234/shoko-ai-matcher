@@ -252,8 +252,32 @@ def shoko_release_pass(dry=False):
                 # S00E05 'Celestial Being Character Second Season Preview'): it stays in the slot whose title is the
                 # episode Shoko knows it to be; the other slot is another real episode, so it stays monitored
                 ep_title = str(e.get("Name") or "")
-                fits = [(l, h) for l, h in sonarr if ep_title and any(
-                    parser.titles_genuinely_match(ep_title, str(x.get("title") or "")) for x in h.get("episodes") or [])]
+                names = [ep_title] if parser.norm_title(ep_title) not in ("", "ova", "special", "episode 1", "movie", "complete movie") else []
+                try:   # AniDB calls a one-episode OVA 'OVA': the series name carries the real title
+                    sr = http_pool.shoko_req("GET", f"/api/v3/Series/{int((e.get('IDs') or {}).get('ParentSeries') or 0)}", timeout=20) or {}
+                    names += [sr.get("Name") or ""] + [t.get("Name") or "" for t in sr.get("Titles") or []][:12]
+                except Exception:
+                    pass
+                def fits_name(slot):
+                    ns = parser.norm_title(slot)
+                    return bool(ns) and any(parser.titles_genuinely_match(n, slot) or (len(ns) >= 8 and ns in parser.norm_title(n))
+                                            for n in names if n)
+                fits = [(l, h) for l, h in sonarr if any(fits_name(str(x.get("title") or "")) for x in h.get("episodes") or [])]
+                if len(fits) != 1:
+                    # or by length: the slot whose runtime is the file's (a 92-minute film is not a 3-minute preview)
+                    try:
+                        hh, mm, ss = str(e.get("Duration") or "0:0:0").split(".")[0].split(":")
+                        dur = int(hh) * 60 + int(mm) + int(ss) / 60
+                    except Exception:
+                        dur = 0
+                    def rt(h):
+                        ep = (h.get("episodes") or [{}])[0]
+                        try:
+                            full = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode/{int(ep.get('id'))}", timeout=20) or {}
+                            return int(full.get("runtime") or 0)
+                        except Exception:
+                            return 0
+                    fits = [(l, h) for l, h in sonarr if dur and rt(h) and abs(rt(h) - dur) <= max(5, 0.15 * dur)]
                 if len(fits) == 1:
                     for l, h in sonarr:
                         if l is fits[0][0]:
