@@ -895,7 +895,7 @@ def hunt_sonarr(budget, now, report):
 
 
 # ------------------------------------------------------------------------------------------------ any version
-FILL_SEASONS_PER_RUN = 12     # Sonarr season searches per run for seasons nothing in your profile can fill
+FILL_SEASONS_PER_RUN = 24     # Sonarr season searches per run for seasons nothing in your profile can fill
 FILL_MAX_GB_PER_RUN = 250     # downloads this pass may start per run (the downloads drive is shared)
 FILL_SIZE_FLOOR = 0.4         # a release this share of Sonarr's minimum size still counts (old SD shows run small)
 _RE_SIZE_MIN = _re.compile(r"([\d.]+)\s*(KB|MB|GB|TB) is smaller than minimum allowed ([\d.]+)\s*(KB|MB|GB|TB)", _re.I)
@@ -988,6 +988,45 @@ def _too_heavy(r, ser, season_size):
     n = len(r.get("mappedEpisodeNumbers") or []) or (season_size if r.get("fullSeason") else 1)
     rt = int(ser.get("runtime") or 0) or 24
     return int(r.get("size") or 0) / 1e9 > MAX_GB_PER_MIN * rt * max(1, n)
+
+
+_RE_UNKNOWN_SERIES = _re.compile(r"^unknown series", _re.I)
+_RE_YEAR = _re.compile(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)")
+
+
+def _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt):
+    """A pack whose only fault is that Sonarr can't number it, or can't tie it to a show, and that names exactly
+    this show and this one season: 'Getter Robo S01 (1973) 1 - 51' for Getter Robo season 1 (51 episodes, 1974).
+    A season tag must match; a pack with none counts only for a one-season show. A year must be the show's (±1),
+    and an episode range must be this season, start to end. -> bool"""
+    t = r.get("title") or ""
+    rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+    mapped = int(r.get("mappedSeriesId") or 0)
+    if not rej or _bundle(t) or _RE_MULTI_SEASON.search(t):
+        return False
+    if mapped == sid:
+        if not all(_RE_UNMAPPED.search(x) for x in rej):
+            return False
+    elif mapped or not all(_RE_UNKNOWN_SERIES.search(x) or _RE_UNMAPPED.search(x) for x in rej):
+        return False
+    tags = {int(m.group(1)) for m in _RE_SEASON_ONLY.finditer(t)}
+    if tags and tags != {sn}:
+        return False
+    if not tags and regular != {sn}:
+        return False
+    if _RE_NOT_SERIES.search(_RE_SEASON_ONLY.sub(" ", t)):
+        return False
+    rng = _episode_range(t)
+    if rng and not (rng[0] <= 1 and size_sn <= rng[1] <= size_sn + 2):
+        return False
+    if not rng and regular != {sn} and not tags:
+        return False
+    yr = int(ser.get("year") or 0)
+    if yr and any(abs(int(y) - yr) > 1 for y in _RE_YEAR.findall(t)):
+        return False
+    if int(r.get("size") or 0) < 80e6 * size_sn:
+        return False
+    return _names_exactly(t, tgt) and (audit.release_title_score(t, tgt) or 0) >= 0.8
 
 
 def _names_exactly(rel_title, tgt):
@@ -1161,26 +1200,21 @@ def fill_missing(now, report):
                     covered |= nums
             why = f"{len(picks)} episode release(s)" if picks else ""
         if not picks:
-            # 3. a complete pack Sonarr can't number, for a show with one season only
+            # 3. a complete pack Sonarr can't number ('Trava - Fist Planet'), or one it can't even tie to a show
+            # ('[Various Groups] Getter Robo S01 (1973) 1 - 51' -> Unknown Series): old shows are mostly shared this way
             regular = {int(e.get("seasonNumber") or 0) for e in config.ttl_cached(
                 f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])
                 if int(e.get("seasonNumber") or 0) > 0}
-            if regular == {sn} and len(missing) >= 0.5 * size_sn:
-                loose = []
-                for r in res:
-                    t = r.get("title") or ""
-                    rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
-                    rng = _episode_range(t)
-                    if (int(r.get("mappedSeriesId") or 0) == sid and rej and all(_RE_UNMAPPED.search(x) for x in rej)
-                            and not _RE_NOT_SERIES.search(t) and (not rng or (rng[0] <= 1 and rng[1] >= size_sn))
-                            and int(r.get("size") or 0) >= 80e6 * size_sn and (audit.release_title_score(t, tgt) or 0) >= 0.8
-                            and _names_exactly(t, tgt) and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn)
-                            and not _bundle(t) and not _other_anime(t, ser, sn) and _pack_score_ok(t, ser)):
-                        loose.append(r)
+            if len(missing) >= 0.5 * size_sn:
+                loose = [r for r in res if _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt)
+                         and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn)
+                         and not _other_anime(r.get("title") or "", ser, sn) and _pack_score_ok(r.get("title") or "", ser)]
                 if loose:
                     all_ids = [int(e["id"]) for e in config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: []) if int(e.get("seasonNumber") or 0) == sn]
                     best = max(loose, key=lambda r: (int(r.get("qualityWeight") or 0), int(r.get("seeders") or 0), -int(r.get("size") or 0)))
-                    picks, why = [(best, all_ids)], "complete pack Sonarr can't number, assigned to the whole season"
+                    picks, why = [(best, all_ids)], ("complete pack Sonarr can't number, assigned to the whole season"
+                                                     if int(best.get("mappedSeriesId") or 0) == sid else
+                                                     "complete pack Sonarr didn't recognise, named exactly for this show and season")
         if not picks:
             _log(key, label, now, None, f"nothing usable in any version ({len(res)} result(s))")
             report["missed"].append(f"{label}: nothing usable in any version")
