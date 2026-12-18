@@ -362,7 +362,15 @@ def decide(rows_ev):
     # runtime "wrong" signals only prove it isn't S01E01).
     empty_moves = [x for x in post if x[1].get("target_state") == "empty"]
     if empty_moves and len(empty_moves) == len(post):
-        return ("remap_show", 88, f"[Evidence] {empty_moves[0][1]['target_slot']} is empty and this file belongs there: move it (remap), don't delete it. Then re-search the slot it leaves.", {"remap": True})
+        # every file tied to its episode by AniDB's hash: the move is certain, and moving loses nothing (Saint Seiya:
+        # a fan pack's own 'S02' was 1986 episodes 16-31, which Sonarr filed under the Asgard season)
+        def _hashed(r):
+            try:
+                return bool(r.get("shoko_file_id")) and _link_source(int(r["shoko_file_id"])) == "anidb_hash"
+            except Exception:
+                return False
+        conf = 95 if all(_hashed(r) for r, _, _, _ in post) else 88
+        return ("remap_show", conf, f"[Evidence] {empty_moves[0][1]['target_slot']} is empty and this file belongs there: move it (remap), don't delete it. Then re-search the slot it leaves.", {"remap": True})
     # A file that belongs in a slot already holding a copy of the same episode: keep the better copy in the right
     # slot (Honey and Clover: 'Hachimitsu to Clover II - 12' BD sat in special S00E01 while S02E12 had a DVD copy)
     occupied = [x for x in post if x[1].get("target_state") in ("same_episode", "unknown_file") and x[1].get("target_file") and x[1].get("file_name")
