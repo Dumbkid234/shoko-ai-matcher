@@ -499,6 +499,40 @@ def _find_titled_episode(ep_title, show_title, cache, record_series, record_eps,
     return [h for h in hits if h in valid_eps][:2]
 
 
+def _dup_verdict(file_id, rel_path, eid, cache=None):
+    """Which copy to keep when the episode already has a file: audio first (your profile's order), then resolution
+    and source, then size. Says where the other copy is, so the worse one can be deleted and its Sonarr slot
+    unmonitored (Grisaia: the same OVAs sit in two Sonarr series, The Fruit of Grisaia S00E14-16 and Phantom Trigger
+    S00E01-03). -> a sentence ending in a space, or ''"""
+    try:
+        from . import evidence
+        ep = http_pool.shoko_req("GET", f"/api/v3/Episode/{int(eid)}?includeFiles=true", timeout=20) or {}
+        others = [f for f in ep.get("Files") or [] if int(f.get("ID") or 0) != int(file_id)]
+        if not others:
+            return ""
+        me = http_pool.shoko_req("GET", f"/api/v3/File/{int(file_id)}", timeout=20) or {}
+        def key(path, size):
+            name = os.path.basename(str(path or "").replace("\\", "/"))
+            return (evidence.audio_rank(name), evidence.quality_rank(name), int(size or 0)), name
+        mine, _ = key(rel_path, me.get("Size"))
+        best = None
+        for f in others:
+            fo = http_pool.shoko_req("GET", f"/api/v3/File/{int(f['ID'])}", timeout=20) or {}
+            path = ((fo.get("Locations") or [{}])[0]).get("RelativePath") or ""
+            k, name = key(path, fo.get("Size"))
+            if best is None or k > best[0]:
+                best = (k, name, path, int(fo.get("Size") or 0))
+        gb = lambda n: f"{n / 1e9:.1f} GB"
+        where = os.path.dirname(best[2].replace("\\", "/")).strip("/") or "another folder"
+        if mine > best[0]:
+            return (f"Keep THIS copy ({gb(int(me.get('Size') or 0))}): it beats the existing one in '{where}' "
+                    f"({best[1][:70]}, {gb(best[3])}); approve it, then delete the other copy and unmonitor its slot. ")
+        return (f"The existing copy in '{where}' is better ({best[1][:70]}, {gb(best[3])}): delete this one "
+                f"({gb(int(me.get('Size') or 0))}) and unmonitor its Sonarr slot. ")
+    except Exception:
+        return ""
+
+
 def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, global_unadded, anilist_hits, mapping_idx, cache=None, trace_turns=None):
     valid_series, valid_eps, valid_anidb = {}, {}, {}
     today = datetime.date.today()
@@ -895,7 +929,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                 return {**empty, "meta_flag": "wrong_metadata", "confidence": 0,
                         "reason": f"Not this episode: {_check_runtime_flag(mi, ep_min)}, and the episode already has its file (an omnibus/recap or a film)"}, imported_any
             conf, mflag_out = min(conf, 65), "wrong_metadata"
-            rsn = "[DUPLICATE — episode already has a file in Shoko] " + rsn
+            rsn = "[DUPLICATE — episode already has a file in Shoko] " + _dup_verdict(file_id, rel_path, eids[0], cache) + rsn
         return {
             "series_id": sid, "series_name": sname, "episode_ids": eids,
             "anidb_id": None, "range_start": None, "range_end": None,
