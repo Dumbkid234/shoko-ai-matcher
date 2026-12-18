@@ -944,6 +944,20 @@ def _other_year(title, year):
     return bool(ys and year and all(abs(y - int(year)) > 1 for y in ys))
 
 
+_RE_DISC = _re.compile(r"\b(?:BDMV|ISO|full[\s._-]*disc|untouched|COMPLETE[\s._-]*BLU-?RAY|BD(?:25|50|66|100))\b|\bBlu-?ray\W+(?:AVC|HEVC|VC-?1|MPEG-?2)\b", _re.I)
+MAX_GB_PER_MIN = 0.4          # a 1080p remux runs ~0.25-0.35 GB a minute
+
+
+def _too_heavy(r, ser, season_size):
+    """A disc image, or far more data per minute than even a remux: 'Strike.Witches.501st...Take.Off.S01.1080p.JPN.
+    Blu-ray.AVC.LPCM' was 108 GB for twelve 4-minute episodes. Sonarr can't import disc folders either."""
+    if _RE_DISC.search(r.get("title") or ""):
+        return True
+    n = len(r.get("mappedEpisodeNumbers") or []) or (season_size if r.get("fullSeason") else 1)
+    rt = int(ser.get("runtime") or 0) or 24
+    return int(r.get("size") or 0) / 1e9 > MAX_GB_PER_MIN * rt * max(1, n)
+
+
 def _alive(r):
     return r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0
 
@@ -1008,16 +1022,28 @@ def fill_missing(now, report):
         # ('Strike Witches (S1 +S2 + 501st + Movie), Brave Witches (S1 + OVA)').
         mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and _any_version_ok(r)
                 and (audit.release_title_score(r.get("title") or "", tgt) or 0) >= 0.5 and not _bundle(r.get("title") or "")
-                and not _other_year(r.get("title") or "", ser.get("year"))]
+                and not _other_year(r.get("title") or "", ser.get("year")) and not _too_heavy(r, ser, size_sn)]
+        def guard_ok(r, nums):
+            # the grab guard's own rules, checked before grabbing rather than refused after ('Hello World and Another
+            # World' for the 3-episode Another World)
+            eps = [{"season": sn, "episode": n, "absolute": (missing.get(n) or {}).get("absoluteEpisodeNumber"),
+                    "title": (missing.get(n) or {}).get("title"), "air_date": (missing.get(n) or {}).get("airDate")} for n in sorted(nums)[:40]]
+            try:
+                sev, _ = audit.evaluate_grab_rules("sonarr", r.get("title") or "", title, target_year=ser.get("year"),
+                                                   target_ids={"tvdb_id": ser.get("tvdbId")}, episodes=eps)
+            except Exception:
+                sev = ""
+            return sev != "blatant"
         packs = sorted((r for r in mine if r.get("fullSeason")), key=_any_rank, reverse=True)
+        pack = next((r for r in packs[:5] if guard_ok(r, set(missing))), None)
         picks, why = [], ""
-        if packs and len(missing) >= 0.5 * size_sn:
-            picks, why = [(packs[0], None)], "season pack"
+        if pack and len(missing) >= 0.5 * size_sn:
+            picks, why = [(pack, None)], "season pack"
         else:
             covered = set()
             for r in sorted((r for r in mine if not r.get("fullSeason")), key=_any_rank, reverse=True):
                 nums = set(int(n) for n in r.get("mappedEpisodeNumbers") or [])
-                if nums and nums <= set(missing) and not (nums & covered):
+                if nums and nums <= set(missing) and not (nums & covered) and guard_ok(r, nums):
                     picks.append((r, None))
                     covered |= nums
             why = f"{len(picks)} episode release(s)" if picks else ""

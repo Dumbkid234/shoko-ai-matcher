@@ -20,6 +20,9 @@ CASES = [
     ("[HorribleSubs] One Piece - 1001 [720p].mkv", {E: 1001, "title": "One Piece"}),
     ("[Judas] 86 - 05 [1080p][HEVC x265 10bit].mkv", {E: 5, "title": "86"}),
     ("[Judas] Mob Psycho 100 III - 03.mkv", {E: 3, "title": "Mob Psycho 100 III"}),
+    # '25.1280x720' must not read as audio '5.1' (One Outs: parsed as episode 2)
+    ("[B2E].ONE.OUTS-25.1280x720.x264.[80B3A247].mkv", {E: 25}),
+    ("[Group] Show - 05 [AAC 5.1][1080p].mkv", {E: 5}),
     ("[SubsPlease] Re Zero kara Hajimeru Isekai Seikatsu - 25v2 (1080p).mkv", {E: 25, "version": 2}),
     ("[Group] Steins;Gate 0 - 23.5 [BD 1080p].mkv", {E: 23}),
     ("[Group] Mushoku Tensei S2 - 07 [1080p].mkv", {E: 7, "season": 2}),
