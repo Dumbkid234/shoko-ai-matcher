@@ -967,7 +967,7 @@ def _names_exactly(rel_title, tgt):
     return bool(nt) and nt in want - {""}
 
 
-def _other_anime(rel_title, ser):
+def _other_anime(rel_title, ser, season=None):
     """The release's show name is another anime in the offline database: '[F-R] Souten no Ken Re-Genesis / Fist of the
     Blue Sky Re-Genesis S01' is AniDB 13540 (2018), not Fist of the Blue Sky (2006, AniDB 4750), though Sonarr mapped
     it there. Unknown names say nothing. -> bool"""
@@ -985,8 +985,19 @@ def _other_anime(rel_title, ser):
     if not rel_ids:
         return False
     mine = set()
-    for n in [ser.get("title") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []]:
-        mine |= ids(_re.sub(r"\s*\(\d{4}\)\s*$", "", n))
+    if season is not None and ser.get("tvdbId"):
+        # the AniDB entries this TVDB season is: Fist of the Blue Sky S01 is the 2006 show (4750), S02 is Re:Genesis
+        # (13540), so a 'Re-Genesis S01' pack Sonarr maps to S01 is the wrong season, though the same Sonarr series
+        try:
+            mappings.MAPPINGS.refresh_if_needed()
+            for ep in (1, 2):
+                mine |= {int(h[0]) for h in mappings.MAPPINGS.resolve_episode(tvdb_id=ser["tvdbId"], season=int(season), episode=ep,
+                                                                              media_type="show") or []}
+        except Exception:
+            pass
+    if not mine:
+        for n in [ser.get("title") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []]:
+            mine |= ids(_re.sub(r"\s*\(\d{4}\)\s*$", "", n))
     return bool(mine) and not (rel_ids & mine)
 
 
@@ -1065,7 +1076,7 @@ def fill_missing(now, report):
         mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and _any_version_ok(r)
                 and (audit.release_title_score(r.get("title") or "", tgt) or 0) >= 0.5 and not _bundle(r.get("title") or "")
                 and not _other_year(r.get("title") or "", ser.get("year")) and not _too_heavy(r, ser, size_sn)
-                and not _other_anime(r.get("title") or "", ser)]
+                and not _other_anime(r.get("title") or "", ser, sn)]
         def guard_ok(r, nums):
             # the grab guard's own rules, checked before grabbing rather than refused after ('Hello World and Another
             # World' for the 3-episode Another World)
@@ -1105,7 +1116,7 @@ def fill_missing(now, report):
                             and not _RE_NOT_SERIES.search(t) and (not rng or (rng[0] <= 1 and rng[1] >= size_sn))
                             and int(r.get("size") or 0) >= 80e6 * size_sn and (audit.release_title_score(t, tgt) or 0) >= 0.8
                             and _names_exactly(t, tgt) and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn)
-                            and not _bundle(t) and not _other_anime(t, ser) and (_profile_score(t, sid) or 0) >= 0):
+                            and not _bundle(t) and not _other_anime(t, ser, sn) and (_profile_score(t, sid) or 0) >= 0):
                         loose.append(r)
                 if loose:
                     all_ids = [int(e["id"]) for e in config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: []) if int(e.get("seasonNumber") or 0) == sn]
