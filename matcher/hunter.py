@@ -905,6 +905,38 @@ _RE_NOT_SERIES = _re.compile(r"\b(?:movie|movies|film|ova|oad|special|specials|r
 _UNIT = {"KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
 
 
+_PROFILE_SCORES = {}
+
+
+def _penalised_formats(r, profile_id):
+    """Names of the custom formats your profile scores below zero that this release carries."""
+    pid = int(profile_id or 0)
+    if pid not in _PROFILE_SCORES:
+        try:
+            p = http_pool.arr_req("sonarr", "GET", f"/api/v3/qualityprofile/{pid}", timeout=30) or {}
+            _PROFILE_SCORES[pid] = {str(f.get("name") or ""): int(f.get("score") or 0) for f in p.get("formatItems") or []}
+        except Exception:
+            _PROFILE_SCORES[pid] = {}
+    sc = _PROFILE_SCORES[pid]
+    return {str(f.get("name") or "") for f in r.get("customFormats") or [] if sc.get(str(f.get("name") or ""), 0) < 0}
+
+
+_LAST_RESORT_PENALTIES = {"av1"}   # a codec you'd rather not have, but better than no copy at all (old shows)
+
+
+def _last_resort_ok(r, profile_id):
+    """Refused only for penalties you accept when nothing else exists (AV1), plus the usual score/size reasons."""
+    pen = {x.lower() for x in _penalised_formats(r, profile_id)}
+    if not pen or not pen <= _LAST_RESORT_PENALTIES:
+        return False
+    rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+    for x in rej:
+        if _RE_CF_MIN.search(x or "") or _RE_SIZE_MIN.search(x or ""):
+            continue
+        return False
+    return True
+
+
 def _any_version_ok(r):
     """Sonarr refused this release only because it isn't what your profile prefers: the minimum custom-format score
     (with a score that isn't negative: no AV1, raws or other formats you penalise) and/or a size somewhat under
@@ -1021,6 +1053,18 @@ def _profile_score(title, series_id):
         return None
 
 
+def _pack_score_ok(title, ser):
+    """An unnumbered pack's profile score isn't negative, or its only penalty is one you accept as a last resort (AV1)."""
+    try:
+        p = http_pool.arr_req("sonarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(title)}", timeout=30) or {}
+    except Exception:
+        return False
+    if int(p.get("customFormatScore") or 0) >= 0:
+        return True
+    pen = {x.lower() for x in _penalised_formats(p, ser.get("qualityProfileId"))}
+    return bool(pen) and pen <= _LAST_RESORT_PENALTIES
+
+
 def _alive(r):
     return r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0
 
@@ -1083,7 +1127,12 @@ def fill_missing(now, report):
         # Sonarr's mapping alone isn't enough: 'Yandere Dark Elf S01E01 A Girl I Met in Another World' was mapped to
         # Another World (2019). The release has to name this show, and a bundle of several shows/seasons is skipped
         # ('Strike Witches (S1 +S2 + 501st + Movie), Brave Witches (S1 + OVA)').
-        mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and _any_version_ok(r)
+        ok_now = [r for r in res if _any_version_ok(r)]
+        if not any(int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn for r in ok_now):
+            # nothing without a penalty: a release refused only for AV1 is still better than no copy (your call)
+            ok_now = [r for r in res if _last_resort_ok(r, ser.get("qualityProfileId"))]
+        ok_ids = {id(r) for r in ok_now}
+        mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and id(r) in ok_ids
                 and (audit.release_title_score(r.get("title") or "", tgt) or 0) >= 0.5 and not _bundle(r.get("title") or "")
                 and not _other_year(r.get("title") or "", ser.get("year")) and not _too_heavy(r, ser, size_sn)
                 and not _other_anime(r.get("title") or "", ser, sn)]
@@ -1126,7 +1175,7 @@ def fill_missing(now, report):
                             and not _RE_NOT_SERIES.search(t) and (not rng or (rng[0] <= 1 and rng[1] >= size_sn))
                             and int(r.get("size") or 0) >= 80e6 * size_sn and (audit.release_title_score(t, tgt) or 0) >= 0.8
                             and _names_exactly(t, tgt) and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn)
-                            and not _bundle(t) and not _other_anime(t, ser, sn) and (_profile_score(t, sid) or 0) >= 0):
+                            and not _bundle(t) and not _other_anime(t, ser, sn) and _pack_score_ok(t, ser)):
                         loose.append(r)
                 if loose:
                     all_ids = [int(e["id"]) for e in config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: []) if int(e.get("seasonNumber") or 0) == sn]
@@ -1473,6 +1522,26 @@ def _verify_special(series_id, ep_id, rel_title):
     if best == ep_id and ratio >= 0.5:
         return ep_id
     return best if ratio >= 0.75 and hits >= 2 else None
+
+
+def _ep_has_file(episode_id):
+    try:
+        return bool((http_pool.arr_req("sonarr", "GET", f"/api/v3/episode/{int(episode_id)}", timeout=20) or {}).get("hasFile"))
+    except Exception:
+        return False
+
+
+def _grab_records(download_id):
+    """Every regular episode Sonarr's 'grabbed' history records name for a download. -> [{seriesId, episodeId, episode}]"""
+    h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?downloadId={urllib.parse.quote(download_id)}&eventType=1&includeEpisode=true&pageSize=500",
+                          timeout=30) or {}
+    out, seen = [], set()
+    for r in (h.get("records") if isinstance(h, dict) else h) or []:
+        ep = r.get("episode") or {}
+        if r.get("episodeId") and r.get("seriesId") and int(ep.get("seasonNumber") or 0) > 0 and int(r["episodeId"]) not in seen:
+            seen.add(int(r["episodeId"]))
+            out.append({"seriesId": int(r["seriesId"]), "episodeId": int(r["episodeId"]), "episode": ep})
+    return out
 
 
 def _grab_record(download_id):
@@ -1842,12 +1911,16 @@ def import_blocked_regular():
         if not x.get("downloadId"):
             continue
         if not x.get("seriesId") and x.get("trackedDownloadState") == "importBlocked":
-            # Sonarr lost which series it was ('[Erai-raws] Youkoso Japari Park - 28'): its grab record still says,
-            # for a single regular episode
-            g = _grab_record(x["downloadId"])
-            if not g or int((g.get("episode") or {}).get("seasonNumber") or 0) == 0:
+            # Sonarr lost which series it was ('[Erai-raws] Youkoso Japari Park - 28', or a whole pack grabbed for a
+            # season: '[ScarletNeko] Puni Puni Poemy [480p][AV1]', 'Trava - Fist Planet'): its grab records still say
+            # which regular episodes of which series
+            recs = _grab_records(x["downloadId"])
+            if not recs or len({r["seriesId"] for r in recs}) != 1:
                 continue
-            x = dict(x, seriesId=g["seriesId"], episodeId=g["episodeId"], episode=g.get("episode") or {})
+            for g in recs:
+                by_dl.setdefault(x["downloadId"], []).append(dict(x, seriesId=g["seriesId"], episodeId=g["episodeId"],
+                                                                  episode=g.get("episode") or {}, _unknown=True))
+            continue
         by_dl.setdefault(x["downloadId"], []).append(x)
     done, claimed, claimed_by, series_cache = 0, set(), set(), {}
     for dl, rows in by_dl.items():
@@ -1863,6 +1936,10 @@ def import_blocked_regular():
             # imported, so this one only wastes space; nothing is blocklisted, it is the same release
             done += _remove_queue(r0, blocklist=False, why="a second copy of a download already being imported for the same episodes")
             continue
+        if r0.get("_unknown") and eps and all((e.get("hasFile") or _ep_has_file(i)) for i, e in eps.items()):
+            # every episode it was grabbed for has its file now (imported from the folder): only a leftover copy
+            done += _remove_queue(r0, blocklist=False, why="its episodes were already imported from the download folder")
+            continue
         msgs = " ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
         grabbed_specials = {i for i, e in eps.items() if int(e.get("seasonNumber") or 0) == 0 and not e.get("hasFile")}
         eps = {i: e for i, e in eps.items() if int(e.get("seasonNumber") or 0) > 0}   # specials have their own fix
@@ -1873,6 +1950,13 @@ def import_blocked_regular():
             # file alone is left out below
             continue
         verdict = _release_is_series(r0, series_cache)
+        if verdict != "same" and r0.get("_unknown"):
+            # Sonarr grabbed it for this series itself and the name carries the whole series title ('Puni Puni Poemy'
+            # plus its Japanese title, which the word check can't place)
+            ser = series_cache.get(int(r0["seriesId"])) or http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(r0['seriesId'])}", timeout=30) or {}
+            st = _stem_tokens(_re.sub(r"\s*\(\d{4}\)\s*$", "", ser.get("title") or ""))
+            if st and st <= _stem_tokens(r0.get("title") or "") and verdict != "other":
+                verdict = "same"
         if verdict == "other":
             # the name is another show ('Getter Robo Arc' grabbed for Getter Robo): never imported; replaced
             if _remove_queue(r0, blocklist=True, why="its name is a different show than the one it was grabbed for"):
