@@ -605,7 +605,7 @@ def monitor_specials(dry=False):
                     and _special_in_radarr(e, s.get("title"))):
                 undo.append(e["id"])   # monitored here earlier, but Radarr has this film: Sonarr would only duplicate it
                 continue
-            if (config.ANIME_RADARR_URL and e.get("seasonNumber") == 0 and not e.get("hasFile") and len(films) < FILMS_TO_RADARR_PER_RUN
+            if (config.ANIME_RADARR_URL and e.get("seasonNumber") == 0 and not e.get("hasFile") and sum(1 for f in films if f.endswith("(added)")) < FILMS_TO_RADARR_PER_RUN
                     and (e.get("monitored") or (e["id"] not in done_before and _special_wanted(e, today)))):
                 try:
                     r = route_film(s, e, dry)
@@ -649,7 +649,9 @@ def monitor_specials(dry=False):
            + (f", skipped {in_radarr} already in Radarr" if in_radarr else "")
            + (f", unmonitored {len(undo) - n_partial} earlier one(s) that Radarr has" if len(undo) > n_partial else "")
            + (f", took back {n_partial} in series you monitor only partly" if n_partial else "")
-           + (f", sent {len(films)} film(s) to Radarr" if films else "")
+           + (f", added {sum(1 for f in films if f.endswith('(added)'))} film(s) to Radarr" if any(f.endswith("(added)") for f in films) else "")
+           + (f", unmonitored {sum(1 for f in films if not f.endswith('(added)'))} film special(s) you already have (Radarr or your library)"
+              if any(not f.endswith("(added)") for f in films) else "")
            + (f", Sonarr is searching {searched}" if searched else ""))
     config.diag_log("SPECIALS", msg + (" | e.g. " + " ; ".join(examples[:6]) if examples else "") + (" | films: " + " ; ".join(films[:10]) if films else ""))
     return True, msg
