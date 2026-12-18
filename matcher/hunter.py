@@ -180,8 +180,14 @@ def _language_gated(arr, profile_id):
             p = http_pool.arr_req(arr, "GET", f"/api/v3/qualityprofile/{int(profile_id)}", timeout=30) or {}
             need = int(p.get("minFormatScore") or 0)
             if need > 0:
-                lang = [int(f.get("score") or 0) for f in p.get("formatItems") or [] if _re.search(r"\bdub|dual", str(f.get("name") or ""), _re.I)]
-                gated = bool(lang) and max(lang) >= need
+                # gated only when nothing BUT a language format reaches the minimum: 'Remux-1080p - Anime' needs 100,
+                # which 'Anime BD Tier 01' (1400) reaches on its own, so it asks for a better release, not a language
+                # (treating it as gated kept every next-best fallback off for the main profile)
+                is_lang = lambda n: bool(_re.search(r"\bdub|dual|donghua|ja\s*\+\s*zh|language", n, _re.I))
+                items = [(str(f.get("name") or ""), int(f.get("score") or 0)) for f in p.get("formatItems") or []]
+                lang = [sc for n, sc in items if is_lang(n)]
+                other = [sc for n, sc in items if not is_lang(n)]
+                gated = bool(lang) and max(lang) >= need and max(other or [0]) < need
         except Exception:
             gated = False
         _GATED[key] = gated
