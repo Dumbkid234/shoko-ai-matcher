@@ -247,6 +247,23 @@ def shoko_release_pass(dry=False):
             locs = [(l, *_arr_of(l.get("RelativePath") or "", arr_idx)) for l in f.get("Locations") or []]
             sonarr = [(l, h) for l, a, h in locs if a == "sonarr" and h.get("arr_file_id")]
             others = [l for l, a, h in locs if a != "sonarr"]
+            if len(sonarr) == len(locs) >= 2 and not any(l.get("IsSymbolicLink") for l, _, _ in locs):
+                # the same file in two Sonarr slots (Gundam 00: Special Edition II 'End of World' in S00E02 and in
+                # S00E05 'Celestial Being Character Second Season Preview'): it stays in the slot whose title is the
+                # episode Shoko knows it to be; the other slot is another real episode, so it stays monitored
+                ep_title = str(e.get("Name") or "")
+                fits = [(l, h) for l, h in sonarr if ep_title and any(
+                    parser.titles_genuinely_match(ep_title, str(x.get("title") or "")) for x in h.get("episodes") or [])]
+                if len(fits) == 1:
+                    for l, h in sonarr:
+                        if l is fits[0][0]:
+                            continue
+                        if not dry:
+                            audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False, unmonitor=False)
+                        removed += 1
+                        lines.append(f"Same file in two Sonarr slots: removed it from {os.path.basename(l.get('RelativePath') or '')[:90]} "
+                                     f"(it is '{ep_title[:50]}', kept in {os.path.basename(fits[0][0].get('RelativePath') or '')[:60]})")
+                    continue
             if not sonarr or not others or any(l.get("IsSymbolicLink") for l, _, _ in locs):
                 left += 1
                 continue
