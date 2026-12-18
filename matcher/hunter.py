@@ -1645,6 +1645,9 @@ def _release_is_series(rec, cache):
     if int((p.get("series") or {}).get("id") or 0) == sid:
         return "same"
     shown = (p.get("parsedEpisodeInfo") or {}).get("seriesTitle") or ""
+    # Sonarr leaves technical tags in a show name it half-read ('Macross II (BDRip 1440x  HEVC FLACx2 2'): the name
+    # ends at the first bracket
+    shown = _re.split(r"\s*[\[(]", shown)[0].strip()
     if not shown:
         # Sonarr can't read a name with no episode numbers ('Macross II (BDRip 1440x1080p x265 ...)[sxales](v2)'):
         # the show name is what our own parser takes from it
