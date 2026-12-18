@@ -994,7 +994,7 @@ _RE_UNKNOWN_SERIES = _re.compile(r"^unknown series", _re.I)
 _RE_YEAR = _re.compile(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)")
 
 
-def _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt):
+def _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt, season_years=()):
     """A pack whose only fault is that Sonarr can't number it, or can't tie it to a show, and that names exactly
     this show and this one season: 'Getter Robo S01 (1973) 1 - 51' for Getter Robo season 1 (51 episodes, 1974).
     A season tag must match; a pack with none counts only for a one-season show. A year must be the show's (±1),
@@ -1024,7 +1024,8 @@ def _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt):
         return False
     if int(r.get("size") or 0) < 80e6 * size_sn:
         return False
-    return _names_exactly(t, tgt) and (audit.release_title_score(t, tgt) or 0) >= 0.8
+    return (_names_exactly(t, tgt) and (audit.release_title_score(t, tgt) or 0) >= 0.8
+            and not _named_for_another(t, ser, season_years))
 
 
 def _unknown_single(r, sn, all_eps, ser, tgt):
@@ -1044,7 +1045,8 @@ def _unknown_single(r, sn, all_eps, ser, tgt):
     yr = int(ser.get("year") or 0)
     if yr and any(abs(int(y) - yr) > 1 for y in _RE_YEAR.findall(t)):
         return None
-    if not _names_exactly(t, tgt):
+    if not _names_exactly(t, tgt) or _named_for_another(t, ser, {int(str(e.get("airDate") or "0")[:4] or 0)
+                                                                  for e in all_eps if e.get("seasonNumber") == sn}):
         return None
     tags = {int(m.group(1)) for m in _RE_SEASON_ONLY.finditer(t)} | ({int(p["season"])} if p.get("season") is not None else set())
     regular = {int(e.get("seasonNumber") or 0) for e in all_eps if int(e.get("seasonNumber") or 0) > 0}
@@ -1057,16 +1059,39 @@ def _unknown_single(r, sn, all_eps, ser, tgt):
     return hit[0] if len(hit) == 1 else None
 
 
-def _names_exactly(rel_title, tgt):
-    """No numbers to check a pack against, so its show name must be this show and nothing more: 'Hello World and
-    Another World' is not 'Another World (2019)'."""
+def _show_name(rel_title):
+    """The release's show name, normalised, without episode range, season tag or 'complete/batch' words."""
     rng = _episode_range(rel_title)
     if rng:   # 'Getter Robo (1973) 1 - 51' parses as 'Getter Robo 1'
         rel_title = _re.sub(r"(?<![\d.])0*%d\s*(?:-|~|to)\s*0*%d(?!\d)" % rng, " ", rel_title, count=1)
-    nt = parser.norm_title(_RE_SEASON_ONLY.sub(" ", _re.sub(r"\b(?:the\s+)?(?:complete|batch|series|collection|tv|bd|dvd|box)\b", " ",
+    return parser.norm_title(_RE_SEASON_ONLY.sub(" ", _re.sub(r"\b(?:the\s+)?(?:complete|batch|series|collection|tv|bd|dvd|box)\b", " ",
                                    parser.parse_anime_filename(rel_title).get("title") or "", flags=_re.I)))
+
+
+def _names_exactly(rel_title, tgt):
+    """No numbers to check a pack against, so its show name must be this show and nothing more: 'Hello World and
+    Another World' is not 'Another World (2019)'."""
+    nt = _show_name(rel_title)
     want = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [tgt.get("title")] + list(tgt.get("alt_titles") or [])}
     return bool(nt) and nt in want - {""}
+
+
+def _named_for_another(rel_title, ser, season_years=()):
+    """The release's show name is the main title of another anime from another year, and of none from this show's:
+    'SAINT SEIYA - Knights of the Zodiac S02' is the 2019 Netflix series, though the 1986 Saint Seiya was also sold
+    as 'Knights of the Zodiac'. An alias alone can't tie a release to this show. -> bool"""
+    try:
+        from . import animedb
+        nt = _show_name(rel_title)
+        hits = [h for h in animedb.lookup_title(nt, limit=12) if parser.norm_title(h.get("title") or "") == nt and h.get("year")]
+    except Exception:
+        return False
+    years = {int(ser.get("year") or 0)} | {int(y) for y in season_years if y}
+    years.discard(0)
+    if not years or not hits:
+        return False
+    # a TVDB season can be a later anime under its own name ('Saint Seiya' S04 = The Hades Chapter, 2002)
+    return not any(abs(int(h["year"]) - y) <= 1 for h in hits for y in years)
 
 
 def _other_anime(rel_title, ser, season=None):
@@ -1186,6 +1211,9 @@ def fill_missing(now, report):
         key, label = f"sonarr:fill:{sid}:{sn}", f"{title} S{sn:02d} (any version)"
         missing = {int(e["episodeNumber"]): e for e in seasons[(sid, sn)]}
         size_sn = max(1, _season_size(sid, sn))
+        sn_years = {int(str(e.get("airDate") or "0")[:4] or 0) for e in config.ttl_cached(
+            f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])
+            if e.get("seasonNumber") == sn}
         try:
             res = http_pool.arr_req("sonarr", "GET", f"/api/v3/release?seriesId={sid}&seasonNumber={sn}", timeout=240) or []
         except Exception as ex:
@@ -1205,7 +1233,7 @@ def fill_missing(now, report):
         mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and id(r) in ok_ids
                 and (audit.release_title_score(r.get("title") or "", tgt) or 0) >= 0.5 and not _bundle(r.get("title") or "")
                 and not _other_year(r.get("title") or "", ser.get("year")) and not _too_heavy(r, ser, size_sn)
-                and not _other_anime(r.get("title") or "", ser, sn)]
+                and not _other_anime(r.get("title") or "", ser, sn) and not _named_for_another(r.get("title") or "", ser, sn_years)]
         def guard_ok(r, nums):
             # the grab guard's own rules, checked before grabbing rather than refused after ('Hello World and Another
             # World' for the 3-episode Another World)
@@ -1237,7 +1265,7 @@ def fill_missing(now, report):
                 f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])
                 if int(e.get("seasonNumber") or 0) > 0}
             if len(missing) >= 0.5 * size_sn:
-                loose = [r for r in res if _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt)
+                loose = [r for r in res if _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt, sn_years)
                          and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn, whole=True)
                          and not _other_anime(r.get("title") or "", ser, sn) and _pack_score_ok(r.get("title") or "", ser)]
                 if loose:
