@@ -173,6 +173,7 @@ def queue_watcher_loop():
                 hunter.fix_blocked_radarr()
                 hunter.clean_stale_blocked()
                 hunter.decide_stalled_queue()
+                hunter.import_orphaned()
                 # the Release Hunter starts when it is due, not only on the 6-hour scan tick (a restart pushed that tick
                 # back, so missing episodes waited up to 12 h)
                 if (db.get_setting("hunt_auto", "false").lower() == "true" and config.PROWLARR_URL

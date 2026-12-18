@@ -1945,6 +1945,89 @@ def import_blocked_regular():
     return done
 
 
+_orphan_last = 0.0
+ORPHAN_MIN_HOURS = 2         # a finished download Sonarr lost track of is looked at after this long
+
+
+def _learn_download_roots():
+    """Each download client's 'completed' folder for this Sonarr category, learned from the queue's own output paths
+    ('/downloads/sabnzbd/complete/anime-sonarr/<release>'). -> {client: root}"""
+    roots = json.loads(db.get_setting("orphan_roots", "{}") or "{}")
+    try:
+        q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=200", timeout=30) or {}
+        for r in q.get("records") or []:
+            out, cl = str(r.get("outputPath") or "").rstrip("/"), r.get("downloadClient") or ""
+            if out and cl and "/" in out:
+                roots[cl] = out.rsplit("/", 1)[0] + "/"
+        db.set_setting("orphan_roots", json.dumps(roots))
+    except Exception:
+        pass
+    return roots
+
+
+def import_orphaned(days=5):
+    """A download that finished but that Sonarr dropped from its queue without importing or failing it ('[Lake Fansub]
+    Trava - 01-04.mkv', grabbed for all five parts, holding four): its folder is still in the download client's
+    'completed' folder. Imported when Sonarr reads every video file as still-empty episodes of the series it was
+    grabbed for, with no objection. -> number imported"""
+    global _orphan_last
+    if not config.ANIME_SONARR_URL:
+        return 0
+    roots = _learn_download_roots()   # every watcher pass: the queue only shows a client's folder while it downloads
+    if time.time() - _orphan_last < 1800:
+        return 0
+    _orphan_last = time.time()
+    if not roots:
+        return 0
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * _DAY))
+    try:
+        hist = (http_pool.arr_req("sonarr", "GET", f"/api/v3/history/since?date={since}", timeout=60) or [])
+    except Exception:
+        return 0
+    queued = {x.get("downloadId") for x in (http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000", timeout=60) or {}).get("records") or []}
+    by_dl = {}
+    for h in hist:
+        if h.get("downloadId"):
+            by_dl.setdefault(h["downloadId"], []).append(h)
+    done = 0
+    with db.db_conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS orphan_tried (download_id TEXT PRIMARY KEY, tried_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        tried = {r[0] for r in c.execute("SELECT download_id FROM orphan_tried")}
+    for dl, evs in by_dl.items():
+        kinds = {str(e.get("eventType")) for e in evs}
+        if dl in queued or dl in tried or kinds != {"grabbed"}:
+            continue   # imported, failed, ignored, or still tracked
+        g = evs[0]
+        if (time.time() - time.mktime(time.strptime(str(g.get("date"))[:19], "%Y-%m-%dT%H:%M:%S")) + time.timezone) < ORPHAN_MIN_HOURS * 3600:
+            continue
+        d = g.get("data") or {}
+        root = roots.get(d.get("downloadClient") or "") or roots.get(d.get("downloadClientName") or "")
+        title = g.get("sourceTitle") or ""
+        if not root or not title or "/" in title:
+            continue
+        with db.db_conn() as c:
+            c.execute("INSERT OR IGNORE INTO orphan_tried (download_id) VALUES (?)", (dl,))
+        try:
+            items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?folder={urllib.parse.quote(root + title)}&filterExistingFiles=false",
+                                      timeout=60) or []
+        except Exception:
+            continue
+        vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6
+                and not _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(i.get("path") or "")))[0])]
+        sid = int(g.get("seriesId") or 0)
+        ok = bool(vids) and all(int((v.get("series") or {}).get("id") or 0) == sid and v.get("episodes") and not v.get("rejections")
+                                and all(not e.get("hasFile") for e in v["episodes"]) for v in vids)
+        ids = [int(e["id"]) for v in vids for e in v.get("episodes") or []]
+        if not ok or len(ids) != len(set(ids)):
+            continue
+        files = [{"path": v["path"], "seriesId": sid, "episodeIds": [int(e["id"]) for e in v["episodes"]], "quality": v.get("quality"),
+                  "languages": v.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "", "indexerFlags": 0} for v in vids]
+        http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
+        config.diag_log("QUEUE_DECIDE", f"Imported '{title}' ({len(files)} file(s)): finished download Sonarr had lost track of")
+        done += 1
+    return done
+
+
 STALL_HOURS = 24              # a download with a warning (stalled, no seeds/connections) this long is replaced
 SLOW_DAYS = 7                 # still downloading after this long is replaced
 BLOCKED_DECIDE_HOURS = 72     # anything still blocked at import after this long gets a decision
