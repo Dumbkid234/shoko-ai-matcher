@@ -995,6 +995,16 @@ def _other_anime(rel_title, ser, season=None):
                                                                               media_type="show") or []}
         except Exception:
             pass
+    if not mine and season is not None and ser.get("tvdbId"):
+        # this season isn't in the mapping lists, but another season is that anime: the release is that season
+        for other in sorted({int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []} - {0, int(season)}):
+            try:
+                theirs = {int(h[0]) for h in mappings.MAPPINGS.resolve_episode(tvdb_id=ser["tvdbId"], season=other, episode=1,
+                                                                                media_type="show") or []}
+            except Exception:
+                theirs = set()
+            if theirs and rel_ids <= theirs:
+                return True
     if not mine:
         for n in [ser.get("title") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []]:
             mine |= ids(_re.sub(r"\s*\(\d{4}\)\s*$", "", n))
