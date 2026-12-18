@@ -178,6 +178,9 @@ def _different_cut(red, kept_files):
     return ""
 
 
+MAX_COPIES_PER_SERIES = 3      # more second copies than this in one series is a whole release: left for you
+
+
 def shoko_release_pass(dry=False):
     """Works through Shoko's 'Release Management' and 'Duplicate Files' lists, the way you would:
       * a file Shoko calls redundant that is really another cut is marked a variation in Shoko, so Shoko never
@@ -204,6 +207,13 @@ def shoko_release_pass(dry=False):
         if not cands:
             continue
         kept = [f for f in cands[0].get("Files") or [] if not f.get("IsRedundant")]
+        real = sum(1 for c in cands[1:] for f in c.get("Files") or [] if f.get("IsRedundant") and not _different_cut(f, kept))
+        whole = real > MAX_COPIES_PER_SERIES
+        if whole:
+            # a whole second release of the show (SEED Destiny: Sonarr's 480p episodes beside your own 1080p HD
+            # Remaster remux folder, 49 files): which one Sonarr should manage is your call, never a bulk delete
+            lines.append(f"{s['SeriesTitle']}: left for you: {real} files are a whole second release")
+            left += real
         for c in cands[1:]:
             for red in [f for f in c.get("Files") or [] if f.get("IsRedundant")]:
                 name = os.path.basename(red.get("AbsolutePath") or "")
@@ -215,6 +225,8 @@ def shoko_release_pass(dry=False):
                     lines.append(f"{s['SeriesTitle']}: kept {name[:80]} (marked a variation: {why})")
                     continue
                 # a real second copy of the same single episode
+                if whole:
+                    continue
                 k = next((f for f in kept if {(e["Type"], e["Number"]) for e in f.get("Episodes") or []}
                           == {(e["Type"], e["Number"]) for e in red.get("Episodes") or []}), None)
                 rel = _place_rel(red["VideoLocalID"], red["PlaceID"])
