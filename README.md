@@ -74,6 +74,7 @@ AniDB/Shoko, TVDB/Sonarr and TMDB/Radarr often disagree on anime seasons, split 
   - v10.51: delete-and-unmonitor now unmonitors before marking the grab failed, so Sonarr's automatic redownload can't grab the same wrong release again. The 'episode N+k = special k' rule only applies past the show's last season (Moriarty's S02 continues S01's numbering).
   - v10.52: delete-and-unmonitor no longer marks the grab failed: Sonarr's 'redownload failed' search ignores monitoring and found the same release on another indexer. Unmonitoring alone keeps it from being searched again.
   - v10.53: a 'Complete Movie' that TVDB splits into episodes, plus its film cut in Specials, is no longer reported as two slots holding the same episode (Burn the Witch S01E01-03 + S00E02).
+  - v10.54: a file linked to its own episode in full and to a fraction of a compilation movie (Psycho-Pass 'First Inspector' parts, Legend of the Galactic Heroes: Die Neue These episodes inside 'Movie 1') is judged by its own episode only: no more 'wrong duplicate' or 'two slots hold the same episode' alerts proposing to delete real episodes.
   - Then: a download stalled for 24 h (no seeds or connections), still downloading after 7 days, failed, or blocked at import for 72 h is removed and blocklisted, and its still-missing episodes or movie are searched again.
 - **Adopting hand-added folders**
   - `matcher/adopt.py` moves a pack dropped straight into the library into Sonarr/Radarr using what Shoko proved by hash: films (an AniDB *Movie* with one TMDB id) go to Radarr, staged through Radarr's own share; every other file goes to the TVDB slot the mapping lists give its AniDB episode. Missing series/movies are added first (your profile and root folder, no search). Files are moved, never copied; anything without a certain slot, or whose slot already has a file, stays where it is. Film copies Radarr already holds at least as well can be deleted.
@@ -198,7 +199,7 @@ Click **Test**, then **Save**.
 | `LLAMA_MODEL` | No | — | GGUF model for the bundled llama.cpp server, e.g. `/models/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf` (mount a host folder at `/models`). Empty = not started |
 | `LLAMA_MODEL_URL` | No | — | Where to download `LLAMA_MODEL` from when it is missing (e.g. its Hugging Face `resolve/main/...gguf` link) |
 | `LLAMA_ARGS` | No | `--n-cpu-moe 40 --ctx-size 32768 -b 2048 -ub 512 --flash-attn on --threads 16` | Extra llama-server options. `--n-cpu-moe` keeps that many layers' experts in system RAM: higher = less VRAM (40 ≈ 3.3 GB for Qwen3.6-35B-A3B, 34 with `-ub 2048` ≈ 6.3 GB and faster) |
-| `LLM_OPENAI_URL` | No | — | OpenAI-compatible chat server (e.g. `http://llama-35b:8080`, llama.cpp `llama-server`) used instead of Ollama; Ollama stays the fallback |
+| `LLM_OPENAI_URL` | No | — | An outside OpenAI-compatible chat server (llama.cpp `llama-server`). Leave empty to use the bundled server (`LLAMA_MODEL`); Ollama stays the fallback |
 | `LLM_OPENAI_MODEL` | No | `llama.cpp` | Name shown in telemetry for that server's model |
 | `TMDB_API_KEY` | No | — | TMDB v3 API key or v4 read token (free at themoviedb.org). Adds TMDB's alternative episode orders to Arr Guard's episode-order check |
 | `SEARXNG_ENGINES` | No | `bing,yahoo` | SearXNG engines the matcher asks first; empty uses SearXNG's defaults. DuckDuckGo and Google often block self-hosted instances |
