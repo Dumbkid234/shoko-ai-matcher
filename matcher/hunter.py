@@ -221,7 +221,7 @@ def _next_best(arr, query, want, season=None):
 # ------------------------------------------------------------------------------------------------ Sonarr
 _RE_RANGE = _re.compile(r"(?:^|[\s(\[#_.-])(\d{1,4})\s*(?:-|~|to)\s*(\d{1,4})(?:\s*(?:fin|end|complete))?(?=$|[\s)\]_.])", _re.I)
 _RE_SEASON_ONLY = _re.compile(r"\b(?:S|Season\s*)(\d{1,2})\b(?!\s*E\d)", _re.I)
-_RE_MULTI_SEASON = _re.compile(r"\bS\d{1,2}\s*(?:\+|-|~|&)\s*S?\d{1,2}\b|\bseasons?\s*\d+\s*(?:-|~|&|and)\s*\d+", _re.I)
+_RE_MULTI_SEASON = _re.compile(r"\bS\d{1,2}\s*(?:\+|-|~|&|and)\s*S?\d{1,2}\b|\bseasons?\s*\d+\s*(?:-|~|&|and)\s*\d+", _re.I)
 
 
 def _episode_range(rel_title):
@@ -967,6 +967,39 @@ def _names_exactly(rel_title, tgt):
     return bool(nt) and nt in want - {""}
 
 
+def _other_anime(rel_title, ser):
+    """The release's show name is another anime in the offline database: '[F-R] Souten no Ken Re-Genesis / Fist of the
+    Blue Sky Re-Genesis S01' is AniDB 13540 (2018), not Fist of the Blue Sky (2006, AniDB 4750), though Sonarr mapped
+    it there. Unknown names say nothing. -> bool"""
+    try:
+        from . import animedb
+    except Exception:
+        return False
+    def ids(name):
+        return {int(x["anidb_id"]) for x in animedb.lookup_title(name) if x.get("anidb_id")}
+    t = _re.sub(r"^\s*\[[^\]]*\]\s*", "", rel_title or "")
+    t = _re.split(r"\s+(?:S\d{1,2}\b|\(|\[|-\s*\d)", t)[0]
+    rel_ids = set()
+    for seg in t.split(" / "):
+        rel_ids |= ids(seg.strip())
+    if not rel_ids:
+        return False
+    mine = set()
+    for n in [ser.get("title") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []]:
+        mine |= ids(_re.sub(r"\s*\(\d{4}\)\s*$", "", n))
+    return bool(mine) and not (rel_ids & mine)
+
+
+def _profile_score(title, series_id):
+    """Sonarr's own custom-format score for a name it couldn't number (no score came with the search result):
+    '[ScarletNeko] Puni Puni Poemy [480p][AV1]' scores -10000 on your profile. -> int or None"""
+    try:
+        p = http_pool.arr_req("sonarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(title)}", timeout=30) or {}
+        return int(p.get("customFormatScore")) if p.get("customFormatScore") is not None else None
+    except Exception:
+        return None
+
+
 def _alive(r):
     return r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0
 
@@ -1031,7 +1064,8 @@ def fill_missing(now, report):
         # ('Strike Witches (S1 +S2 + 501st + Movie), Brave Witches (S1 + OVA)').
         mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and _any_version_ok(r)
                 and (audit.release_title_score(r.get("title") or "", tgt) or 0) >= 0.5 and not _bundle(r.get("title") or "")
-                and not _other_year(r.get("title") or "", ser.get("year")) and not _too_heavy(r, ser, size_sn)]
+                and not _other_year(r.get("title") or "", ser.get("year")) and not _too_heavy(r, ser, size_sn)
+                and not _other_anime(r.get("title") or "", ser)]
         def guard_ok(r, nums):
             # the grab guard's own rules, checked before grabbing rather than refused after ('Hello World and Another
             # World' for the 3-episode Another World)
@@ -1070,7 +1104,8 @@ def fill_missing(now, report):
                     if (int(r.get("mappedSeriesId") or 0) == sid and rej and all(_RE_UNMAPPED.search(x) for x in rej)
                             and not _RE_NOT_SERIES.search(t) and (not rng or (rng[0] <= 1 and rng[1] >= size_sn))
                             and int(r.get("size") or 0) >= 80e6 * size_sn and (audit.release_title_score(t, tgt) or 0) >= 0.8
-                            and _names_exactly(t, tgt) and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn)):
+                            and _names_exactly(t, tgt) and guard_ok(r, set(missing)) and not _too_heavy(r, ser, size_sn)
+                            and not _bundle(t) and not _other_anime(t, ser) and (_profile_score(t, sid) or 0) >= 0):
                         loose.append(r)
                 if loose:
                     all_ids = [int(e["id"]) for e in config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: []) if int(e.get("seasonNumber") or 0) == sn]
