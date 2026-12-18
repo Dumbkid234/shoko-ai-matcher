@@ -587,6 +587,12 @@ class WebHandler(BaseHTTPRequestHandler):
                 sid, sname = clients.shoko_ensure_anidb_series(aid)
                 _, qmsg = jobs.submit("scan_all", "Re-analyze all pending files", engine.run_scan, True)
                 msg = f"Imported AniDB #{aid} -> Shoko #{sid} ({sname}). {qmsg}"
+            elif self.path == "/resolve_dup" and fid:
+                from . import dupres
+                pl = dupres.plan(fid)
+                if not pl:
+                    raise ValueError("Not a resolvable duplicate: both copies must be Sonarr files and the episode must have exactly one other file")
+                msg = dupres.apply(pl)
             elif self.path == "/approve" and fid:
                 with db.db_conn() as c:
                     r = c.execute("SELECT * FROM proposals WHERE file_id=?", (fid,)).fetchone()
