@@ -66,7 +66,10 @@ def plan(file_id, arr_idx=None):
         return h if h.get("arr") == arr and (h.get("arr_file_id") or arr == "radarr") else None
     new_h, old_h = hint(new_path), hint(old_path)
     new_rank, old_rank = _rank(new_path, new_f.get("Size"), file_id), _rank(old_path, old_f.get("Size"), others[0]["ID"])
-    if new_h and not old_h and hint(old_path, "radarr"):
+    old_where = "radarr" if (not old_h and hint(old_path, "radarr")) else ("unmanaged" if not old_h and not (arr_idx.lookup(old_path, os.path.basename(old_path.replace("\\", "/")), parser.extract_path_ids(old_path)) or {}).get("arr") else "")
+    if new_h and old_where:
+        # Also a copy you placed yourself outside Sonarr/Radarr (the hchcsen Reconguista in G film remuxes in /Anime):
+        # it stays untouched, Sonarr's extra copy goes.
         # The other copy is the film in Radarr (Gundam Reconguista in G Movie II: a Sonarr S00E12 encode next to
         # Radarr's BD remux). Films live in Radarr: the Sonarr copy goes when Radarr's is at least as good.
         if old_rank < new_rank:
@@ -74,12 +77,13 @@ def plan(file_id, arr_idx=None):
         ep_title = ((ep.get("AniDB") or {}).get("Title") or ep.get("Name") or "").strip()
         slot = f"S{int(((new_h.get('episodes') or [{}])[0]).get('season') or 0):02d}E{int(((new_h.get('episodes') or [{}])[0]).get('episode') or 0):02d}"
         gb = lambda n: f"{int(n or 0) / 1e9:.1f} GB"
-        why = (f"Keep Radarr's {os.path.basename(old_path)[:90]} ({gb(old_f.get('Size'))}); remove {new_h.get('title')} {slot} "
-               f"({os.path.basename(new_path)[:70]}, {gb(new_f.get('Size'))}) and unmonitor that slot: films live in Radarr.")
+        why = (f"Keep {'Radarr' if old_where == 'radarr' else 'your own'} copy {os.path.basename(old_path)[:90]} ({gb(old_f.get('Size'))}); "
+               f"remove {new_h.get('title')} {slot} ({os.path.basename(new_path)[:70]}, {gb(new_f.get('Size'))}) and unmonitor that slot"
+               + (": films live in Radarr." if old_where == "radarr" else ": the episode is already in your library."))
         return {"file_id": int(file_id), "episode_id": eid, "keep_new": False, "strong": _hash_linked(old_f, eid),
                 "drop_arr_file_id": int(new_h["arr_file_id"]), "drop_series": new_h.get("title"), "drop_slot": slot,
                 "drop_path": new_path, "why": why,
-                "evidence": {"episode_title": ep_title, "existing_in": "radarr", "existing_hash_linked": _hash_linked(old_f, eid)}}
+                "evidence": {"episode_title": ep_title, "existing_in": old_where, "existing_hash_linked": _hash_linked(old_f, eid)}}
     if not new_h or not old_h:
         return None   # both copies must be Sonarr files (so the removed one's slot can be unmonitored)
     ep_title = ((ep.get("AniDB") or {}).get("Title") or ep.get("Name") or "").strip()
