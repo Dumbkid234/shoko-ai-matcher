@@ -105,7 +105,9 @@ def _linked_episode(fobj, cache):
     """(series_id, episode dict) of the first Shoko episode this file is linked to."""
     for blk in (fobj.get("SeriesIDs") or []):
         sid = (blk.get("SeriesID") or {}).get("ID")
-        for ep in (blk.get("EpisodeIDs") or []):
+        # a file's own (100%) link first: a partial link only says it is also part of a compilation movie
+        eps = sorted(blk.get("EpisodeIDs") or [], key=lambda e: -int(((e.get("Percentage") or {}).get("Size") if isinstance(e.get("Percentage"), dict) else 100) or 100))
+        for ep in eps:
             eid = ep.get("ID")
             if sid and eid:
                 for e in clients.shoko_list_episodes(int(sid), cache=cache):

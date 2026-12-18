@@ -684,6 +684,22 @@ def continuation_special(rel, eps, series_id):
     return bool(n and k and int(rel_ep) == n + k)
 
 
+def _primary_xrefs(eps):
+    """A file's own episode links. When a file is linked to its episode in full AND to a fraction of another
+    (Psycho-Pass S00E16 is 100% 'Ziggurat Capture (Part 1)' and 33% of the 'First Inspector' complete movie; LOGH
+    Die Neue These S03E02 is its episode plus 25% of 'Movie 1'), the partial links only say it is also a part of that
+    compilation: they are not what the file is, so they are left out of wrong-episode and duplicate checks."""
+    eps = [e for e in eps or [] if e]
+    def size(e):
+        p = e.get("Percentage")
+        try:
+            return int(p.get("Size")) if isinstance(p, dict) and p.get("Size") is not None else 100
+        except Exception:
+            return 100
+    full = [e for e in eps if size(e) >= 100]
+    return full if full and len(full) < len(eps) else eps
+
+
 def scan_arr_queues():
     """Stage 1 Queue Sweep: bad pre-rename grabs + stuck 'Manual Interaction Required' queue items."""
     auto_bl = db.get_setting("auto_blocklist_arr", "false").lower() == "true"
@@ -901,7 +917,7 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
     anidb_entries = []
     for sblk in sids_list:
         s_meta = sblk.get("SeriesID") or {}
-        for ep in (sblk.get("EpisodeIDs") or []):
+        for ep in _primary_xrefs(sblk.get("EpisodeIDs")):
             if str(ep.get("Source") or "").lower() == "anidb":
                 anidb_entries.append((s_meta, ep))
     if not anidb_entries:
@@ -2651,7 +2667,7 @@ def _collect_shoko_file_into_ep_groups(f, ep_groups, seen_pairs):
         tmov = [int(x) for x in ((sm.get("TMDB") or {}).get("Movie") or []) if str(x).isdigit()]
         if not shoko_sid:
             continue
-        for ep in (sblk.get("EpisodeIDs") or []):
+        for ep in _primary_xrefs(sblk.get("EpisodeIDs")):
             if not ep.get("ID"):
                 continue
             gkey = (int(shoko_sid), int(ep["ID"]))
@@ -2777,7 +2793,7 @@ def run_arr_audit(full_library=False, arr_idx=None, cache=None):
                             tmov = [int(x) for x in ((sm.get("TMDB") or {}).get("Movie") or []) if str(x).isdigit()]
                             if not shoko_sid:
                                 continue
-                            for ep in (sblk.get("EpisodeIDs") or []):
+                            for ep in _primary_xrefs(sblk.get("EpisodeIDs")):
                                 if not ep.get("ID"):
                                     continue
                                 gkey = (int(shoko_sid), int(ep["ID"]))
