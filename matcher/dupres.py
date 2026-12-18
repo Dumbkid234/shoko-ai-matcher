@@ -1,0 +1,119 @@
+"""Duplicate resolver: a new file proposed for an episode that already has a file.
+
+The same episode can arrive twice, typically when two Sonarr series list the same specials (The Fruit of Grisaia
+S00E14-16 and Grisaia: Phantom Trigger S00E01-03 are the same three OVAs). One copy is kept: the better one by your
+profile (audio first, then resolution and source, then size). The other is deleted in Sonarr and its slot unmonitored,
+so it isn't downloaded again; when the new copy wins, it is linked in Shoko first.
+
+It acts on its own (Auto-Guard) only when the match is proven: the existing copy is linked by AniDB's hash, the new
+file's Sonarr slot carries that same episode's title, and both copies sit in Sonarr slots it can unmonitor. Anything
+less is left for a click on "Resolve Duplicate".
+"""
+import json
+import os
+
+from . import audit, clients, config, db, evidence, http_pool, parser
+
+
+def _rank(path, size):
+    name = os.path.basename(str(path or "").replace("\\", "/"))
+    return (evidence.audio_rank(name), evidence.quality_rank(name), int(size or 0))
+
+
+def _shoko_file(fid):
+    return http_pool.shoko_req("GET", f"/api/v3/File/{int(fid)}?include=XRefs", timeout=20) or {}
+
+
+def _path(f):
+    return ((f.get("Locations") or [{}])[0]).get("RelativePath") or ""
+
+
+def _hash_linked(f, eid):
+    """The file is linked to the episode by AniDB's hash (not by this app's own match)."""
+    if evidence._link_source(int(f["ID"])) != "anidb_hash":
+        return False
+    return any(int(e.get("ID") or 0) == int(eid) for b in f.get("SeriesIDs") or [] for e in b.get("EpisodeIDs") or [])
+
+
+def plan(file_id, arr_idx=None):
+    """-> dict describing what to keep and what to remove, or None when this isn't a resolvable duplicate."""
+    with db.db_conn() as c:
+        p = c.execute("SELECT * FROM proposals WHERE file_id=? AND status='pending' AND reason LIKE '[DUPLICATE%'", (int(file_id),)).fetchone()
+    if not p:
+        return None
+    p = dict(p)
+    eids = json.loads(p.get("episode_ids_json") or "[]")
+    if len(eids) != 1:
+        return None
+    eid = int(eids[0])
+    ep = http_pool.shoko_req("GET", f"/api/v3/Episode/{eid}?includeFiles=true", timeout=20) or {}
+    others = [f for f in ep.get("Files") or [] if int(f.get("ID") or 0) != int(file_id)]
+    if len(others) != 1:
+        return None   # two or more existing copies: a person should look
+    new_f, old_f = _shoko_file(file_id), _shoko_file(others[0]["ID"])
+    new_path, old_path = _path(new_f) or p.get("rel_path") or "", _path(old_f)
+    arr_idx = arr_idx or clients.ArrIndex()
+    def hint(path):
+        fn = os.path.basename(path.replace("\\", "/"))
+        h = arr_idx.lookup(path, fn, parser.extract_path_ids(path)) or {}
+        return h if h.get("arr") == "sonarr" and h.get("arr_file_id") else None
+    new_h, old_h = hint(new_path), hint(old_path)
+    if not new_h or not old_h:
+        return None   # both copies must be Sonarr files (so the removed one's slot can be unmonitored)
+    ep_title = ((ep.get("AniDB") or {}).get("Title") or ep.get("Name") or "").strip()
+    new_slot_title = ((new_h.get("episodes") or [{}])[0]).get("title") or ""
+    old_slot_title = ((old_h.get("episodes") or [{}])[0]).get("title") or ""
+    title_ok = bool(ep_title and parser.norm_title(ep_title) not in ("", "complete movie")
+                    and (parser.titles_genuinely_match(ep_title, new_slot_title) or parser.titles_genuinely_match(ep_title, os.path.basename(new_path))))
+    strong = title_ok and _hash_linked(old_f, eid)
+    keep_new = _rank(new_path, new_f.get("Size")) > _rank(old_path, old_f.get("Size"))
+    drop_h, drop_path, drop_size = (old_h, old_path, old_f.get("Size")) if keep_new else (new_h, new_path, new_f.get("Size"))
+    keep_path, keep_size = (new_path, new_f.get("Size")) if keep_new else (old_path, old_f.get("Size"))
+    slot = lambda h: f"S{int(((h.get('episodes') or [{}])[0]).get('season') or 0):02d}E{int(((h.get('episodes') or [{}])[0]).get('episode') or 0):02d}"
+    gb = lambda n: f"{int(n or 0) / 1e9:.1f} GB"
+    why = (f"Keep {os.path.basename(keep_path)[:90]} ({gb(keep_size)}); remove {drop_h.get('title')} {slot(drop_h)} "
+           f"({os.path.basename(drop_path)[:70]}, {gb(drop_size)}) and unmonitor that slot.")
+    return {"file_id": int(file_id), "episode_id": eid, "keep_new": keep_new, "strong": strong,
+            "drop_arr_file_id": int(drop_h["arr_file_id"]), "drop_series": drop_h.get("title"), "drop_slot": slot(drop_h),
+            "drop_path": drop_path, "why": why,
+            "evidence": {"episode_title": ep_title, "new_slot_title": new_slot_title, "old_slot_title": old_slot_title,
+                         "existing_hash_linked": _hash_linked(old_f, eid)}}
+
+
+def apply(pl):
+    """Carry out a plan: link the new copy if it is the keeper, then delete the other one in Sonarr and unmonitor
+    its slot. -> message"""
+    with db.db_conn() as c:
+        row = c.execute("SELECT * FROM proposals WHERE file_id=?", (pl["file_id"],)).fetchone()
+    if not row:
+        raise RuntimeError("proposal is gone")
+    from . import engine
+    if pl["keep_new"]:
+        engine.approve_proposal_row(row)
+    msg = audit.delete_arr_bad_file("sonarr", pl["drop_arr_file_id"], trigger_search=False, blocklist=False, unmonitor=True)
+    with db.db_conn() as c:
+        c.execute("UPDATE proposals SET status=?, reason=?, updated_at=CURRENT_TIMESTAMP WHERE file_id=?",
+                  ("approved" if pl["keep_new"] else "ignored", f"[DUPLICATE RESOLVED] {pl['why']}", pl["file_id"]))
+    config.diag_log("DUP_RESOLVE", f"{pl['why']} | {msg}")
+    return f"{pl['why']} {msg}"
+
+
+def auto_resolve():
+    """Auto-Guard pass: resolve every pending duplicate whose match is proven. -> (resolved, left)"""
+    with db.db_conn() as c:
+        fids = [r["file_id"] for r in c.execute("SELECT file_id FROM proposals WHERE status='pending' AND reason LIKE '[DUPLICATE%'")]
+    if not fids:
+        return 0, 0
+    arr_idx, done, left = clients.ArrIndex(), 0, 0
+    for fid in fids[:20]:
+        try:
+            pl = plan(fid, arr_idx)
+            if pl and pl["strong"]:
+                apply(pl)
+                done += 1
+            else:
+                left += 1
+        except Exception as ex:
+            print(f"[WARN] Duplicate resolve #{fid}: {ex}")
+            left += 1
+    return done, left

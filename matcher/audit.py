@@ -2461,12 +2461,25 @@ def auto_guard():
         return True, "Automatic Arr Guard is off"
     with db.db_conn() as c:
         if not c.execute("SELECT 1 FROM arr_audits WHERE status='open' LIMIT 1").fetchone():
-            return True, "Arr Guard: nothing open"
+            try:
+                from . import dupres
+                d_done, d_left = dupres.auto_resolve()
+            except Exception as ex:
+                print(f"[WARN] Auto guard duplicate resolver: {ex}")
+                d_done, d_left = 0, 0
+            return True, "Arr Guard: nothing open" + (f"; duplicates: {d_done} resolved, {d_left} left for review" if d_done or d_left else "")
     try:
         run_ai_task_planner()
     except Exception as ex:
         print(f"[WARN] Auto guard planner: {ex}")
     _, safe_msg = execute_all_safe_nondestructive_tasks()
+    try:
+        from . import dupres
+        d_done, d_left = dupres.auto_resolve()
+        if d_done or d_left:
+            safe_msg += f" Duplicates: {d_done} resolved" + (f", {d_left} left for review" if d_left else "") + "."
+    except Exception as ex:
+        print(f"[WARN] Auto guard duplicate resolver: {ex}")
     done, skipped = [], 0
     with db.db_conn() as c:
         tasks = [dict(r) for r in c.execute("SELECT * FROM ai_tasks WHERE status='proposed' AND confidence >= 90 AND action IN "
