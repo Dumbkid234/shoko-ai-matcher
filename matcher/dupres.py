@@ -199,8 +199,8 @@ def shoko_release_pass(dry=False):
         series = []
         lines.append(f"Release Management unavailable: {str(ex)[:80]}")
     for s in series:
-        if not s.get("FilesToAutoDeleteCount"):
-            continue
+        if not s.get("FilesToAutoDeleteCount") and not s.get("HasRedundantCandidates"):
+            continue   # (SEED: listed with redundant candidates though none is set to auto-delete)
         try:
             det = http_pool.shoko_req("GET", f"/api/v3/ReleaseManagement/Series/{int(s['SeriesID'])}", timeout=60) or {}
         except Exception:
