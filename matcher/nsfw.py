@@ -91,9 +91,22 @@ def _ensure():
                   "source TEXT, decided_at TEXT DEFAULT CURRENT_TIMESTAMP)")
         c.execute("CREATE TABLE IF NOT EXISTS nsfw_suggest (series_id INTEGER PRIMARY KEY, name TEXT, aid INTEGER, verdict TEXT, "
                   "confidence INTEGER, why TEXT, signals TEXT, status TEXT DEFAULT 'pending', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        c.execute("CREATE TABLE IF NOT EXISTS nsfw_seen (series_id INTEGER PRIMARY KEY, seen_at TEXT DEFAULT CURRENT_TIMESTAMP)")
         if not c.execute("SELECT 1 FROM nsfw_decisions LIMIT 1").fetchone():
             c.executemany("INSERT OR IGNORE INTO nsfw_decisions (name_key, name, verdict, reason, source) VALUES (?,?,?,?, 'quiz')",
                           [(_key(n), n, v, r) for n, v, r in SEED])
+
+
+def has_new_shows():
+    """A show was added to Shoko since the last look (cheap: one page count). -> bool"""
+    try:
+        _ensure()
+        total = int((http_pool.shoko_req("GET", "/api/v3/Series?pageSize=1&page=1", timeout=30) or {}).get("Total") or 0)
+        with db.db_conn() as c:
+            seen = c.execute("SELECT count(*) FROM nsfw_seen").fetchone()[0]
+        return seen == 0 or total > seen
+    except Exception:
+        return False
 
 
 def last_result():
@@ -189,6 +202,12 @@ def scan(manual=False):
     with db.db_conn() as c:
         decided = {r["name_key"]: (r["verdict"], r["reason"] or "") for r in c.execute("SELECT * FROM nsfw_decisions")}
         known = {r["series_id"]: r["status"] for r in c.execute("SELECT series_id, status FROM nsfw_suggest")}
+        seen = {r[0] for r in c.execute("SELECT series_id FROM nsfw_seen")}
+        if not seen:
+            # you have been through the library already: from now on only shows added after this are looked at
+            c.executemany("INSERT OR IGNORE INTO nsfw_seen (series_id) VALUES (?)", [(s["sid"],) for s in lib])
+            seen = {s["sid"] for s in lib}
+    new_ids = {s["sid"] for s in lib} - seen
     tagged = [s for s in lib if _has_tag(s)]
     tagged_groups = {}
     for s in tagged:
@@ -198,7 +217,7 @@ def scan(manual=False):
     examples += [(s["name"], "tag", "the owner tagged it") for s in tagged[:25]]
     franchise, ask = 0, []
     for s in lib:
-        if _has_tag(s) or s["sid"] in known or _key(s["name"]) in decided:
+        if s["sid"] not in new_ids or _has_tag(s) or s["sid"] in known or _key(s["name"]) in decided:
             continue
         sig = _signals(s)
         if s["group"] in tagged_groups:
@@ -220,7 +239,10 @@ def scan(manual=False):
         said_tag += v == "tag"
         _store(s, sig, v, conf, why)
     left = max(0, len(ask) - judged)
-    msg = (f"18+ suggestions: {franchise} from franchises you tagged, {said_tag} of {judged} judged shows to tag"
+    done_ids = {s["sid"] for s, _ in ask[:judged]} | (new_ids - {s["sid"] for s, _ in ask})
+    with db.db_conn() as c:
+        c.executemany("INSERT OR IGNORE INTO nsfw_seen (series_id) VALUES (?)", [(i,) for i in done_ids])
+    msg = (f"18+ suggestions ({len(new_ids)} new show(s)): {franchise} from franchises you tagged, {said_tag} of {judged} judged shows to tag"
            + (f", {left} left for the next run" if left else "") + ". Nothing is tagged until you approve.")
     _last.update(ran_at=time.strftime("%Y-%m-%d %H:%M"), summary=msg)
     db.set_setting("nsfw_last", str(int(time.time())))

@@ -166,7 +166,7 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
 
   <div id="nsfw-bar" class="panel">
     <span style="font-size:13px"><b>18+ Tags:</b> suggests your Shoko <i>18+</i> tag for shows whose main draw is fan service or sexual content, by your own answers. Comedies, romances, action and dark dramas with sexual content stay untagged. Every approve or reject teaches it.</span>
-    <button class="pri" onclick="doAction('/nsfw_scan',null,null,this)" title="Look at shows you haven't decided yet: the rest of franchises you tagged, and shows near the line judged against your examples (up to 15 minutes of model time per run)">Find Suggestions</button>
+    <button class="pri" onclick="doAction('/nsfw_scan',null,null,this)" title="Look at shows added since the last look: the rest of franchises you tagged, and shows near the line judged against your examples. Runs by itself when new shows appear">Check New Shows</button>
     <button class="ok" onclick="doAction('/nsfw_apply_franchise',null,null,this)" title="Tag every pending suggestion that is only the rest of a franchise you already tagged">Approve Franchise Ones</button>
     <span id="nsfw-sum" class="dim" style="font-size:12px"></span>
   </div>
