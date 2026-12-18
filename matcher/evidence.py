@@ -84,6 +84,17 @@ def audio_rank(name, origin="ja"):
     return 0
 
 
+def audio_rank_tracks(langs, origin="ja"):
+    """audio_rank from the file's real audio tracks (Shoko MediaInfo language codes), or None when unknown. Names
+    guess: a release folder named '[hchcsen] ... [BD Remux 1080p AVC FLAC]' says nothing about its Japanese track."""
+    codes = {str(x or "").strip().lower() for x in langs or []} - {"", "und", "unknown", "mis", "zxx"}
+    if not codes:
+        return None
+    orig = {"ja": {"ja", "jpn", "jp"}, "zh": {"zh", "chi", "zho", "cmn", "yue"}, "ko": {"ko", "kor"}}.get(origin, {"ja", "jpn"})
+    has_orig, has_en = bool(codes & orig), bool(codes & {"en", "eng"})
+    return 3 if (has_orig and has_en) else (2 if has_orig else 0)
+
+
 def quality_rank(name):
     """(resolution, source) from a filename's quality tags, e.g. [Bluray-576p] -> (576, 6). Audio is ranked separately
     and first: a dual-audio WEB-DL beats a sub-only Bluray."""

@@ -15,9 +15,16 @@ import os
 from . import audit, clients, config, db, evidence, http_pool, parser
 
 
-def _rank(path, size):
+def _rank(path, size, file_id=None):
+    """(audio, (resolution, source), size). Audio from the file's real tracks when Shoko has MediaInfo, else its name."""
     name = os.path.basename(str(path or "").replace("\\", "/"))
-    return (evidence.audio_rank(name), evidence.quality_rank(name), int(size or 0))
+    au = None
+    if file_id:
+        try:
+            au = evidence.audio_rank_tracks((clients.shoko_mediainfo(file_id) or {}).get("audio_langs"))
+        except Exception:
+            au = None
+    return (evidence.audio_rank(name) if au is None else au, evidence.quality_rank(path), int(size or 0))
 
 
 def _shoko_file(fid):
@@ -53,11 +60,30 @@ def plan(file_id, arr_idx=None):
     new_f, old_f = _shoko_file(file_id), _shoko_file(others[0]["ID"])
     new_path, old_path = _path(new_f) or p.get("rel_path") or "", _path(old_f)
     arr_idx = arr_idx or clients.ArrIndex()
-    def hint(path):
+    def hint(path, arr="sonarr"):
         fn = os.path.basename(path.replace("\\", "/"))
         h = arr_idx.lookup(path, fn, parser.extract_path_ids(path)) or {}
-        return h if h.get("arr") == "sonarr" and h.get("arr_file_id") else None
+        return h if h.get("arr") == arr and (h.get("arr_file_id") or arr == "radarr") else None
     new_h, old_h = hint(new_path), hint(old_path)
+    new_rank, old_rank = _rank(new_path, new_f.get("Size"), file_id), _rank(old_path, old_f.get("Size"), others[0]["ID"])
+    old_where = "radarr" if (not old_h and hint(old_path, "radarr")) else ("unmanaged" if not old_h and not (arr_idx.lookup(old_path, os.path.basename(old_path.replace("\\", "/")), parser.extract_path_ids(old_path)) or {}).get("arr") else "")
+    if new_h and old_where:
+        # Also a copy you placed yourself outside Sonarr/Radarr (the hchcsen Reconguista in G film remuxes in /Anime):
+        # it stays untouched, Sonarr's extra copy goes.
+        # The other copy is the film in Radarr (Gundam Reconguista in G Movie II: a Sonarr S00E12 encode next to
+        # Radarr's BD remux). Films live in Radarr: the Sonarr copy goes when Radarr's is at least as good.
+        if old_rank < new_rank:
+            return None   # Sonarr's copy is better: a person decides (or Radarr upgrades)
+        ep_title = ((ep.get("AniDB") or {}).get("Title") or ep.get("Name") or "").strip()
+        slot = f"S{int(((new_h.get('episodes') or [{}])[0]).get('season') or 0):02d}E{int(((new_h.get('episodes') or [{}])[0]).get('episode') or 0):02d}"
+        gb = lambda n: f"{int(n or 0) / 1e9:.1f} GB"
+        why = (f"Keep {'Radarr' if old_where == 'radarr' else 'your own'} copy {os.path.basename(old_path)[:90]} ({gb(old_f.get('Size'))}); "
+               f"remove {new_h.get('title')} {slot} ({os.path.basename(new_path)[:70]}, {gb(new_f.get('Size'))}) and unmonitor that slot"
+               + (": films live in Radarr." if old_where == "radarr" else ": the episode is already in your library."))
+        return {"file_id": int(file_id), "episode_id": eid, "keep_new": False, "strong": _hash_linked(old_f, eid),
+                "drop_arr_file_id": int(new_h["arr_file_id"]), "drop_series": new_h.get("title"), "drop_slot": slot,
+                "drop_path": new_path, "why": why,
+                "evidence": {"episode_title": ep_title, "existing_in": old_where, "existing_hash_linked": _hash_linked(old_f, eid)}}
     if not new_h or not old_h:
         return None   # both copies must be Sonarr files (so the removed one's slot can be unmonitored)
     ep_title = ((ep.get("AniDB") or {}).get("Title") or ep.get("Name") or "").strip()
@@ -66,7 +92,7 @@ def plan(file_id, arr_idx=None):
     title_ok = bool(ep_title and parser.norm_title(ep_title) not in ("", "complete movie")
                     and (parser.titles_genuinely_match(ep_title, new_slot_title) or parser.titles_genuinely_match(ep_title, os.path.basename(new_path))))
     strong = title_ok and _hash_linked(old_f, eid)
-    keep_new = _rank(new_path, new_f.get("Size")) > _rank(old_path, old_f.get("Size"))
+    keep_new = new_rank > old_rank
     drop_h, drop_path, drop_size = (old_h, old_path, old_f.get("Size")) if keep_new else (new_h, new_path, new_f.get("Size"))
     keep_path, keep_size = (new_path, new_f.get("Size")) if keep_new else (old_path, old_f.get("Size"))
     slot = lambda h: f"S{int(((h.get('episodes') or [{}])[0]).get('season') or 0):02d}E{int(((h.get('episodes') or [{}])[0]).get('episode') or 0):02d}"

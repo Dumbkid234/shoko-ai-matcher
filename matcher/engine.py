@@ -511,15 +511,20 @@ def _dup_verdict(file_id, rel_path, eid, cache=None):
         if not others:
             return ""
         me = http_pool.shoko_req("GET", f"/api/v3/File/{int(file_id)}", timeout=20) or {}
-        def key(path, size):
+        def key(path, size, fid=None):
             name = os.path.basename(str(path or "").replace("\\", "/"))
-            return (evidence.audio_rank(name), evidence.quality_rank(name), int(size or 0)), name
-        mine, _ = key(rel_path, me.get("Size"))
+            au = None
+            try:   # the real audio tracks beat a name that doesn't say ('[hchcsen] ... [BD Remux 1080p AVC FLAC]')
+                au = evidence.audio_rank_tracks((clients.shoko_mediainfo(fid) or {}).get("audio_langs")) if fid else None
+            except Exception:
+                au = None
+            return (evidence.audio_rank(name) if au is None else au, evidence.quality_rank(path), int(size or 0)), name
+        mine, _ = key(rel_path, me.get("Size"), file_id)
         best = None
         for f in others:
             fo = http_pool.shoko_req("GET", f"/api/v3/File/{int(f['ID'])}", timeout=20) or {}
             path = ((fo.get("Locations") or [{}])[0]).get("RelativePath") or ""
-            k, name = key(path, fo.get("Size"))
+            k, name = key(path, fo.get("Size"), f["ID"])
             if best is None or k > best[0]:
                 best = (k, name, path, int(fo.get("Size") or 0))
         gb = lambda n: f"{n / 1e9:.1f} GB"
