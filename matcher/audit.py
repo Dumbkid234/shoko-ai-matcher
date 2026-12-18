@@ -660,6 +660,31 @@ def release_season_conflict(rel, eps, series_seasons):
     return f"Release is season {rs} ('{m.group(0)}') but was grabbed for {lbl}; this show has its own season {rs} in Sonarr"
 
 
+def special_by_shared_absolute(rel, eps, series_id):
+    """A release numbered N grabbed for a special whose TVDB absolute number is also N, when a regular episode has
+    absolute number N too (or the release names its own season, 'Hachimitsu to Clover II - 12'): Sonarr picked the
+    special by the shared absolute number, the file is the regular episode. -> reason or ''"""
+    if not eps or len(eps) != 1 or int(eps[0].get("season") or 0) != 0 or not series_id:
+        return ""
+    if eps[0].get("absolute") is None:
+        return ""
+    p = parser.parse_anime_filename(rel or "")
+    n = p.get("episode")
+    if n is None or int(n) != int(eps[0]["absolute"]):
+        return ""
+    if parser.titles_genuinely_match(eps[0].get("title") or "", rel):
+        return ""   # the release names the special itself
+    try:
+        all_eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}", timeout=30) or []
+    except Exception:
+        return ""
+    reg = [e for e in all_eps if int(e.get("seasonNumber") or 0) > 0 and (e.get("absoluteEpisodeNumber") == int(n) or int(e.get("episodeNumber") or 0) == int(n))]
+    if not reg:
+        return ""
+    return (f"Grabbed for special S00E{int(eps[0].get('episode') or 0):02d} only through its absolute number {n}; "
+            f"the release is regular episode {n} (S{int(reg[0]['seasonNumber']):02d}E{int(reg[0]['episodeNumber']):02d} has that number too)")
+
+
 def continuation_special(rel, eps, series_id):
     """A release numbered past the season's last episode grabbed for the matching special: episode N+k of a season
     with N episodes is TVDB's S00E0k ('Momentary Lily - 14' for S00E01 when S01 has 13; 'Code Realize - 13 (Special)';
@@ -734,6 +759,10 @@ def scan_arr_queues():
                         sc = release_season_conflict(rel, eps, [int(x.get("seasonNumber") or 0) for x in parent.get("seasons") or []])
                         if sc:
                             sev, rsn = "blatant", sc
+                    if not sev and parent and rel:
+                        ab = special_by_shared_absolute(rel, eps, parent.get("id"))
+                        if ab:
+                            sev, rsn = "blatant", ab
                     cont_special = bool(parent and rel and continuation_special(rel, eps, parent.get("id")))
                     if cont_special and sev and "Specials/Season mismatch" in (rsn or ""):
                         sev, rsn = "", ""   # episode N+1 of an N-episode season is this special: not a mismatch
@@ -2372,6 +2401,28 @@ def execute_approved_ai_task(task_key):
         with db.db_conn() as c:
             c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
         return " | ".join(msgs)
+    if act == "sort_duplicates":
+        # 1) a better misplaced copy: the worse occupant goes, then the remap moves the better one into its slot
+        # 2) a worse misplaced copy: deleted. Monitoring of every slot touched is kept as it was.
+        def _keep_monitoring(ef_id, fn):
+            ef = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(ef_id)}", timeout=15) or {}
+            eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(ef.get('seriesId') or 0)}", timeout=20) or [] if ef.get("seriesId") else []
+            mon = [int(e["id"]) for e in eps if e.get("episodeFileId") == int(ef_id) and e.get("monitored")]
+            out = fn()
+            if mon:
+                http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": mon, "monitored": True}, timeout=15)
+            return out
+        msgs = []
+        for up in payload.get("upgrades") or []:
+            msgs.append(_keep_monitoring(up["occupant_ef_id"], lambda up=up: delete_arr_bad_file("sonarr", up["occupant_ef_id"], trigger_search=False, blocklist=False)))
+        for dr in payload.get("drops") or []:
+            msgs.append(_keep_monitoring(dr["arr_file_id"], lambda dr=dr: delete_arr_bad_file("sonarr", dr["arr_file_id"], audit_key=dr["audit_key"], trigger_search=False, blocklist=False)))
+        if payload.get("upgrades"):
+            ok, rmsg = execute_sonarr_remap(title)
+            msgs.append(rmsg if ok else f"remap failed: {rmsg}")
+        with db.db_conn() as c:
+            c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
+        return " | ".join(str(m) for m in msgs)
     if act == "delete_unmonitor":
         targets = payload.get("targets") or []
         if not targets or len(targets) > 3:
@@ -2452,6 +2503,22 @@ def execute_all_safe_nondestructive_tasks():
 _PROVEN_DUP = ("Wrong Duplicate Episode!", "Exact ED2K duplicate")
 
 
+def _radarr_copy_as_good(row):
+    """Cross-app duplicate row: Radarr's copy ranks at least as high as Sonarr's (audio, quality, size)."""
+    try:
+        m = re.search(r"Also in Radarr:\s*(.+?)\s*\|\|", row.get("actual_label") or "")
+        if not m or not row.get("arr_file_id"):
+            return False
+        ef = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(row['arr_file_id'])}", timeout=15) or {}
+        son = os.path.basename(str(ef.get("relativePath") or ""))
+        rad = m.group(1)
+        mv = next((x for x in clients.radarr_movie_list() if os.path.basename(str((x.get("movieFile") or {}).get("relativePath") or "")) == rad), None)
+        rad_size = int(((mv or {}).get("movieFile") or {}).get("size") or 0)
+        return (evidence.audio_rank(rad), evidence.quality_rank(rad), rad_size) >= (evidence.audio_rank(son), evidence.quality_rank(son), int(ef.get("size") or 0))
+    except Exception:
+        return False
+
+
 def auto_guard():
     """Scheduled Arr Guard pass, so fixes don't wait for a click: plan open findings, apply the safe non-destructive
     tasks (remaps, alt-order dismissals), and carry out deletes ONLY when every file they remove is proven by Shoko's
@@ -2483,16 +2550,32 @@ def auto_guard():
     done, skipped = [], 0
     with db.db_conn() as c:
         tasks = [dict(r) for r in c.execute("SELECT * FROM ai_tasks WHERE status='proposed' AND confidence >= 90 AND action IN "
-                                            "('delete_blocklist_search','delete_unmonitor','delete_extra_dup')")]
+                                            "('delete_blocklist_search','delete_unmonitor','delete_extra_dup','sort_duplicates')")]
     for t in tasks:
+        if t["action"] == "sort_duplicates":
+            # both copies are that episode by AniDB's hash; at most 3 files, and only the worse copy of each goes
+            pl = json.loads(t["payload_json"] or "{}")
+            if 1 <= len(pl.get("upgrades") or []) + len(pl.get("drops") or []) <= 3:
+                try:
+                    execute_approved_ai_task(t["task_key"])
+                    done.append(t["title"])
+                except Exception as ex:
+                    print(f"[WARN] Auto guard: {t['title']}: {ex}")
+            else:
+                skipped += 1
+            continue
         targets = (json.loads(t["payload_json"] or "{}").get("targets") or [])
         keys = [x.get("audit_key") for x in targets if x.get("audit_key")]
         if not targets or len(targets) > 3 or len(keys) != len(targets):
             skipped += 1
             continue
         with db.db_conn() as c:
-            rows = [dict(r) for r in c.execute(f"SELECT reason, status FROM arr_audits WHERE audit_key IN ({','.join('?' * len(keys))})", keys)]
-        if len(rows) != len(keys) or not all(r["status"] == "open" and any(k in (r["reason"] or "") for k in _PROVEN_DUP) for r in rows):
+            rows = [dict(r) for r in c.execute(f"SELECT reason, status, actual_label, arr_file_id FROM arr_audits WHERE audit_key IN ({','.join('?' * len(keys))})", keys)]
+        if t["action"] == "delete_unmonitor" and rows and all(r["status"] == "open" and "Cross-App Duplicate" in (r["reason"] or "") and _radarr_copy_as_good(r) for r in rows):
+            # the same AniDB episode by hash in Sonarr and in Radarr: films belong in Radarr, so the Sonarr copy goes
+            # when Radarr's is at least as good (Gundam Hathaway: the very same release in both)
+            pass
+        elif len(rows) != len(keys) or not all(r["status"] == "open" and any(k in (r["reason"] or "") for k in _PROVEN_DUP) for r in rows):
             skipped += 1
             continue
         try:
