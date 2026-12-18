@@ -247,7 +247,7 @@ def shoko_release_pass(dry=False):
             locs = [(l, *_arr_of(l.get("RelativePath") or "", arr_idx)) for l in f.get("Locations") or []]
             sonarr = [(l, h) for l, a, h in locs if a == "sonarr" and h.get("arr_file_id")]
             others = [l for l, a, h in locs if a != "sonarr"]
-            if not sonarr or not others:
+            if not sonarr or not others or any(l.get("IsSymbolicLink") for l, _, _ in locs):
                 left += 1
                 continue
             for l, h in sonarr:
