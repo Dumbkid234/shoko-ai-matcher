@@ -148,6 +148,7 @@ _AL_KIND = {"SEQUEL": "strong", "PREQUEL": "strong", "SUMMARY": "strong", "COMPI
 
 AI_MIN_CONF = 75
 AI_MAX_PER_RUN = 40
+AI_TIME_BUDGET_S = 900        # at most 15 minutes of the shared job queue per run
 SECOND_CHECK = True   # every proposed change is argued against once more before it reaches you
 AI_LOGIC = 3          # bump when the evidence or checks change: every case is decided again
 OWN = -1   # target meaning "a show of its own"
@@ -1786,7 +1787,12 @@ def ai_review():
     from . import clients
     rc = clients.ScanCache()
     try:
+        t0 = time.time()
         for n, (sid, (kind, cl, why, split)) in enumerate(todo, 1):
+            if time.time() - t0 > AI_TIME_BUDGET_S:
+                # the job queue runs one job at a time: an hour-long review held up the Release Hunter and Auto-Guard
+                # (a slow LLM while the mover ran). The rest is reviewed next run; reviewed cases are cached.
+                break
             config.set_state(progress=f"Shoko Groups AI: {n}/{len(todo)} {lib.series[sid]['name'][:60]}")
             try:
                 about = ([sid] + list(split or []), [lib.gname(lib.series[sid]["group"])] + [lib.gname(g) for g in cl],
