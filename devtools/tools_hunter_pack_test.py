@@ -1,0 +1,67 @@
+"""Offline cases for the hunter's 'Sonarr can't number / can't recognise it' rules. Run: python3 tools_hunter_pack_test.py"""
+from matcher import hunter
+
+UNMAPPED = ["Unable to identify correct episode(s) using release name and scene mappings"]
+UNKNOWN = ["Unknown Series"]
+GETTER = {"title": "Getter Robo", "year": 1974, "runtime": 25}
+GT = {"title": "Getter Robo", "alt_titles": []}
+SID = 7
+
+
+def pack(title, rej, mapped, gb):
+    return {"title": title, "rejections": rej, "mappedSeriesId": mapped, "size": int(gb * 1e9)}
+
+
+PACKS = [
+    # (release, season, season size, regular seasons, expected)
+    (pack("[Various Groups] Getter Robo S01 (1973) 1 - 51", UNKNOWN, 0, 14.9), 1, 51, {1, 2, 3, 4}, True),
+    (pack("[Various Groups] Getter Robo (1973) 1 - 51", UNMAPPED, SID, 14.9), 1, 51, {1, 2, 3, 4}, True),
+    (pack("[Various Groups] Getter Robo S01 (1973) 1 - 51", UNKNOWN, 0, 14.9), 2, 39, {1, 2, 3, 4}, False),   # wrong season
+    (pack("Getter Robo Complete", UNKNOWN, 0, 14.9), 1, 51, {1, 2, 3, 4}, False),                              # no season, several seasons
+    (pack("Getter Robo Complete", UNKNOWN, 0, 14.9), 1, 51, {1}, True),                                         # one-season show
+    (pack("Getter Robo (2004) 1 - 51", UNKNOWN, 0, 14.9), 1, 51, {1}, False),                                   # another year
+    (pack("Shin Getter Robo 1 - 13", UNKNOWN, 0, 5.0), 1, 13, {1}, False),                                      # another show
+    (pack("Getter Robo 1 - 26", UNKNOWN, 0, 7.0), 1, 51, {1}, False),                                           # half the season
+    (pack("Getter Robo S01-S02", UNKNOWN, 0, 20.0), 1, 51, {1, 2}, False),                                      # several seasons
+    (pack("Getter Robo Movie Collection", UNKNOWN, 0, 9.0), 1, 51, {1}, False),
+    (pack("Getter Robo S01 (1973) 1 - 51", ["Wrong series"], 99, 14.9), 1, 51, {1}, False),
+    (pack("Getter Robo (1973) 1 - 39", UNKNOWN, 0, 10.0), 2, 39, {1, 2}, False),                               # no season named: not S2                    # Sonarr: another show
+]
+
+
+def eps(n_by_season):
+    out, a = [], 0
+    for sn, n in n_by_season:
+        for e in range(1, n + 1):
+            a += 1
+            out.append({"id": sn * 1000 + e, "seasonNumber": sn, "episodeNumber": e, "absoluteEpisodeNumber": a})
+    return out
+
+
+GREN = {"title": "UFO Robot Grendizer", "year": 1975}
+GRT = {"title": "UFO Robot Grendizer", "alt_titles": []}
+SINGLES = [
+    # (release, season, episodes, expected episode id)
+    (pack("[Johnny-englishsubs]_UFO_Robot_Grendizer_31_ S01 [5DF4867F].mkv", UNKNOWN, 0, 0.3), 1, eps([(1, 74)]), 1031),
+    (pack("[Johnny-englishsubs]_UFO_Robot_Grendizer_31_[5DF4867F].mkv", UNKNOWN, 0, 0.3), 1, eps([(1, 74)]), 1031),
+    (pack("[X] UFO Robot Grendizer 60 [DVD]", UNKNOWN, 0, 0.3), 2, eps([(1, 50), (2, 24)]), 2010),        # absolute number
+    (pack("[X] UFO Robot Grendizer 31 S02", UNKNOWN, 0, 0.3), 1, eps([(1, 74)]), None),                    # season tag differs
+    (pack("[X] UFO Robot Grendizer 01-04", UNKNOWN, 0, 1.2), 1, eps([(1, 74)]), None),                     # a batch
+    (pack("[X] UFO Robot Grendizer vs Mazinger 01", UNKNOWN, 0, 0.3), 1, eps([(1, 74)]), None),            # another title
+    (pack("[X] UFO Robot Grendizer 31", ["Custom Formats score"], 12, 0.3), 1, eps([(1, 74)]), None),      # Sonarr knows it
+    (pack("[X] UFO Robot Grendizer 31", UNKNOWN, 0, 0.01), 1, eps([(1, 74)]), None),                       # too small to be real
+]
+
+fail = 0
+for r, sn, size, regular, want in PACKS:
+    got = hunter._whole_season_pack(r, SID, sn, size, regular, GETTER, GT)
+    if got != want:
+        fail += 1
+        print("FAIL pack", r["title"], sn, got)
+for r, sn, all_eps, want in SINGLES:
+    e = hunter._unknown_single(r, sn, all_eps, GREN, GRT)
+    got = e["id"] if e else None
+    if got != want:
+        fail += 1
+        print("FAIL single", r["title"], sn, got)
+print(f"{len(PACKS) + len(SINGLES)} cases, failures: {fail}")

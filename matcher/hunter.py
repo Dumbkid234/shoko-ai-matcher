@@ -921,7 +921,7 @@ def _penalised_formats(r, profile_id):
     return {str(f.get("name") or "") for f in r.get("customFormats") or [] if sc.get(str(f.get("name") or ""), 0) < 0}
 
 
-_LAST_RESORT_PENALTIES = {"av1"}   # a codec you'd rather not have, but better than no copy at all (old shows)
+_LAST_RESORT_PENALTIES = {"av1", "anime lq groups"}   # rather a poor copy than no copy at all (old shows): your call
 
 
 def _last_resort_ok(r, profile_id):
@@ -1012,15 +1012,13 @@ def _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt):
     tags = {int(m.group(1)) for m in _RE_SEASON_ONLY.finditer(t)}
     if tags and tags != {sn}:
         return False
-    if not tags and regular != {sn}:
-        return False
     if _RE_NOT_SERIES.search(_RE_SEASON_ONLY.sub(" ", t)):
         return False
     rng = _episode_range(t)
     if rng and not (rng[0] <= 1 and size_sn <= rng[1] <= size_sn + 2):
         return False
-    if not rng and regular != {sn} and not tags:
-        return False
+    if not tags and regular != {sn} and (not rng or sn != min(regular)):
+        return False   # no season named: only the first season of a longer show, and only with its whole range
     yr = int(ser.get("year") or 0)
     if yr and any(abs(int(y) - yr) > 1 for y in _RE_YEAR.findall(t)):
         return False
@@ -1062,8 +1060,11 @@ def _unknown_single(r, sn, all_eps, ser, tgt):
 def _names_exactly(rel_title, tgt):
     """No numbers to check a pack against, so its show name must be this show and nothing more: 'Hello World and
     Another World' is not 'Another World (2019)'."""
-    nt = parser.norm_title(_re.sub(r"\b(?:the\s+)?(?:complete|batch|series|collection|tv|bd|dvd|box)\b", " ",
-                                   parser.parse_anime_filename(rel_title).get("title") or "", flags=_re.I))
+    rng = _episode_range(rel_title)
+    if rng:   # 'Getter Robo (1973) 1 - 51' parses as 'Getter Robo 1'
+        rel_title = _re.sub(r"(?<![\d.])0*%d\s*(?:-|~|to)\s*0*%d(?!\d)" % rng, " ", rel_title, count=1)
+    nt = parser.norm_title(_RE_SEASON_ONLY.sub(" ", _re.sub(r"\b(?:the\s+)?(?:complete|batch|series|collection|tv|bd|dvd|box)\b", " ",
+                                   parser.parse_anime_filename(rel_title).get("title") or "", flags=_re.I)))
     want = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [tgt.get("title")] + list(tgt.get("alt_titles") or [])}
     return bool(nt) and nt in want - {""}
 
