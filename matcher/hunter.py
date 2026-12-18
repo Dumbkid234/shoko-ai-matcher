@@ -20,7 +20,7 @@ import urllib.parse
 from . import audit, clients, config, db, http_pool, llm_agent, mappings, parser
 
 SEARCH_BUDGET = 20            # Prowlarr searches per run (each one queries every enabled indexer)
-MIN_HOURS_BETWEEN_RUNS = 12
+MIN_HOURS_BETWEEN_RUNS = 6
 PUSH_TRIES = 3                # releases offered per wanted item, best first, until one is accepted
 MAX_PUSHES = 40               # releases sent per run at most
 _DAY = 86400
@@ -888,6 +888,160 @@ def hunt_sonarr(budget, now, report):
     return budget
 
 
+# ------------------------------------------------------------------------------------------------ any version
+FILL_SEASONS_PER_RUN = 12     # Sonarr season searches per run for seasons nothing in your profile can fill
+FILL_MAX_GB_PER_RUN = 250     # downloads this pass may start per run (the downloads drive is shared)
+FILL_SIZE_FLOOR = 0.4         # a release this share of Sonarr's minimum size still counts (old SD shows run small)
+_RE_SIZE_MIN = _re.compile(r"([\d.]+)\s*(KB|MB|GB|TB) is smaller than minimum allowed ([\d.]+)\s*(KB|MB|GB|TB)", _re.I)
+_RE_UNMAPPED = _re.compile(r"unable to identify correct episode", _re.I)
+_RE_NOT_SERIES = _re.compile(r"\b(?:movie|movies|film|ova|oad|special|specials|recap|vol(?:ume)?\.?\s*\d|part\s*\d|disc\s*\d|soundtrack|ost|"
+                             r"s0*[2-9]\b|s\d{2,}|season\s*[2-9])", _re.I)
+_UNIT = {"KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
+
+
+def _any_version_ok(r):
+    """Sonarr refused this release only because it isn't what your profile prefers: the minimum custom-format score
+    (with a score that isn't negative: no AV1, raws or other formats you penalise) and/or a size somewhat under
+    Sonarr's minimum (40%+; a 1981 TV show in 480p is small). Anything else - wrong series, blocklisted, unwanted
+    quality, language - still keeps it out. -> bool"""
+    rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+    if not rej:
+        return True
+    for x in rej:
+        m = _RE_CF_MIN.search(x or "")
+        if m:
+            if int(m.group(1)) < 0 or int(r.get("customFormatScore") or 0) < 0:
+                return False
+            continue
+        m = _RE_SIZE_MIN.search(x or "")
+        if m and float(m.group(1)) * _UNIT[m.group(2).upper()] >= FILL_SIZE_FLOOR * float(m.group(3)) * _UNIT[m.group(4).upper()]:
+            continue
+        return False
+    return True
+
+
+def _alive(r):
+    return r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0
+
+
+def _any_rank(r):
+    return (int(r.get("customFormatScore") or 0), int(r.get("qualityWeight") or 0), int(r.get("seeders") or 0), int(r.get("size") or 0))
+
+
+def fill_missing(now, report):
+    """Missing episodes nothing in your profile can fill: take any decent version, so the show isn't empty. Sonarr
+    upgrades it later when something your profile prefers appears.
+
+    One Sonarr season search per season (packs and single episodes judged together), for seasons whose episodes
+    have been out 14+ days, emptiest shows first. Taken, best first by score, quality and seeders:
+      1. a season pack for that season, when half the season or more is missing;
+      2. otherwise single episodes, one per missing episode;
+      3. a complete-series pack Sonarr can't number ('[Fatcatofalltime] Fang of the Sun Dougram (1981) [480p]'),
+         grabbed for every episode of a show with a single season, when its name is this show and nothing else.
+    Profiles that ask for an audio language (dub-only Pokémon) are never filled with something else."""
+    if db.get_setting("hunt_fill_any", "true").lower() != "true":
+        return
+    old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
+    try:
+        q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=1000", timeout=60) or {}
+        queued = {int(x["episodeId"]) for x in (q.get("records") or []) if x.get("episodeId")}
+    except Exception:
+        queued = set()
+    seasons, series = {}, {}
+    for kind, ep in _sonarr_wanted():
+        if (kind != "missing" or not ep.get("monitored") or int(ep["id"]) in queued or int(ep.get("seasonNumber") or 0) <= 0
+                or not ep.get("airDateUtc") or ep["airDateUtc"] > old):
+            continue
+        sid = int(ep["seriesId"])
+        series[sid] = ep.get("series") or series.get(sid) or {}
+        seasons.setdefault((sid, int(ep["seasonNumber"])), []).append(ep)
+    def files(sid):
+        return int(((series[sid].get("statistics") or {}).get("episodeFileCount")) or 0)
+    order = sorted((k for k in seasons if _due(f"sonarr:fill:{k[0]}:{k[1]}", now)),
+                   key=lambda k: (files(k[0]) > 0, -len(seasons[k]) / max(1, _season_size(*k))))
+    done, gb_left = 0, float(FILL_MAX_GB_PER_RUN)
+    for sid, sn in order:
+        if done >= FILL_SEASONS_PER_RUN or gb_left <= 0:
+            break
+        ser = series[sid]
+        title = ser.get("title") or str(sid)
+        if _language_gated("sonarr", ser.get("qualityProfileId")):
+            continue
+        done += 1
+        key, label = f"sonarr:fill:{sid}:{sn}", f"{title} S{sn:02d} (any version)"
+        missing = {int(e["episodeNumber"]): e for e in seasons[(sid, sn)]}
+        size_sn = max(1, _season_size(sid, sn))
+        try:
+            res = http_pool.arr_req("sonarr", "GET", f"/api/v3/release?seriesId={sid}&seasonNumber={sn}", timeout=240) or []
+        except Exception as ex:
+            _log(key, label, now, None, f"season search failed: {str(ex)[:80]}")
+            continue
+        res = [r for r in res if _alive(r) and not _RE_SUBS_ONLY.search(r.get("title") or "")]
+        mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and _any_version_ok(r)]
+        packs = sorted((r for r in mine if r.get("fullSeason")), key=_any_rank, reverse=True)
+        picks, why = [], ""
+        if packs and len(missing) >= 0.5 * size_sn:
+            picks, why = [(packs[0], None)], "season pack"
+        else:
+            covered = set()
+            for r in sorted((r for r in mine if not r.get("fullSeason")), key=_any_rank, reverse=True):
+                nums = set(int(n) for n in r.get("mappedEpisodeNumbers") or [])
+                if nums and nums <= set(missing) and not (nums & covered):
+                    picks.append((r, None))
+                    covered |= nums
+            why = f"{len(picks)} episode release(s)" if picks else ""
+        if not picks:
+            # 3. a complete pack Sonarr can't number, for a show with one season only
+            regular = {int(e.get("seasonNumber") or 0) for e in config.ttl_cached(
+                f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])
+                if int(e.get("seasonNumber") or 0) > 0}
+            tgt = {"title": title, "alt_titles": [a.get("title") for a in ser.get("alternateTitles") or []], "tvdb_id": ser.get("tvdbId")}
+            if regular == {sn} and len(missing) >= 0.5 * size_sn:
+                loose = []
+                for r in res:
+                    t = r.get("title") or ""
+                    rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+                    rng = _episode_range(t)
+                    if (int(r.get("mappedSeriesId") or 0) == sid and rej and all(_RE_UNMAPPED.search(x) for x in rej)
+                            and not _RE_NOT_SERIES.search(t) and (not rng or (rng[0] <= 1 and rng[1] >= size_sn))
+                            and int(r.get("size") or 0) >= 80e6 * size_sn and (audit.release_title_score(t, tgt) or 0) >= 0.8):
+                        loose.append(r)
+                if loose:
+                    all_ids = [int(e["id"]) for e in config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: []) if int(e.get("seasonNumber") or 0) == sn]
+                    best = max(loose, key=lambda r: (int(r.get("qualityWeight") or 0), int(r.get("seeders") or 0), -int(r.get("size") or 0)))
+                    picks, why = [(best, all_ids)], "complete pack Sonarr can't number, assigned to the whole season"
+        if not picks:
+            _log(key, label, now, None, f"nothing usable in any version ({len(res)} result(s))")
+            report["missed"].append(f"{label}: nothing usable in any version")
+            continue
+        sent = []
+        for r, ep_ids in picks:
+            gb = int(r.get("size") or 0) / 1e9
+            if gb > gb_left:
+                continue
+            body = {"guid": r.get("guid"), "indexerId": r.get("indexerId") or 0}
+            if ep_ids:
+                body.update({"shouldOverride": True, "seriesId": sid, "episodeIds": ep_ids,
+                             "quality": r.get("quality"), "languages": r.get("languages") or []})
+            if not config.HUNT_DRY_RUN:
+                try:
+                    http_pool.arr_req("sonarr", "POST", "/api/v3/release", payload=body, timeout=60)
+                except Exception as ex:
+                    report["errors"].append(f"{label}: grab failed: {str(ex)[:80]}")
+                    continue
+            gb_left -= gb
+            sent.append(r.get("title") or "")
+        if sent:
+            msg = (f"any version ({why}): " + " | ".join(t[:90] for t in sent[:3]) + (f" (+{len(sent) - 3} more)" if len(sent) > 3 else "")
+                   + ". Sonarr upgrades it when something your profile prefers appears")
+            _log(key, label, now, sent[0], msg)
+            for e in missing.values():
+                _log(f"sonarr:ep:{e['id']}", label, now, sent[0], "covered by " + msg[:150])
+            report["sent"].append(f"{label}: {msg}")
+        else:
+            _log(key, label, now, None, f"usable release(s) too large for this run's {FILL_MAX_GB_PER_RUN} GB")
+
+
 def _season_size(series_id, season):
     eps = config.ttl_cached(f"sonarr_eps:{series_id}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}", timeout=60) or [])
     return sum(1 for e in eps if e.get("seasonNumber") == season)
@@ -1080,6 +1234,12 @@ def run(force=False):
             budget = hunt_sonarr(budget, now, report)
         except Exception as ex:
             report["errors"].append(f"Sonarr: {str(ex)[:120]}")
+    if config.ANIME_SONARR_URL:
+        config.set_state(progress="Release Hunter: any version for missing seasons nothing in your profile fills...")
+        try:
+            fill_missing(now, report)
+        except Exception as ex:
+            report["errors"].append(f"Any version: {str(ex)[:120]}")
     if config.ANIME_RADARR_URL and budget > 0:
         config.set_state(progress="Release Hunter: looking for missing movies...")
         try:
