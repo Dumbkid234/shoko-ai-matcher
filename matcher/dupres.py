@@ -183,6 +183,18 @@ def _different_cut(red, kept_files):
 MAX_COPIES_PER_SERIES = 3      # more second copies than this in one series is a whole release: left for you
 
 
+def _slot_episodes(h):
+    """Sonarr's episodes that hold this file (the index entry carries numbers and titles, not ids). -> [episode]"""
+    try:
+        sid, fid = int(h.get("sonarr_series_id") or 0), int(h.get("arr_file_id") or 0)
+        if not sid or not fid:
+            return []
+        eps = config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])
+        return [e for e in eps if int(e.get("episodeFileId") or 0) == fid]
+    except Exception:
+        return []
+
+
 def shoko_release_pass(dry=False):
     """Works through Shoko's 'Release Management' and 'Duplicate Files' lists, the way you would:
       * a file Shoko calls redundant that is really another cut is marked a variation in Shoko, so Shoko never
@@ -285,6 +297,15 @@ def shoko_release_pass(dry=False):
                     return bool(ns) and any(parser.titles_genuinely_match(n, slot) or (len(ns) >= 8 and ns in parser.norm_title(n))
                                             for n in names if n)
                 fits = [(l, h) for l, h in sonarr if any(fits_name(str(x.get("title") or "")) for x in h.get("episodes") or [])]
+                tvdb_eps = {int(x) for x in ((e.get("IDs") or {}).get("TvDB") or []) if x}
+                if len(fits) != 1 and tvdb_eps:
+                    # or by the episode's TVDB id, which Shoko links: Bakuman 'Yay and Nay' is TVDB's S01E25 'Yes and
+                    # No', not S01E03 'Parent and Child' (titles differ between AniDB and TVDB)
+                    def tvdb_of(h):
+                        return {int(x.get("tvdbId") or 0) for x in _slot_episodes(h)}
+                    by_id = [(l, h) for l, h in sonarr if tvdb_of(h) & tvdb_eps]
+                    if len(by_id) == 1:
+                        fits = by_id
                 if len(fits) != 1:
                     # or by length: the slot whose runtime is the file's (a 92-minute film is not a 3-minute preview)
                     try:
@@ -293,12 +314,8 @@ def shoko_release_pass(dry=False):
                     except Exception:
                         dur = 0
                     def rt(h):
-                        ep = (h.get("episodes") or [{}])[0]
-                        try:
-                            full = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode/{int(ep.get('id'))}", timeout=20) or {}
-                            return int(full.get("runtime") or 0)
-                        except Exception:
-                            return 0
+                        eps = _slot_episodes(h)
+                        return int((eps[0] if eps else {}).get("runtime") or 0)
                     fits = [(l, h) for l, h in sonarr if dur and rt(h) and abs(rt(h) - dur) <= max(5, 0.15 * dur)]
                 if len(fits) == 1:
                     for l, h in sonarr:
