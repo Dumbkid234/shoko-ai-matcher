@@ -1568,8 +1568,12 @@ def shoko_forget_moved(old_paths):
                 print(f"[WARN] Shoko: could not forget stale record {fid}: {ex}")
     if removed:
         try:
-            for fo in http_pool.shoko_req("GET", "/api/v3/ImportFolder", timeout=20) or []:
-                http_pool.shoko_req("GET", f"/api/v3/ImportFolder/{int(fo['ID'])}/Scan", timeout=30)
+            try:   # newer Shoko calls import folders 'managed folders'
+                base, folders = "ManagedFolder", http_pool.shoko_req("GET", "/api/v3/ManagedFolder", timeout=20) or []
+            except Exception:
+                base, folders = "ImportFolder", http_pool.shoko_req("GET", "/api/v3/ImportFolder", timeout=20) or []
+            for fo in folders:
+                http_pool.shoko_req("GET", f"/api/v3/{base}/{int(fo['ID'])}/Scan", timeout=30)
         except Exception as ex:
             print(f"[WARN] Shoko rescan after cleanup: {ex}")
     return removed
