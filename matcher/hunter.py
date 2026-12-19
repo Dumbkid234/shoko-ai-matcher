@@ -19,8 +19,8 @@ import urllib.parse
 
 from . import audit, clients, config, db, http_pool, llm_agent, mappings, parser
 
-SEARCH_BUDGET = 20            # Prowlarr searches per run (each one queries every enabled indexer)
-MIN_HOURS_BETWEEN_RUNS = 6
+SEARCH_BUDGET = 60            # Prowlarr searches per run (each one queries every enabled indexer)
+MIN_HOURS_BETWEEN_RUNS = 4
 PUSH_TRIES = 3                # releases offered per wanted item, best first, until one is accepted
 MAX_PUSHES = 40               # releases sent per run at most
 _DAY = 86400
@@ -210,7 +210,48 @@ def _language_gated(arr, profile_id):
     return _GATED[key]
 
 
-FALLBACK_SEARCHES = 12        # Sonarr/Radarr interactive searches per run for next-best releases (each hits every indexer)
+FALLBACK_SEARCHES = 24        # Sonarr/Radarr interactive searches per run for next-best releases (each hits every indexer)
+
+
+_RE_OVERRIDABLE = _re.compile(r"unable to identify|unknown series|not in the series|wrong season|custom formats?.*below|"
+                              r"is smaller than minimum|episode wasn't|not wanted in season|unknown episode", _re.I)
+
+
+def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id=None):
+    """Sonarr's own search for one special (S00), then a grab onto that episode of the one release named for it:
+    its title matches this special and no other special of the show, it is alive, not foreign-only, not a bundle,
+    and Sonarr refused it only for numbering, mapping or score. -> release title or None"""
+    res = http_pool.arr_req("sonarr", "GET", f"/api/v3/release?episodeId={int(ep['id'])}", timeout=240) or []
+    best = None
+    for r in res:
+        t = r.get("title") or ""
+        if not t or not _alive(r) or _foreign_only(t) or _bundle(t) or _RE_SUBS_ONLY.search(t):
+            continue
+        rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+        if any(not _RE_OVERRIDABLE.search(x or "") for x in rej):
+            continue   # blocklisted, wrong quality, language...: still out
+        if int(r.get("customFormatScore") or 0) < 0:
+            pen = {x.lower() for x in _penalised_formats(r, profile_id)} if profile_id else {"?"}
+            if not pen or not pen <= _LAST_RESORT_PENALTIES:
+                continue   # a format you penalise (foreign subs, raws): only AV1 / low-quality groups as a last resort
+        named = parser.norm_title(show_title) and parser.norm_title(show_title) in parser.norm_title(t)
+        if not _special_match(t, ep, bool(named), show_title):
+            continue
+        if sum(1 for sp in specials if _special_match(t, sp, bool(named), show_title)) != 1:
+            continue   # names several specials: a pack or ambiguous
+        mapped = int(r.get("mappedSeriesId") or 0)
+        if mapped and mapped != int(sid):
+            continue
+        key = (t in prowlarr_titles, int(r.get("customFormatScore") or 0) >= 0, int(r.get("qualityWeight") or 0), int(r.get("seeders") or 0))
+        if best is None or key > best[0]:
+            best = (key, r)
+    if not best:
+        return None
+    r = best[1]
+    http_pool.arr_req("sonarr", "POST", "/api/v3/release", payload={
+        "guid": r.get("guid"), "indexerId": r.get("indexerId") or 0, "shouldOverride": True, "seriesId": int(sid),
+        "episodeIds": [int(ep["id"])], "quality": r.get("quality"), "languages": r.get("languages") or []}, timeout=60)
+    return r.get("title")
 
 
 def _next_best(arr, query, want, season=None):
@@ -286,7 +327,7 @@ def _covers(rel_title, ep):
 
 
 _RE_REGULAR_EP = _re.compile(r"\bS0*[1-9]\d?E\d{1,4}\b", _re.I)
-SPECIAL_QUERIES = 3           # specials searched by their own title, per series per run
+SPECIAL_QUERIES = 5           # specials searched by their own title, per series per run
 
 
 def _special_words(ep, show_title=""):
@@ -737,6 +778,20 @@ def _sonarr_wanted():
     return items
 
 
+_RE_AUX_POST = _re.compile(r"\.(?:ass|srt|ssa|sup|idx|sub|nfo|par2|sfv|nzb|txt|jpe?g|png)\b[\"')\]]*\s*(?:yEnc)?\s*$|\[\d+/\d+\]\s*-\s*\"[^\"]*\.(?:ass|srt|ssa|sup|nfo|par2|sfv)\"", _re.I)
+_RE_PROMO = _re.compile(r"\b(?:trailers?|teasers?|gag\s*sub|PV\d*|CM\d*|promo(?:tional)?\s+video|preview)\b", _re.I)
+
+
+def _not_a_video(t, wanted_titles=""):
+    """Releases that are no episode at all: a usenet post of one subtitle file ('[DmonHiro] Dr.Stone - Stone Wars
+    [1/9] - "00 - Eve Of The Battle.ass"'), a disc image Sonarr can't import ('...Take.Off.S01.1080p.JPN.Blu-ray.AVC.
+    LPCM': 108 GB), or a trailer / joke-subbed promo ('Grandizer vs Great Mazinger (Trailer, Gag Sub)') unless the
+    wanted special itself is a trailer or PV. -> bool"""
+    if _RE_AUX_POST.search(t or "") or _RE_DISC.search(t or ""):
+        return True
+    return bool(_RE_PROMO.search(t or "")) and not _RE_PROMO.search(wanted_titles or "")
+
+
 def hunt_sonarr(budget, now, report):
     queued = set()
     try:
@@ -797,15 +852,23 @@ def hunt_sonarr(budget, now, report):
                     names = names + [qn]
                 except Exception as ex:
                     report["errors"].append(f"Prowlarr search '{qn}': {str(ex)[:80]}")
-        seen, mine, usable = set(), [], []
+        seen, mine, usable, other_show = set(), [], [], set()
+        sp_titles = " ".join(str(e.get("title") or "") for _, e in eps)
         for r in results:
             t = r.get("title") or ""
             if not t or t in seen or not (r.get("downloadUrl") or r.get("magnetUrl")) or _RE_SUBS_ONLY.search(t):
                 continue
             seen.add(t)
+            if _not_a_video(t, sp_titles):
+                continue
             usable.append(r)
             if (audit.release_title_score(t, tgt) or 0) >= 0.5:
                 mine.append(r)
+                if _named_for_another(t, series) or _other_anime(t, series):
+                    # another anime of the franchise ('Getter.Robo.Arc.-.S01E13' for 1974 Getter Robo S01E13): never
+                    # a regular episode of this show. Specials keep it: crossovers are their own AniDB entries
+                    # ('Great Mazinger vs. Getter Robo' is Getter Robo S00E02)
+                    other_show.add(id(r))
         mine_ids = {id(r) for r in mine}
         specials = []
         if any(e.get("seasonNumber") == 0 for _, e in eps):
@@ -831,7 +894,7 @@ def hunt_sonarr(budget, now, report):
                             and sum(1 for sp in specials if _special_match(r["title"], sp, id(r) in mine_ids, title)) == 1}
                 pool = [r for r in mine if _covers(r["title"], ep)] + [r for r in usable if id(r) in by_title]
             else:
-                pool = [r for r in mine if _covers(r["title"], ep)]
+                pool = [r for r in mine if _covers(r["title"], ep) and id(r) not in other_show]
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
                            key=lambda r: _rank(r, seadex), reverse=True)
             pushed, why, sent_title = None, "nothing found on your indexers", ""
@@ -907,6 +970,19 @@ def hunt_sonarr(budget, now, report):
                             if e2["id"] != ep["id"]:
                                 covered.add(int(e2["id"]))
                                 _log(f"sonarr:ep:{e2['id']}", label, now, pushed, "covered by the next-best season pack sent for " + label)
+            if (special and not pushed and kind == "missing" and (cands or by_title) and report["fallback_left"] > 0
+                    and not config.HUNT_DRY_RUN and db.get_setting("hunt_fallback", "true").lower() == "true"
+                    and not _language_gated("sonarr", series.get("qualityProfileId"))):
+                # a special named by its own title that Sonarr can't number: Sonarr's own search for the episode
+                # finds it too, and it is grabbed onto this episode (what was done by hand for the specials gap)
+                report["fallback_left"] -= 1
+                try:
+                    got = _special_override(sid, ep, specials, title, {r["title"] for r in pool}, series.get("qualityProfileId"))
+                except Exception as ex:
+                    got, why = None, why + f" | special override failed: {str(ex)[:80]}"
+                if got:
+                    sent_title, pushed = got, got
+                    why = "a special Sonarr couldn't number, found by its own title and grabbed onto this episode"
             if cands and not tries and not pushed:
                 why = f"{len(cands)} release(s) found, but Sonarr maps none of them to this episode"
             if config.HUNT_DRY_RUN and not pushed:
@@ -1288,7 +1364,10 @@ def fill_missing(now, report):
                 sev = ""
             return sev != "blatant"
         packs = sorted((r for r in mine if r.get("fullSeason")), key=_any_rank, reverse=True)
-        pack = next((r for r in packs[:5] if guard_ok(r, set(missing))), None)
+        # the best pack that fits what this run may still download: Mazinger Z's 195 GB BD remux pack was picked and
+        # then skipped as too large every run, while a 47 GB 1080p pack of the same 92 episodes sat next to it
+        fits = [r for r in packs if int(r.get("size") or 0) / 1e9 <= gb_left] or packs
+        pack = next((r for r in fits[:5] if guard_ok(r, set(missing))), None)
         picks, why = [], ""
         if pack and len(missing) >= 0.5 * size_sn:
             picks, why = [(pack, None)], "season pack"
