@@ -183,6 +183,7 @@ def queue_watcher_loop():
                         and time.time() - int(db.get_setting("hunt_last_run", "0") or 0) >= hunter.MIN_HOURS_BETWEEN_RUNS * 3600
                         and (jobs._running or {}).get("key") != "hunt"):
                     jobs.submit("hunt", "Release Hunter: missing episodes & movies", hunter.run)
+                engine.sweep_pending_tier1()
                 # open Arr Guard findings get the automatic fixes within the hour, not at the next 6-hour scan
                 # (Saint Seiya's two misplaced episodes waited hours for a remap the guard was sure of)
                 global _GUARD_LAST

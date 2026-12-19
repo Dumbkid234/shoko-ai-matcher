@@ -1098,10 +1098,39 @@ def _apply_undo_memory(fid, match):
     return match
 
 
+def sweep_pending_tier1():
+    """Pending proposals the auto rule now covers (deterministic 98%+, early streaming drops included) are linked
+    without waiting for a rescan. Never one you undid before. -> number linked"""
+    if db.get_setting("auto_approve_tier1", "true").lower() != "true":
+        return 0
+    with db.db_conn() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM proposals WHERE status='pending' AND confidence >= 98 "
+                                           "AND COALESCE(meta_flag,'') IN ('', 'early_release')").fetchall()]
+    done, used = 0, set()
+    for r in rows:
+        if r.get("source") not in config.TIER1_SOURCES:
+            continue
+        try:
+            eids = [int(x) for x in json.loads(r.get("episode_ids_json") or "[]")] or ([int(r["episode_id"])] if r.get("episode_id") else [])
+        except Exception:
+            continue
+        m = {"source": r["source"], "confidence": r["confidence"], "meta_flag": r.get("meta_flag") or "", "episode_ids": eids,
+             "series_id": r.get("series_id"), "series_name": r.get("series_name") or "", "episode_label": r.get("episode_label") or ""}
+        st, src, ok = _maybe_auto_approve(int(r["file_id"]), m, True, used, None)
+        if ok:
+            with db.db_conn() as c:
+                c.execute("UPDATE proposals SET status=?, source=?, updated_at=CURRENT_TIMESTAMP WHERE file_id=?", (st, src, int(r["file_id"])))
+            done += 1
+    return done
+
+
 def _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache):
+    # An early streaming drop (CR/AMZN a week before TVDB's date) matched deterministically at 98%+ by episode number
+    # and air date, or by a unique episode title, is linked like any other: these sat in Pending a day each
+    # (Marronnier S01E12, A Tale of the Secret Saint S01E13). A wrong guess still shows up when AniDB hashes it.
     row_status, row_source = "pending", match["source"]
     eids = match.get("episode_ids") or []
-    if auto_tier1 and row_source in config.TIER1_SOURCES and match["confidence"] >= 98 and not (match.get("meta_flag") or "") and eids and not any(e in used_eids_batch for e in eids):
+    if auto_tier1 and row_source in config.TIER1_SOURCES and match["confidence"] >= 98 and (match.get("meta_flag") or "") in ("", "early_release") and eids and not any(e in used_eids_batch for e in eids):
         try:
             http_pool.shoko_req("POST", f"/api/v3/File/{fid}/Link", payload={"EpisodeIDs": eids})
             used_eids_batch.update(eids)
