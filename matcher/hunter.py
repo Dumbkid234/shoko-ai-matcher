@@ -500,6 +500,15 @@ def _owned_by_date(show, e):
         aids = mappings.MAPPINGS.lookup(tvdb_id=show["tvdbId"], media_type="show")[:8]
     except Exception:
         return None
+    try:
+        # a crossover film is its own AniDB entry, mapped to neither show ('Lupin The 3rd vs. Cat's Eye' was grabbed
+        # for Cat's Eye S00E03 while Lupin III S00E52 already held the remux): the special's own title finds it
+        from . import animedb
+        for h in animedb.lookup_title(e.get("title") or "", limit=6):
+            if h.get("anidb_id") and h.get("year") and abs(int(h["year"]) - day.year) <= 1 and int(h["anidb_id"]) not in aids:
+                aids = list(aids) + [int(h["anidb_id"])]
+    except Exception:
+        pass
     found = []
     for aid in aids:
         def _eps(aid=aid):
