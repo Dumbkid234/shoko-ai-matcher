@@ -322,7 +322,7 @@ def shoko_release_pass(dry=False):
                         if l is fits[0][0] or audit.users_own_file("sonarr", h["arr_file_id"]):
                             continue
                         if not dry:
-                            audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False, unmonitor=False)
+                            audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=True, blocklist=False, unmonitor=False)   # its real episode is still wanted (Bakuman S01E03)
                         removed += 1
                         lines.append(f"Same file in two Sonarr slots: removed it from {os.path.basename(l.get('RelativePath') or '')[:90]} "
                                      f"(it is '{ep_title[:50]}', kept in {os.path.basename(fits[0][0].get('RelativePath') or '')[:60]})")
