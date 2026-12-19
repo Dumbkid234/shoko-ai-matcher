@@ -208,6 +208,23 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
         if src_ids.get(k) and (target_ids or {}).get(k) and str(src_ids[k]).lower() != str(target_ids[k]).lower():
             blatant.append(f"Release tag {k}={src_ids[k]} contradicts {arr_type} {k}={target_ids[k]}")
 
+    # 1b. The release is named for ANOTHER anime: its show name is the main title of an anime from another year,
+    # none of them the target's or its episodes' years ('Saint.Seiya.Omega.S02' (2012) grabbed for Saint Seiya S02,
+    # the 1988 Asgard arc). Regular episodes only: specials can be crossovers with their own AniDB entry.
+    if arr_type == "sonarr" and eps and all(int(e.get("season") or 0) > 0 for e in eps):
+        try:
+            # the show name ends at a season tag ('Saint Seiya Omega S02 MULTi' -> 'Saint Seiya Omega')
+            nt = parser.norm_title(re.split(r"\b(?:S\d{1,2}|Season\s*\d+)\b", parsed.get("title") or "", maxsplit=1, flags=re.I)[0])
+            hits = [h for h in animedb.lookup_title(nt, limit=12) if parser.norm_title(h.get("title") or "") == nt and h.get("year")]
+            years = {int(target_year or 0)} | {int(str(e.get("air_date") or "0")[:4] or 0) for e in eps}
+            years.discard(0)
+            tnorm = {parser.norm_title(target_title or "")}   # aliases may name a later season's anime: years decide
+            if hits and years and nt not in tnorm and not any(abs(int(h["year"]) - y) <= 1 for h in hits for y in years):
+                blatant.append(f"Release is named for another anime: '{hits[0]['title']}' ({hits[0]['year']}), not "
+                               f"{target_title} episodes from {min(years)}")
+        except Exception:
+            pass
+
     # 2. Extra / Junk / OVA keywords on non-batch grabs
     if not is_batch:
         mj = parser._RE_SOURCE_JUNK.search(rel)
