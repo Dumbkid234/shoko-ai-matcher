@@ -213,7 +213,8 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
     # the 1988 Asgard arc). Regular episodes only: specials can be crossovers with their own AniDB entry.
     if arr_type == "sonarr" and eps and all(int(e.get("season") or 0) > 0 for e in eps):
         try:
-            nt = parser.norm_title(re.sub(r"\b(?:S\d{1,2}|Season\s*\d+)\b", " ", parsed.get("title") or "", flags=re.I))
+            # the show name ends at a season tag ('Saint Seiya Omega S02 MULTi' -> 'Saint Seiya Omega')
+            nt = parser.norm_title(re.split(r"\b(?:S\d{1,2}|Season\s*\d+)\b", parsed.get("title") or "", maxsplit=1, flags=re.I)[0])
             hits = [h for h in animedb.lookup_title(nt, limit=12) if parser.norm_title(h.get("title") or "") == nt and h.get("year")]
             years = {int(target_year or 0)} | {int(str(e.get("air_date") or "0")[:4] or 0) for e in eps}
             years.discard(0)
