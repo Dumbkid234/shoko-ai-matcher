@@ -285,6 +285,22 @@ def shoko_release_pass(dry=False):
                     return bool(ns) and any(parser.titles_genuinely_match(n, slot) or (len(ns) >= 8 and ns in parser.norm_title(n))
                                             for n in names if n)
                 fits = [(l, h) for l, h in sonarr if any(fits_name(str(x.get("title") or "")) for x in h.get("episodes") or [])]
+                tvdb_eps = {int(x) for x in ((e.get("IDs") or {}).get("TvDB") or []) if x}
+                if len(fits) != 1 and tvdb_eps:
+                    # or by the episode's TVDB id, which Shoko links: Bakuman 'Yay and Nay' is TVDB's S01E25 'Yes and
+                    # No', not S01E03 'Parent and Child' (titles differ between AniDB and TVDB)
+                    def tvdb_of(h):
+                        out = set()
+                        for x in h.get("episodes") or []:
+                            try:
+                                full = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode/{int(x.get('id'))}", timeout=20) or {}
+                                out.add(int(full.get("tvdbId") or 0))
+                            except Exception:
+                                pass
+                        return out
+                    by_id = [(l, h) for l, h in sonarr if tvdb_of(h) & tvdb_eps]
+                    if len(by_id) == 1:
+                        fits = by_id
                 if len(fits) != 1:
                     # or by length: the slot whose runtime is the file's (a 92-minute film is not a 3-minute preview)
                     try:
