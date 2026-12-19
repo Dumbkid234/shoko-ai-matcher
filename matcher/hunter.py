@@ -2346,7 +2346,9 @@ def decide_stalled_queue():
                 why = f"blocked at import for {int(hrs)} h and the grab guard flagged it as the wrong release"
             elif state == "failedPending" or status == "failed":
                 why = f"download failed ({msgs[:120] or status})"
-            elif state == "downloading" and r0.get("trackedDownloadStatus") == "warning" and hrs >= STALL_HOURS:
+            elif state == "downloading" and hrs >= STALL_HOURS and (r0.get("trackedDownloadStatus") == "warning" or status == "warning"):
+                # the client's own warning counts too: Sonarr kept trackedDownloadStatus 'ok' for a qBittorrent torrent
+                # 'stalled with no connections' for a day (Grendizer 03 from Johnny-englishsubs)
                 why = f"stalled for {int(hrs)} h ({msgs[:120] or 'warning'})"
             elif state == "downloading" and hrs >= SLOW_DAYS * 24 and float(r0.get("sizeleft") or 0) > 0:
                 why = f"still downloading after {int(hrs / 24)} days"
