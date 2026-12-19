@@ -2407,6 +2407,7 @@ def resolve_film_duplicates(dry=False):
                 out.append((label, f"Radarr keeps it (score {r_cf} vs {s_cf}, {r_res}p vs {s_res}p)"))
                 if not dry:
                     http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(e["id"])], "monitored": False}, timeout=30)
+                    audit._record_delete("sonarr", int(ef["id"]), None, f"{label}: Radarr's copy is at least as good")
                     http_pool.arr_req("sonarr", "DELETE", f"/api/v3/episodefile/{int(ef['id'])}", timeout=60)
                     config.diag_log("FILMS", f"{label}: removed Sonarr's copy, Radarr's is at least as good (score {r_cf} vs {s_cf}, {r_res}p vs {s_res}p)")
             else:
@@ -2443,6 +2444,7 @@ def resolve_cross_app_duplicates():
                if e.get("episodeFileId") == ef[0]["id"]]
         if eps:
             http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [e["id"] for e in eps], "monitored": False}, timeout=30)
+        audit._record_delete("sonarr", int(ef[0]["id"]), None, "the same file as Radarr's")
         http_pool.arr_req("sonarr", "DELETE", f"/api/v3/episodefile/{int(ef[0]['id'])}", timeout=60)
         config.diag_log("DUPLICATES", f"'{rel.rsplit('/', 1)[-1]}' was the same file as Radarr's "
                                       f"'{movie[0]['RelativePath'].strip('/').split('/', 1)[0]}': removed Sonarr's copy and unmonitored its special")

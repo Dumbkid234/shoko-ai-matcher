@@ -539,10 +539,37 @@ def users_own_file(arr_type, arr_file_id):
     return False
 
 
+def _record_delete(arr_type, fid, audit_key, why=""):
+    """Every file this app deletes is written down with its path and the caller, so 'who deleted this?' always has
+    an answer (Gundam ZZ's two Frag specials: Sonarr only says 'Manual', and the app's own log was gone after a
+    restart). Kept 90 days."""
+    try:
+        import inspect
+        caller = " < ".join(f.function for f in inspect.stack()[2:5])
+        path = ""
+        try:
+            ef = http_pool.arr_req(arr_type, "GET", f"/api/v3/{'episodefile' if arr_type == 'sonarr' else 'moviefile'}/{int(fid)}", timeout=15) or {}
+            path = str(ef.get("path") or ef.get("relativePath") or "")
+        except Exception:
+            pass
+        reason = why
+        if audit_key and not reason:
+            with db.db_conn() as c:
+                r = c.execute("SELECT reason FROM arr_audits WHERE audit_key=?", (audit_key,)).fetchone()
+                reason = (r["reason"] if r else "") or ""
+        with db.db_conn() as c:
+            c.execute("CREATE TABLE IF NOT EXISTS delete_log (ts INTEGER, arr TEXT, file_id INTEGER, path TEXT, caller TEXT, reason TEXT)")
+            c.execute("INSERT INTO delete_log VALUES (?,?,?,?,?,?)", (int(time.time()), arr_type, int(fid), path, caller, (reason or "")[:500]))
+            c.execute("DELETE FROM delete_log WHERE ts < ?", (int(time.time()) - 90 * 86400,))
+    except Exception as ex:
+        print(f"[WARN] delete log: {ex}")
+
+
 def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=False, blocklist=True, unmonitor=False):
     if not arr_file_id:
         raise RuntimeError("No episodeFileId / movieFileId recorded on this audit row")
     fid = int(arr_file_id)
+    _record_delete(arr_type, fid, audit_key)
     ep_ids, parent_id, file_bn, was_monitored = [], None, "", []
     # Already gone (Auto-Guard, Sonarr or a person removed it since the plan was made): nothing to delete, close the alert
     try:
