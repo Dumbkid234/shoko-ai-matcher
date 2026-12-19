@@ -2686,7 +2686,10 @@ def _both_copies_proven(row):
     if not m or "Two different slots hold" not in (row.get("reason") or "") or not row.get("shoko_file_id"):
         return False
     try:
-        return all(evidence._link_source(int(f)) == "anidb_hash" for f in (m.group(1), row["shoko_file_id"]))
+        # the copy that goes must be tied by AniDB's hash; the one kept may also be your own manual link (you said
+        # which episode it is: the Lupin III S00E52 remux of 'Lupin the 3rd vs. Cat's Eye')
+        return (evidence._link_source(int(row["shoko_file_id"])) == "anidb_hash"
+                and evidence._link_source(int(m.group(1))) in ("anidb_hash", "manual"))
     except Exception:
         return False
 
