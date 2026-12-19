@@ -792,6 +792,17 @@ def _not_a_video(t, wanted_titles=""):
     return bool(_RE_PROMO.search(t or "")) and not _RE_PROMO.search(wanted_titles or "")
 
 
+def _fit_release(t, series, sn, years=()):
+    """Sonarr's mapping alone isn't enough for a next-best grab: 'Saint.Seiya.Omega.S02.MULTi' (2012, French) was
+    mapped to Saint Seiya S02 (the 1988 Asgard arc). The release must not be named for another anime, another
+    anime of the franchise for a regular season, made only for other-language viewers, or no episode at all."""
+    if _not_a_video(t) or _foreign_only(t) or _bundle(t):
+        return False
+    if sn and sn > 0 and (_named_for_another(t, series, years) or _other_anime(t, series, sn)):
+        return False
+    return True
+
+
 def hunt_sonarr(budget, now, report):
     queued = set()
     try:
@@ -953,12 +964,15 @@ def hunt_sonarr(budget, now, report):
                 report["fallback_left"] -= 1
                 try:
                     if season_mode:
+                        sn_years = {int(str(e2.get("airDate") or "0")[:4] or 0) for _, e2 in eps if e2["seasonNumber"] == sn}
                         got = _next_best("sonarr", f"seriesId={sid}&seasonNumber={sn}",
-                                         lambda r: r.get("fullSeason") and r.get("mappedSeasonNumber") == sn and int(r.get("mappedSeriesId") or 0) == sid)
+                                         lambda r: r.get("fullSeason") and r.get("mappedSeasonNumber") == sn and int(r.get("mappedSeriesId") or 0) == sid
+                                         and _fit_release(r.get("title") or "", series, sn, sn_years))
                     else:
                         got = _next_best("sonarr", f"episodeId={ep['id']}",
                                          lambda r: int(r.get("mappedSeriesId") or 0) == sid and not r.get("fullSeason")
-                                         and ep["episodeNumber"] in (r.get("mappedEpisodeNumbers") or []) and r.get("mappedSeasonNumber") == sn)
+                                         and ep["episodeNumber"] in (r.get("mappedEpisodeNumbers") or []) and r.get("mappedSeasonNumber") == sn
+                                         and _fit_release(r.get("title") or "", series, sn, {int(str(ep.get("airDate") or "0")[:4] or 0)}))
                 except Exception as ex:
                     got, why = None, why + f" | next-best search failed: {str(ex)[:80]}"
                 if got:
@@ -1660,7 +1674,12 @@ def run(force=False):
     msg = (f"Release Hunter: searched {len(report['searched'])} show(s)/movie(s), sent {len(report['sent'])} release(s)"
            + (f", {len(report['errors'])} error(s)" if report["errors"] else ""))
     config.diag_log("HUNT", msg + (" | sent: " + " | ".join(report["sent"][:10]) if report["sent"] else ""))
-    db.set_setting("hunt_last_report", json.dumps({k: v for k, v in report.items() if k not in ("audit", "fallback_left")}, ensure_ascii=False)[:20000])
+    # trimmed list by list, so the stored report stays valid JSON however big a run is
+    keep = {k: v for k, v in report.items() if k not in ("audit", "fallback_left")}
+    for k in ("missed", "searched", "sent"):
+        if isinstance(keep.get(k), list) and len(json.dumps(keep, ensure_ascii=False)) > 20000:
+            keep[k] = [str(x)[:200] for x in keep[k][:60]] + ([f"... {len(keep[k]) - 60} more"] if len(keep[k]) > 60 else [])
+    db.set_setting("hunt_last_report", json.dumps(keep, ensure_ascii=False)[:60000])
     if report.get("audit"):
         try:
             with open("/tmp/hunt_audit.json", "w") as fh:
