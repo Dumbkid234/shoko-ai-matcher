@@ -40,13 +40,29 @@ def _prowlarr_search(query, movie=False):
     return res if isinstance(res, list) else []
 
 
+def _failed_since(key, since):
+    """Sonarr logged a failed download for this episode after we sent one. -> bool"""
+    m = _re.match(r"sonarr:ep:(\d+)$", key or "")
+    if not m:
+        return False
+    try:
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?episodeId={int(m.group(1))}&pageSize=20", timeout=30) or {}
+    except Exception:
+        return False
+    cut = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since))
+    return any(x.get("eventType") == "downloadFailed" and str(x.get("date") or "") >= cut
+               for x in (h.get("records", []) if isinstance(h, dict) else h))
+
+
 def _due(key, now):
     with db.db_conn() as c:
         r = c.execute("SELECT * FROM hunt_log WHERE item_key=?", (key,)).fetchone()
     if not r:
         return True
     if r["pushed_at"] and now - int(r["pushed_at"]) < 3 * _DAY:
-        return False
+        # waiting for what was sent, unless the download failed (incomplete on usenet: 'Repair failed, not enough
+        # repair blocks'); Sonarr blocklisted that copy, so another can be looked for now
+        return _failed_since(key, int(r["pushed_at"]))
     return now - int(r["last_hunt"] or 0) >= _DAY * (2 ** min(int(r["misses"] or 0), 3))
 
 
