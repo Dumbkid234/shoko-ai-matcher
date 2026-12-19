@@ -852,7 +852,7 @@ def hunt_sonarr(budget, now, report):
                     names = names + [qn]
                 except Exception as ex:
                     report["errors"].append(f"Prowlarr search '{qn}': {str(ex)[:80]}")
-        seen, mine, usable = set(), [], []
+        seen, mine, usable, other_show = set(), [], [], set()
         sp_titles = " ".join(str(e.get("title") or "") for _, e in eps)
         for r in results:
             t = r.get("title") or ""
@@ -862,8 +862,13 @@ def hunt_sonarr(budget, now, report):
             if _not_a_video(t, sp_titles):
                 continue
             usable.append(r)
-            if (audit.release_title_score(t, tgt) or 0) >= 0.5 and not _named_for_another(t, series) and not _other_anime(t, series):
+            if (audit.release_title_score(t, tgt) or 0) >= 0.5:
                 mine.append(r)
+                if _named_for_another(t, series) or _other_anime(t, series):
+                    # another anime of the franchise ('Getter.Robo.Arc.-.S01E13' for 1974 Getter Robo S01E13): never
+                    # a regular episode of this show. Specials keep it: crossovers are their own AniDB entries
+                    # ('Great Mazinger vs. Getter Robo' is Getter Robo S00E02)
+                    other_show.add(id(r))
         mine_ids = {id(r) for r in mine}
         specials = []
         if any(e.get("seasonNumber") == 0 for _, e in eps):
@@ -889,7 +894,7 @@ def hunt_sonarr(budget, now, report):
                             and sum(1 for sp in specials if _special_match(r["title"], sp, id(r) in mine_ids, title)) == 1}
                 pool = [r for r in mine if _covers(r["title"], ep)] + [r for r in usable if id(r) in by_title]
             else:
-                pool = [r for r in mine if _covers(r["title"], ep)]
+                pool = [r for r in mine if _covers(r["title"], ep) and id(r) not in other_show]
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
                            key=lambda r: _rank(r, seadex), reverse=True)
             pushed, why, sent_title = None, "nothing found on your indexers", ""

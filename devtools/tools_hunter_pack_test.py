@@ -58,7 +58,19 @@ FOREIGN = [("Goldorak.S01E70.MULTi.1080p.WEBRip.DD2.0.x265-[BATGirl]", True), ("
            ("Macross [DUAL] [BD 1080p] [Leg: Shin Seiki Animes]", True), ("Show.S01.MULTi.1080p.BluRay.x264-ENGLiSH", False),
            ("[Erai-raws] Show - 01 [1080p][Multiple Subtitle]", False), ("Show S01 VOSTFR 1080p", True), ("Show.S01.TRUEFRENCH.720p", True)]
 
+NOT_VIDEO = [('[DmonHiro] Dr.Stone - Stone Wars (BD, 720p) [1/9] - "00 - Eve Of The Battle.ass"', "Eve of the Battle", True),
+             ("Strike.Witches.501st.JOINT.FIGHTER.WING.Take.Off.S01.1080p.JPN.Blu-ray.AVC.LPCM.2.0-NAN0", "", True),
+             ("[Project Z Scans, Cornpone Flicks] Mazinger Z - Grandizer vs Great Mazinger (Trailer, Gag Sub)", "Grendizer vs Great Mazinger", True),
+             ("[Erai-raws] Given - Uragawa no Sonzai [1080p][Multiple Subtitle][36E2EAA7]", "Uragawa no Sonzai", False),
+             ("Slam.Dunk.S00.Bluray.EAC3.2.0.1080p.x265-iVy", "", False),
+             ("[hchcsen] Show S01 [BD Remux 1080p AVC FLAC]", "", False),
+             ("Show PV 1", "PV Collection", False)]
+
 fail = 0
+for t, wanted, want in NOT_VIDEO:
+    if hunter._not_a_video(t, wanted) != want:
+        fail += 1
+        print("FAIL not-video", t)
 for t, want in FOREIGN:
     if hunter._foreign_only(t) != want:
         fail += 1
@@ -74,4 +86,4 @@ for r, sn, all_eps, want in SINGLES:
     if got != want:
         fail += 1
         print("FAIL single", r["title"], sn, got)
-print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN)} cases, failures: {fail}")
+print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO)} cases, failures: {fail}")
