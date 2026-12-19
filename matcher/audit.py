@@ -1540,6 +1540,41 @@ def _untrack_finished_downloads(sid, series_title):
     return n
 
 
+def shoko_forget_moved(old_paths):
+    """For files moved on disk: Shoko's records that still point only at the old location (gone now) are removed
+    (the record, never a file), and the import folders are rescanned so Shoko hashes the files at their new paths
+    and links them again. -> number of records removed"""
+    removed, seen = 0, set()
+    for p in old_paths:
+        name = os.path.basename(p or "")
+        if not name:
+            continue
+        try:
+            r = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(name, safe='')}?includeAbsolutePaths=true", timeout=20)
+        except Exception:
+            continue
+        for f in (r.get("List", []) if isinstance(r, dict) else (r or [])):
+            fid = int(f.get("ID") or 0)
+            locs = f.get("Locations") or []
+            if not fid or fid in seen or not locs:
+                continue
+            if any(os.path.exists(l.get("AbsolutePath") or "") for l in locs) or not all(l.get("AbsolutePath") for l in locs):
+                continue   # still somewhere on disk (or paths unknown): left alone
+            seen.add(fid)
+            try:
+                http_pool.shoko_req("DELETE", f"/api/v3/File/{fid}?removeFiles=false&removeFolder=false", timeout=30)
+                removed += 1
+            except Exception as ex:
+                print(f"[WARN] Shoko: could not forget stale record {fid}: {ex}")
+    if removed:
+        try:
+            for fo in http_pool.shoko_req("GET", "/api/v3/ImportFolder", timeout=20) or []:
+                http_pool.shoko_req("GET", f"/api/v3/ImportFolder/{int(fo['ID'])}/Scan", timeout=30)
+        except Exception as ex:
+            print(f"[WARN] Shoko rescan after cleanup: {ex}")
+    return removed
+
+
 def execute_sonarr_remap(series_title, batch_ctx=None):
     if not config.audit_lock.acquire(blocking=False):
         return False, "Another audit/remap is already running"
@@ -1619,6 +1654,15 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
             http_pool.shoko_req("GET", "/api/v3/Action/RemoveMissingFiles/true", timeout=30)
         except Exception as sx:
             print(f"[WARN] Post-remap Shoko RemoveMissingFiles failed: {sx}")
+        # Shoko's own cleanup can fail (HTTP 500), and then it can't take the moved files in at their new paths
+        # ('UNIQUE constraint failed: VideoLocal.Hash': the old record still owns the hash). Forget each moved
+        # file's old record directly, then let Shoko rescan.
+        try:
+            n = shoko_forget_moved([j["src"] for j in journal])
+            if n:
+                print(f"[REMAP] Shoko: forgot {n} stale record(s) of moved files; rescanning")
+        except Exception as fx:
+            print(f"[WARN] Post-remap Shoko cleanup: {fx}")
 
         with db.db_conn() as c:
             c.executemany("UPDATE arr_audits SET status='remapped', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", [(x[3],) for x in staged])
