@@ -752,8 +752,16 @@ def hunt_sonarr(budget, now, report):
         if not _due(f"sonarr:ep:{ep['id']}", now):
             continue
         by_series.setdefault(int(ep["seriesId"]), []).append((kind, ep))
-    # oldest hunted first, so every series gets its turn
-    order = sorted(by_series, key=lambda sid: min(_last_hunt(f"sonarr:ep:{e['id']}") for _, e in by_series[sid]))
+    # a show whose sent download failed goes first (a copy is known to exist: The Tatami Galaxy's film waited a run
+    # behind never-hunted shows); then oldest hunted first, so every series gets its turn
+    def _retry(sid):
+        for _, e in by_series[sid]:
+            with db.db_conn() as c:
+                r = c.execute("SELECT pushed_at FROM hunt_log WHERE item_key=?", (f"sonarr:ep:{e['id']}",)).fetchone()
+            if r and r["pushed_at"] and now - int(r["pushed_at"]) < 3 * _DAY:
+                return True   # sent recently yet due again: its download failed
+        return False
+    order = sorted(by_series, key=lambda sid: (not _retry(sid), min(_last_hunt(f"sonarr:ep:{e['id']}") for _, e in by_series[sid])))
     lib = audit._sonarr_title_library()
     for sid in order:
         if budget <= 0:
