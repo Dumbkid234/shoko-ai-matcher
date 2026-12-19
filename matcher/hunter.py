@@ -778,6 +778,20 @@ def _sonarr_wanted():
     return items
 
 
+_RE_AUX_POST = _re.compile(r"\.(?:ass|srt|ssa|sup|idx|sub|nfo|par2|sfv|nzb|txt|jpe?g|png)\b[\"')\]]*\s*(?:yEnc)?\s*$|\[\d+/\d+\]\s*-\s*\"[^\"]*\.(?:ass|srt|ssa|sup|nfo|par2|sfv)\"", _re.I)
+_RE_PROMO = _re.compile(r"\b(?:trailers?|teasers?|gag\s*sub|PV\d*|CM\d*|promo(?:tional)?\s+video|preview)\b", _re.I)
+
+
+def _not_a_video(t, wanted_titles=""):
+    """Releases that are no episode at all: a usenet post of one subtitle file ('[DmonHiro] Dr.Stone - Stone Wars
+    [1/9] - "00 - Eve Of The Battle.ass"'), a disc image Sonarr can't import ('...Take.Off.S01.1080p.JPN.Blu-ray.AVC.
+    LPCM': 108 GB), or a trailer / joke-subbed promo ('Grandizer vs Great Mazinger (Trailer, Gag Sub)') unless the
+    wanted special itself is a trailer or PV. -> bool"""
+    if _RE_AUX_POST.search(t or "") or _RE_DISC.search(t or ""):
+        return True
+    return bool(_RE_PROMO.search(t or "")) and not _RE_PROMO.search(wanted_titles or "")
+
+
 def hunt_sonarr(budget, now, report):
     queued = set()
     try:
@@ -839,13 +853,16 @@ def hunt_sonarr(budget, now, report):
                 except Exception as ex:
                     report["errors"].append(f"Prowlarr search '{qn}': {str(ex)[:80]}")
         seen, mine, usable = set(), [], []
+        sp_titles = " ".join(str(e.get("title") or "") for _, e in eps)
         for r in results:
             t = r.get("title") or ""
             if not t or t in seen or not (r.get("downloadUrl") or r.get("magnetUrl")) or _RE_SUBS_ONLY.search(t):
                 continue
             seen.add(t)
+            if _not_a_video(t, sp_titles):
+                continue
             usable.append(r)
-            if (audit.release_title_score(t, tgt) or 0) >= 0.5:
+            if (audit.release_title_score(t, tgt) or 0) >= 0.5 and not _named_for_another(t, series) and not _other_anime(t, series):
                 mine.append(r)
         mine_ids = {id(r) for r in mine}
         specials = []
