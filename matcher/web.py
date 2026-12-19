@@ -150,6 +150,9 @@ def run_health_check():
     }
 
 
+_GUARD_LAST = 0.0
+
+
 def queue_watcher_loop():
     """Lightweight 2-minute watcher for stuck Manual Import downloads & missed bad grabs."""
     time.sleep(35)
@@ -180,6 +183,15 @@ def queue_watcher_loop():
                         and time.time() - int(db.get_setting("hunt_last_run", "0") or 0) >= hunter.MIN_HOURS_BETWEEN_RUNS * 3600
                         and (jobs._running or {}).get("key") != "hunt"):
                     jobs.submit("hunt", "Release Hunter: missing episodes & movies", hunter.run)
+                # open Arr Guard findings get the automatic fixes within the hour, not at the next 6-hour scan
+                # (Saint Seiya's two misplaced episodes waited hours for a remap the guard was sure of)
+                global _GUARD_LAST
+                if (db.get_setting("guard_auto", "false").lower() == "true" and time.time() - _GUARD_LAST >= 3600):
+                    with db.db_conn() as c:
+                        has_open = c.execute("SELECT 1 FROM arr_audits WHERE status='open' LIMIT 1").fetchone()
+                    if has_open:
+                        _GUARD_LAST = time.time()
+                        jobs.submit("guard_auto", "Arr Guard: automatic safe fixes", audit.auto_guard)
         except Exception as e:
             telemetry.record_error("queue_watcher", e)
             print(f"[WARN] Queue watcher error: {e}")
