@@ -59,6 +59,8 @@ def _due(key, now):
         r = c.execute("SELECT * FROM hunt_log WHERE item_key=?", (key,)).fetchone()
     if not r:
         return True
+    if str(r["result"] or "").startswith("deferred:"):
+        return True   # waited only for room in a run's download budget: next run
     if r["pushed_at"] and now - int(r["pushed_at"]) < 3 * _DAY:
         # waiting for what was sent, unless the download failed (incomplete on usenet: 'Repair failed, not enough
         # repair blocks'); Sonarr blocklisted that copy, so another can be looked for now
@@ -66,11 +68,11 @@ def _due(key, now):
     return now - int(r["last_hunt"] or 0) >= _DAY * (2 ** min(int(r["misses"] or 0), 3))
 
 
-def _log(key, label, now, pushed=None, result=""):
+def _log(key, label, now, pushed=None, result="", miss=True):
     with db.db_conn() as c:
         c.execute("INSERT INTO hunt_log (item_key, label, last_hunt, misses, pushed_title, pushed_at, result) VALUES (?,?,?,?,?,?,?) "
                   "ON CONFLICT(item_key) DO UPDATE SET label=excluded.label, last_hunt=excluded.last_hunt, "
-                  "misses=CASE WHEN excluded.pushed_title IS NULL THEN hunt_log.misses + 1 ELSE 0 END, "
+                  "misses=CASE WHEN excluded.pushed_title IS NOT NULL THEN 0 WHEN " + ("1" if miss else "0") + " THEN hunt_log.misses + 1 ELSE hunt_log.misses END, "
                   "pushed_title=COALESCE(excluded.pushed_title, hunt_log.pushed_title), pushed_at=COALESCE(excluded.pushed_at, hunt_log.pushed_at), "
                   "result=excluded.result",
                   (key, label, now, 0 if pushed else 1, pushed, now if pushed else None, result))
@@ -1356,9 +1358,14 @@ def fill_missing(now, report):
         seasons.setdefault((sid, int(ep["seasonNumber"])), []).append(ep)
     def files(sid):
         return int(((series[sid].get("statistics") or {}).get("episodeFileCount")) or 0)
+    def deferred(k):
+        with db.db_conn() as c:
+            r = c.execute("SELECT result FROM hunt_log WHERE item_key=?", (f"sonarr:fill:{k[0]}:{k[1]}",)).fetchone()
+        return bool(r and str(r["result"] or "").startswith("deferred:"))
     order = sorted((k for k in seasons if _due(f"sonarr:fill:{k[0]}:{k[1]}", now)),
-                   key=lambda k: (files(k[0]) > 0, -len(seasons[k]) / max(1, _season_size(*k))))
-    done, gb_left = 0, float(FILL_MAX_GB_PER_RUN)
+                   key=lambda k: (not deferred(k), files(k[0]) > 0, -len(seasons[k]) / max(1, _season_size(*k))))
+    done, gb_left = 0, _fill_budget_gb()
+    gb_run = gb_left
     for sid, sn in order:
         if done >= FILL_SEASONS_PER_RUN or gb_left <= 0:
             break
@@ -1407,8 +1414,20 @@ def fill_missing(now, report):
         packs = sorted((r for r in mine if r.get("fullSeason")), key=_any_rank, reverse=True)
         # the best pack that fits what this run may still download: Mazinger Z's 195 GB BD remux pack was picked and
         # then skipped as too large every run, while a 47 GB 1080p pack of the same 92 episodes sat next to it
-        fits = [r for r in packs if int(r.get("size") or 0) / 1e9 <= gb_left] or packs
-        pack = next((r for r in fits[:5] if guard_ok(r, set(missing))), None)
+        best = next((r for r in packs[:5] if guard_ok(r, set(missing))), None)
+        best_gb = int((best or {}).get("size") or 0) / 1e9
+        if best and best_gb > gb_left and best_gb <= gb_run and len(missing) >= 0.5 * size_sn:
+            # the best copy waits for the next run rather than settling for a worse one now: an 'any version' grab
+            # below your profile is never upgraded by Sonarr to a better copy that is ALSO below it (Mazinger Z's
+            # 195 GB BD remux vs a 47 GB encode), so the first pick is the one you keep
+            _log(key, label, now, None, f"deferred: best copy ({best_gb:.0f} GB) waits for room in the next run", miss=False)
+            report["missed"].append(f"{label}: deferred to the next run ({best_gb:.0f} GB)")
+            continue
+        if best and best_gb > gb_run:
+            # bigger than any run may take (the downloads drive is shared): the best one that fits
+            fits = [r for r in packs if int(r.get("size") or 0) / 1e9 <= gb_left]
+            best = next((r for r in fits[:5] if guard_ok(r, set(missing))), None)
+        pack = best
         picks, why = [], ""
         if pack and len(missing) >= 0.5 * size_sn:
             picks, why = [(pack, None)], "season pack"
@@ -1482,7 +1501,26 @@ def fill_missing(now, report):
                 _log(f"sonarr:ep:{e['id']}", label, now, sent[0], "covered by " + msg[:150])
             report["sent"].append(f"{label}: {msg}")
         else:
-            _log(key, label, now, None, f"usable release(s) too large for this run's {FILL_MAX_GB_PER_RUN} GB")
+            _log(key, label, now, None, f"deferred: usable release(s) wait for room in the next run's download budget", miss=False)
+
+
+FILL_FREE_RESERVE_GB = 400   # left free on the downloads drive (SABnzbd itself pauses below 260 GB)
+FILL_RUN_CAP_GB = 600         # at most per run, however much is free
+
+
+def _fill_budget_gb():
+    """What this run may download: the downloads drive's free space minus a reserve, capped per run. Free space
+    comes from Sonarr's own view of /downloads. -> GB"""
+    free = None
+    try:
+        for d in http_pool.arr_req("sonarr", "GET", "/api/v3/diskspace", timeout=30) or []:
+            if str(d.get("path") or "").rstrip("/") == "/downloads":
+                free = float(d.get("freeSpace") or 0) / 1e9
+    except Exception:
+        pass
+    if free is None:
+        return float(FILL_MAX_GB_PER_RUN)
+    return max(0.0, min(FILL_RUN_CAP_GB, free - FILL_FREE_RESERVE_GB))
 
 
 def _season_size(series_id, season):
