@@ -1271,7 +1271,11 @@ def _named_for_another(rel_title, ser, season_years=()):
     try:
         from . import animedb
         nt = _show_name(rel_title)
-        hits = [h for h in animedb.lookup_title(nt, limit=12) if parser.norm_title(h.get("title") or "") == nt and h.get("year")]
+        if not nt or nt == parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", ser.get("title") or "")):
+            return False
+        # any exact name of an entry counts, not only its main title: 'Mazinger Edition Z: The Impact!' is an English
+        # name of 'Shin Mazinger Shougeki! Z-hen' (2009), whose BD remux was grabbed as Mazinger Z (1972) S01E01-26
+        hits = [h for h in animedb.lookup_title(nt, limit=12) if h.get("year")]
     except Exception:
         return False
     years = {int(ser.get("year") or 0)} | {int(y) for y in season_years if y}
