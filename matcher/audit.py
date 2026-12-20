@@ -707,6 +707,7 @@ def handle_arr_grab_webhook(body):
         sev, rsn = evaluate_grab_rules("radarr", release_title, title, target_year=m.get("year"), target_ids={"tmdb_id": m.get("tmdbId"), "imdb_id": m.get("imdbId")}, movie_meta=m)
     elif body.get("series"):
         arr_type = "sonarr"
+        release_title = hunter_original_title(release_title)
         s = body["series"]
         title = s.get("title") or "Unknown Series"
         eps = [{"season": e.get("seasonNumber"), "episode": e.get("episodeNumber"), "absolute": e.get("absoluteEpisodeNumber"), "title": e.get("title"), "air_date": e.get("airDate") or (str(e.get("airDateUtc") or "")[:10] or None)} for e in (body.get("episodes") or [])]
@@ -837,6 +838,27 @@ def _primary_xrefs(eps):
     return full if full and len(full) < len(eps) else eps
 
 
+def hunter_original_title(rel):
+    """The name a release really has when the Hunter sent it to Sonarr under a cleaned-up one so Sonarr could number
+    it: '[Moxie] Overlord - S00E10 - BD Remux 1080p FLAC) [AB980564]' is '[Moxie] Overlord Movie 1 - The Undead King
+    (BD Remux 1080p FLAC) [AB980564]'. Judged by the cleaned name, the AI saw 'S00E10' and no film title and
+    called a correct grab wrong. -> the original name, or rel unchanged"""
+    rel = (rel or "").strip()
+    if not rel:
+        return rel
+    try:
+        with db.db_conn() as c:
+            r = c.execute("SELECT pushed_title FROM hunt_log WHERE pushed_title LIKE ? AND pushed_title LIKE ? ORDER BY pushed_at DESC LIMIT 1",
+                          (rel.replace("%", "") + "%", "%(released as: %")).fetchone()
+        if r:
+            m = re.search(r"\(released as: (.+)\)\s*$", r["pushed_title"] or "")
+            if m:
+                return m.group(1).strip()
+    except Exception:
+        pass
+    return rel
+
+
 def scan_arr_queues():
     """Stage 1 Queue Sweep: bad pre-rename grabs + stuck 'Manual Interaction Required' queue items."""
     auto_bl = db.get_setting("auto_blocklist_arr", "false").lower() == "true"
@@ -856,7 +878,7 @@ def scan_arr_queues():
 
             for _, group in by_dl.items():
                 r0 = group[0]
-                rel = r0.get("title") or ""
+                rel = hunter_original_title(r0.get("title") or "")
                 dl_id = str(r0.get("downloadId") or "")
                 tstate = str(r0.get("trackedDownloadState") or "").lower()
                 tstat = str(r0.get("trackedDownloadStatus") or "").lower()
