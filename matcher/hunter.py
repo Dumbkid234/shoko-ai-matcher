@@ -824,6 +824,20 @@ def _imported_titles(sid):
     return config.ttl_cached(f"imported_titles:{int(sid)}", 600, _load)
 
 
+_RE_S00 = _re.compile(r"\bS00E\d{1,3}\b|\b(?:special|OVA|OAD|ONA|movie|film|recap|picture\s+drama)\b", _re.I)
+
+
+def _special_release_ok(t, ep, specials, show_title):
+    """Sonarr's mapping of a release onto a special (S00) is trusted only when the release says it is one (S00E10,
+    'OVA', 'Special', 'Movie') or names this special by its title: '[Exiled-Destiny].Hell.Girl.Three.Vessels.Ep10'
+    is season 3's episode 10, not Hell Girl S00E10. -> bool"""
+    if _RE_REGULAR_EP.search(t or "") and not _RE_S00.search(t or ""):
+        return False
+    named = parser.norm_title(show_title) and parser.norm_title(show_title) in parser.norm_title(t)
+    return bool(_RE_S00.search(t or "")) or (_special_match(t, ep, bool(named), show_title)
+                                             and sum(1 for sp in specials if _special_match(t, sp, bool(named), show_title)) == 1)
+
+
 def _fit_release(t, series, sn, years=()):
     """Sonarr's mapping alone isn't enough for a next-best grab: 'Saint.Seiya.Omega.S02.MULTi' (2012, French) was
     mapped to Saint Seiya S02 (the 1988 Asgard arc). The release must not be named for another anime, another
@@ -1013,7 +1027,8 @@ def hunt_sonarr(budget, now, report):
                         got = _next_best("sonarr", f"episodeId={ep['id']}",
                                          lambda r: int(r.get("mappedSeriesId") or 0) == sid and not r.get("fullSeason")
                                          and ep["episodeNumber"] in (r.get("mappedEpisodeNumbers") or []) and r.get("mappedSeasonNumber") == sn
-                                         and _fit_release(r.get("title") or "", series, sn, {int(str(ep.get("airDate") or "0")[:4] or 0)}))
+                                         and _fit_release(r.get("title") or "", series, sn, {int(str(ep.get("airDate") or "0")[:4] or 0)})
+                                         and (sn > 0 or _special_release_ok(r.get("title") or "", ep, specials, title)))
                 except Exception as ex:
                     got, why = None, why + f" | next-best search failed: {str(ex)[:80]}"
                 if got:
