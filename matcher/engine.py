@@ -463,8 +463,20 @@ def ep_title_vs(file_t, sid, eid, valid_eps, valid_series):
     """How well the file's episode title matches an episode; AniDB's placeholder titles ('Complete Movie' for every
     film) say nothing, so the series name is compared instead. -> overlap or None"""
     _s, _l, _d, ep_t, _h = valid_eps[(sid, eid)]
-    if _PLACEHOLDER_EP.match(parser.norm_title(ep_t or "")):
-        return title_overlap(file_t, valid_series.get(sid) or _s)
+    if _PLACEHOLDER_EP.match(parser.norm_title(ep_t or "")) or len(_title_tokens(ep_t or "")) < 2:
+        # the title lives in the series name: a one-episode OVA's file says 'Harem Bomber', its AniDB entry is
+        # 'Violence Jack: Harem Bomber-hen' while Shoko shows the English 'Violence Jack: Slumking'. Every name of
+        # the series counts.
+        names = [valid_series.get(sid) or _s]
+        try:
+            from . import animedb
+            names += [h.get("title") or "" for h in animedb.lookup_title(names[0], limit=3)]
+        except Exception:
+            pass
+        scores = [x for x in (title_overlap(file_t, n) for n in names if n) if x is not None]
+        if scores:
+            return max(scores)
+        return title_overlap(file_t, ep_t)
     return title_overlap(file_t, ep_t)
 
 
