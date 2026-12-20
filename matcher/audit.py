@@ -1576,7 +1576,7 @@ def _all_proven_dups(targets):
         return False
     with db.db_conn() as c:
         rows = c.execute(f"SELECT reason FROM arr_audits WHERE audit_key IN ({','.join('?' * len(keys))})", keys).fetchall()
-    return len(rows) == len(keys) and all(any(k in (r["reason"] or "") for k in _PROVEN_DUP) for r in rows)
+    return len(rows) == len(keys) and all(any(k in (r["reason"] or "") for k in _PROVEN_BULK) for r in rows)
 
 
 def _untrack_finished_downloads(sid, series_title):
@@ -2469,7 +2469,7 @@ def run_ai_task_planner(only_title=None):
                 del_targets = [x for x in post_items if x.get("arr_file_id")]
                 non_blatant = [x for x in del_targets if x.get("severity") != "blatant" and "Wrong Duplicate Episode!" not in (x.get("reason") or "") and "Exact ED2K duplicate" not in (x.get("reason") or "")]
                 s00_non_dup = [x for x in del_targets if (x.get("target_label") or "").startswith("S00") and "Wrong Duplicate Episode!" not in (x.get("reason") or "") and "Exact ED2K duplicate" not in (x.get("reason") or "")]
-                proven_all = bool(del_targets) and all(any(k in (x.get("reason") or "") for k in _PROVEN_DUP) for x in del_targets)
+                proven_all = bool(del_targets) and all(any(k in (x.get("reason") or "") for k in _PROVEN_BULK) for x in del_targets)
                 if not del_targets or len(del_targets) > (MAX_PROVEN_DUP_DELETES if proven_all else 3):
                     action, conf = "manual_review", min(conf, 50)
                     summary = f"[Guardrail: bulk delete >3 files blocked ({len(del_targets)} files)] {summary}"
@@ -2741,6 +2741,9 @@ def execute_all_safe_nondestructive_tasks():
 
 
 _PROVEN_DUP = ("Wrong Duplicate Episode!", "Exact ED2K duplicate")
+# more than 3 files at once only when AniDB's hash proves each one: an extra copy, or another show altogether (a whole
+# 'Mazinger Edition Z: The Impact!' remux pack imported as Mazinger Z (1972) S01E01-26)
+_PROVEN_BULK = _PROVEN_DUP + ("NOT Sonarr show TMDB",)
 MAX_PROVEN_DUP_DELETES = 30   # extra copies AniDB's hash proves, whose episode keeps a valid copy: a whole pack imported twice
 
 
@@ -2850,7 +2853,7 @@ def auto_guard():
             continue
         with db.db_conn() as c:
             rows = [dict(r) for r in c.execute(f"SELECT reason, status, actual_label, arr_file_id, shoko_file_id FROM arr_audits WHERE audit_key IN ({','.join('?' * len(keys))})", keys)]
-        if len(targets) > 3 and not all(any(k in (r["reason"] or "") for k in _PROVEN_DUP) for r in rows):
+        if len(targets) > 3 and not all(any(k in (r["reason"] or "") for k in _PROVEN_BULK) for r in rows):
             skipped += 1   # more than 3 files: only when AniDB's hash proves every one is an extra copy
             continue
         if t["action"] == "delete_unmonitor" and rows and all(r["status"] == "open" and "Cross-App Duplicate" in (r["reason"] or "") and _radarr_copy_as_good(r) for r in rows):
