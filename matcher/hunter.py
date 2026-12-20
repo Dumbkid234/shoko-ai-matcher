@@ -853,6 +853,18 @@ def _fit_release(t, series, sn, years=()):
     return True
 
 
+_RE_SP_KIND = _re.compile(r"\b(?:OVA|OAD|ONA|specials?|the\s+movie|movie|film)\b", _re.I)
+
+
+def _special_query(title):
+    """The words to search a special by. The type word goes: indexers match every word, and releases rarely carry
+    the one Sonarr's title has ('Given OVA: Uragawa no Sonzai' is posted as 'Given Uragawa no Sonzai - 1080p WEB
+    x264 -NanDesuKa', so only Erai's broken post was ever found). -> query string"""
+    q = _re.sub(r"[^\w\s]", " ", title or "")
+    short = _re.sub(r"\s+", " ", _RE_SP_KIND.sub(" ", q)).strip()
+    return short if len(short.split()) >= 2 else _re.sub(r"\s+", " ", q).strip()
+
+
 def hunt_sonarr(budget, now, report):
     queued = set()
     try:
@@ -907,7 +919,7 @@ def hunt_sonarr(budget, now, report):
             if ep.get("seasonNumber") == 0 and kind == "missing" and len(_special_words(ep, title)) >= 2 and n_sp < SPECIAL_QUERIES and budget > 0:
                 n_sp += 1
                 budget -= 1
-                qn = _re.sub(r"[^\w\s]", " ", ep.get("title") or "").strip()
+                qn = _special_query(ep.get("title"))
                 try:
                     results += _prowlarr_search(qn)
                     names = names + [qn]
