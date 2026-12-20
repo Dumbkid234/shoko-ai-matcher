@@ -523,9 +523,19 @@ def _find_grab_history_ids(arr_type, parent_id, arr_file_id, ep_ids=None, file_b
 
 def users_own_file(arr_type, arr_file_id):
     """The file was moved in from a folder in your own library (the app's 'adopt' or your own manual import), not
-    downloaded: Sonarr/Radarr's import record says it was dropped from inside one of their root folders. Your own
-    files are never deleted automatically (SEED Destiny's hchcsen 480i episodes had been adopted from your folder and
-    were deleted as a 'second release'; Sonarr has no recycle bin). Unknown -> False. -> bool"""
+    downloaded. Your own files are never deleted automatically (SEED Destiny's hchcsen 480i episodes had been adopted
+    from your folder and were deleted as a 'second release'; Sonarr has no recycle bin). Unknown -> False. -> bool"""
+    return _import_origin(arr_type, arr_file_id) == "library"
+
+
+def downloaded_file(arr_type, arr_file_id):
+    """Sonarr/Radarr's import record says the file came in from a download, not from your library. Unknown -> False."""
+    return _import_origin(arr_type, arr_file_id) == "download"
+
+
+def _import_origin(arr_type, arr_file_id):
+    """Where Sonarr/Radarr's import record says the file was dropped from: 'library' (inside one of their root
+    folders), 'download' (anywhere else), or None when there is no record."""
     try:
         f = http_pool.arr_req(arr_type, "GET", f"/api/v3/{'episodefile' if arr_type == 'sonarr' else 'moviefile'}/{int(arr_file_id)}", timeout=15) or {}
         roots = [str(r.get("path") or "").rstrip("/") + "/" for r in config.ttl_cached(f"arr_roots:{arr_type}", 3600,
@@ -533,7 +543,7 @@ def users_own_file(arr_type, arr_file_id):
         parent = f.get("seriesId") if arr_type == "sonarr" else f.get("movieId")
         path = f.get("path") or ""
         if not parent or not path:
-            return False
+            return None
         q = f"/api/v3/history/series?seriesId={int(parent)}&eventType=3" if arr_type == "sonarr" else f"/api/v3/history/movie?movieId={int(parent)}&eventType=3"
         q = q.replace("&eventType=3", "")
         hist = http_pool.arr_req(arr_type, "GET", q, timeout=30) or []
@@ -550,10 +560,12 @@ def users_own_file(arr_type, arr_file_id):
             d = h.get("data") or {}
             if str(h.get("eventType") or "") in ("downloadFolderImported", "3") and (d.get("importedPath") or "") in names:
                 dropped = d.get("droppedPath") or ""
-                return any(dropped.startswith(r) for r in roots if r != "/")
+                if not dropped:
+                    return None
+                return "library" if any(dropped.startswith(r) for r in roots if r != "/") else "download"
     except Exception:
-        return False
-    return False
+        return None
+    return None
 
 
 def _record_delete(arr_type, fid, audit_key, why=""):
@@ -839,10 +851,12 @@ def _primary_xrefs(eps):
 
 
 def _hunter_grabbed(row):
-    """True when the file of an Arr Guard finding was grabbed by the Hunter under a cleaned name (hunt_log has it)."""
-    m = re.search(r"Pre-import:\s*(.+?)\s*(?:\|\||$)", row.get("actual_label") or "")
-    rel = (m.group(1) if m else "").strip()
-    return len(rel) >= 12 and hunter_original_title(rel) != rel
+    """True when the file of an Arr Guard finding came from a download (a grab), never from your own library folder:
+    the import record proves it. Hunter grabs are renamed and fall out of hunt_log, so the import record decides."""
+    try:
+        return bool(row.get("arr_file_id")) and downloaded_file(row.get("arr_type") or "sonarr", int(row["arr_file_id"]))
+    except Exception:
+        return False
 
 
 def hunter_original_title(rel):
