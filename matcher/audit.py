@@ -523,9 +523,19 @@ def _find_grab_history_ids(arr_type, parent_id, arr_file_id, ep_ids=None, file_b
 
 def users_own_file(arr_type, arr_file_id):
     """The file was moved in from a folder in your own library (the app's 'adopt' or your own manual import), not
-    downloaded: Sonarr/Radarr's import record says it was dropped from inside one of their root folders. Your own
-    files are never deleted automatically (SEED Destiny's hchcsen 480i episodes had been adopted from your folder and
-    were deleted as a 'second release'; Sonarr has no recycle bin). Unknown -> False. -> bool"""
+    downloaded. Your own files are never deleted automatically (SEED Destiny's hchcsen 480i episodes had been adopted
+    from your folder and were deleted as a 'second release'; Sonarr has no recycle bin). Unknown -> False. -> bool"""
+    return _import_origin(arr_type, arr_file_id) == "library"
+
+
+def downloaded_file(arr_type, arr_file_id):
+    """Sonarr/Radarr's import record says the file came in from a download, not from your library. Unknown -> False."""
+    return _import_origin(arr_type, arr_file_id) == "download"
+
+
+def _import_origin(arr_type, arr_file_id):
+    """Where Sonarr/Radarr's import record says the file was dropped from: 'library' (inside one of their root
+    folders), 'download' (anywhere else), or None when there is no record."""
     try:
         f = http_pool.arr_req(arr_type, "GET", f"/api/v3/{'episodefile' if arr_type == 'sonarr' else 'moviefile'}/{int(arr_file_id)}", timeout=15) or {}
         roots = [str(r.get("path") or "").rstrip("/") + "/" for r in config.ttl_cached(f"arr_roots:{arr_type}", 3600,
@@ -533,7 +543,7 @@ def users_own_file(arr_type, arr_file_id):
         parent = f.get("seriesId") if arr_type == "sonarr" else f.get("movieId")
         path = f.get("path") or ""
         if not parent or not path:
-            return False
+            return None
         q = f"/api/v3/history/series?seriesId={int(parent)}&eventType=3" if arr_type == "sonarr" else f"/api/v3/history/movie?movieId={int(parent)}&eventType=3"
         q = q.replace("&eventType=3", "")
         hist = http_pool.arr_req(arr_type, "GET", q, timeout=30) or []
@@ -550,10 +560,12 @@ def users_own_file(arr_type, arr_file_id):
             d = h.get("data") or {}
             if str(h.get("eventType") or "") in ("downloadFolderImported", "3") and (d.get("importedPath") or "") in names:
                 dropped = d.get("droppedPath") or ""
-                return any(dropped.startswith(r) for r in roots if r != "/")
+                if not dropped:
+                    return None
+                return "library" if any(dropped.startswith(r) for r in roots if r != "/") else "download"
     except Exception:
-        return False
-    return False
+        return None
+    return None
 
 
 def _record_delete(arr_type, fid, audit_key, why=""):
@@ -836,6 +848,15 @@ def _primary_xrefs(eps):
             return 100
     full = [e for e in eps if size(e) >= 100]
     return full if full and len(full) < len(eps) else eps
+
+
+def _hunter_grabbed(row):
+    """True when the file of an Arr Guard finding came from a download (a grab), never from your own library folder:
+    the import record proves it. Hunter grabs are renamed and fall out of hunt_log, so the import record decides."""
+    try:
+        return bool(row.get("arr_file_id")) and downloaded_file(row.get("arr_type") or "sonarr", int(row["arr_file_id"]))
+    except Exception:
+        return False
 
 
 def hunter_original_title(rel):
@@ -2229,6 +2250,28 @@ def run_ai_task_planner(only_title=None):
                 planned += 1
                 continue
 
+            # Every open file is, by Shoko's hash, an episode of another show, and the Hunter itself grabbed each one
+            # under a cleaned name: the Hunter's own mistake, never your file. 'Mazinger Edition Z: The Impact!' (2009)
+            # imported as Mazinger Z (1972) S01E01-26 sat as manual_review because the model would not plan a delete.
+            foreign = [x for x in post_items if x.get("arr_file_id") and x.get("severity") == "blatant"
+                       and "NOT Sonarr show TMDB" in (x.get("reason") or "")]
+            if (atype == "sonarr" and foreign and len(foreign) == len(items) and len(foreign) <= MAX_PROVEN_DUP_DELETES
+                    and all(_hunter_grabbed(x) for x in foreign)):
+                other = (re.search(r"Shoko ED2K matched '([^']+)'", foreign[0].get("reason") or "") or [None, "another show"])[1]
+                payload = {"audit_keys": [x["audit_key"] for x in items],
+                           "targets": [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in foreign]}
+                summary = (f"Shoko's hash proves {len(foreign)} file(s) the Hunter grabbed are '{other}', not {title}: "
+                           f"delete, blocklist and search again.")
+                with db.db_conn() as c:
+                    c.execute(
+                        "INSERT INTO ai_tasks (task_key, arr_type, title, action, confidence, summary, payload_json, status, updated_at) "
+                        "VALUES (?, ?, ?, 'delete_blocklist_search', 95, ?, ?, 'proposed', CURRENT_TIMESTAMP) "
+                        "ON CONFLICT(task_key) DO UPDATE SET action=excluded.action, confidence=excluded.confidence, "
+                        "summary=excluded.summary, payload_json=excluded.payload_json, status='proposed', updated_at=CURRENT_TIMESTAMP",
+                        (f"{atype}|{title}", atype, title, summary, json.dumps(payload, ensure_ascii=False)))
+                planned += 1
+                continue
+
             remap_info = {"safe": 0, "skipped": 0, "mount_ok": False, "pattern": "none", "sample_moves": [], "sample_skips": []}
             if atype == "sonarr" and post_items:
                 try:
@@ -2860,6 +2903,9 @@ def auto_guard():
             # the same AniDB episode by hash in Sonarr and in Radarr: films belong in Radarr, so the Sonarr copy goes
             # when Radarr's is at least as good (Gundam Hathaway: the very same release in both)
             pass
+        elif (t["action"] == "delete_blocklist_search" and len(rows) == len(keys)
+              and all(r["status"] == "open" and "NOT Sonarr show TMDB" in (r["reason"] or "") and _hunter_grabbed(r) for r in rows)):
+            pass   # every file is another show by hash, and the Hunter grabbed each one: its own mistake to undo
         elif len(rows) != len(keys) or not all(r["status"] == "open" and (any(k in (r["reason"] or "") for k in _PROVEN_DUP) or _both_copies_proven(r)) for r in rows):
             skipped += 1
             continue
