@@ -2405,6 +2405,63 @@ def _learn_download_roots():
     return roots
 
 
+def _file_title(v):
+    """The episode title a file carries after its show name and number: 'Souten No Ken  S2 Death Sentence! The
+    Fallen Palm' -> 'Death Sentence! The Fallen Palm', 'Souten No Ken  17 A Trick of Fate' -> 'A Trick of Fate'."""
+    name = os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]
+    name = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", name)
+    m = _re.search(r"(?:\bS\d{1,2}\b|\b\d{1,3}(?:\.\d)?\b)\s*[-–_. ]*\s*(.+)$", name)
+    return (m.group(1) if m else "").strip(" -_.")
+
+
+def _best_title_ep(t, eps):
+    """The one episode whose title is the file's: the highest word overlap, clearly above the runner-up
+    ('The Aura of Hokuto Soukaken' is 'The Aura of Hokuto Sokaken', not 'Hokuto VS Hokuto'). -> episode or None"""
+    tt = audit._title_tokens(t)
+    if len(tt) < 2:
+        return None
+    scored = sorted(((len(tt & audit._title_tokens(e.get("title") or "")) / max(len(tt), len(audit._title_tokens(e.get("title") or "")) or 1), e)
+                     for e in eps), key=lambda x: -x[0])
+    if not scored or scored[0][0] < 0.6 or (len(scored) > 1 and scored[1][0] >= scored[0][0] - 0.2):
+        return None
+    return scored[0][1]
+
+
+def _fix_by_title(vids, series_id):
+    """A pack numbered its own way: the DVD 'Souten No Ken (2006 DVD)' puts four episodes TVDB has at 16, 17, 18 and
+    21 last, as 'S1'..'S4', so its '16 An Undaunted Offering of Flowers' is TVDB's episode 19, not 16. When every
+    file's title names exactly one still-empty episode, one to one, the titles decide for the whole pack; otherwise
+    only files Sonarr couldn't number are given the episode their title names. -> vids"""
+    try:
+        allep = config.ttl_cached(f"sonarr_eps:{int(series_id)}", 600,
+                                  lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}", timeout=60) or [])
+    except Exception:
+        return vids
+    empty = [e for e in allep if int(e.get("seasonNumber") or 0) > 0 and not e.get("hasFile")]
+    def setep(v, e):
+        v["episodes"] = [{"id": int(e["id"]), "seasonNumber": e.get("seasonNumber"), "episodeNumber": e.get("episodeNumber"),
+                          "hasFile": False, "title": e.get("title")}]
+        v["rejections"] = []
+    # the title decides where it names one episode; Sonarr's own number stands for files whose title names none.
+    # Every file must end up on its own episode, or nothing changes.
+    plan = []
+    for v in vids:
+        e = _best_title_ep(_file_title(v), empty)
+        if e:
+            plan.append((v, e))
+        elif len(v.get("episodes") or []) == 1 and not v.get("rejections"):
+            plan.append((v, None))
+        else:
+            return vids
+    ids = [int(e["id"]) if e else int(v["episodes"][0]["id"]) for v, e in plan]
+    if len(ids) != len(set(ids)):
+        return vids
+    for v, e in plan:
+        if e:
+            setep(v, e)
+    return vids
+
+
 ORPHAN_TRIES = 4
 ORPHAN_RETRY_HOURS = 2
 
@@ -2467,6 +2524,7 @@ def import_orphaned(days=5):
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6
                 and not _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(i.get("path") or "")))[0])]
         sid = int(g.get("seriesId") or 0)
+        vids = _fix_by_title(vids, sid)
         ok = bool(vids) and all(int((v.get("series") or {}).get("id") or 0) == sid and v.get("episodes") and not v.get("rejections")
                                 and all(not e.get("hasFile") for e in v["episodes"]) for v in vids)
         ids = [int(e["id"]) for v in vids for e in v.get("episodes") or []]
