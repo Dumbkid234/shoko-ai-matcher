@@ -2405,6 +2405,10 @@ def _learn_download_roots():
     return roots
 
 
+ORPHAN_TRIES = 4
+ORPHAN_RETRY_HOURS = 2
+
+
 def import_orphaned(days=5):
     """A download that finished but that Sonarr dropped from its queue without importing or failing it ('[Lake Fansub]
     Trava - 01-04.mkv', grabbed for all five parts, holding four): its folder is still in the download client's
@@ -2432,7 +2436,14 @@ def import_orphaned(days=5):
     done = 0
     with db.db_conn() as c:
         c.execute("CREATE TABLE IF NOT EXISTS orphan_tried (download_id TEXT PRIMARY KEY, tried_at TEXT DEFAULT CURRENT_TIMESTAMP)")
-        tried = {r[0] for r in c.execute("SELECT download_id FROM orphan_tried")}
+        cols = [r[1] for r in c.execute("PRAGMA table_info(orphan_tried)")]
+        if "tries" not in cols:
+            c.execute("ALTER TABLE orphan_tried ADD COLUMN tries INTEGER DEFAULT 1")
+            c.execute("ALTER TABLE orphan_tried ADD COLUMN last_try REAL DEFAULT 0")
+        # tried before: again after ORPHAN_RETRY_HOURS, up to ORPHAN_TRIES times. A first look can come while the
+        # client is still unpacking ('Souten No Ken (2006 DVD)', 26 episodes, then read cleanly an hour later)
+        tried = {r[0] for r in c.execute("SELECT download_id, tries, last_try FROM orphan_tried")
+                 if int(r[1] or 1) >= ORPHAN_TRIES or time.time() - float(r[2] or 0) < ORPHAN_RETRY_HOURS * 3600}
     for dl, evs in by_dl.items():
         kinds = {str(e.get("eventType")) for e in evs}
         if dl in queued or dl in tried or kinds != {"grabbed"}:
@@ -2446,7 +2457,8 @@ def import_orphaned(days=5):
         if not root or not title or "/" in title:
             continue
         with db.db_conn() as c:
-            c.execute("INSERT OR IGNORE INTO orphan_tried (download_id) VALUES (?)", (dl,))
+            c.execute("INSERT INTO orphan_tried (download_id, tries, last_try) VALUES (?, 1, ?) "
+                      "ON CONFLICT(download_id) DO UPDATE SET tries=orphan_tried.tries + 1, last_try=excluded.last_try", (dl, time.time()))
         try:
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?folder={urllib.parse.quote(root + title)}&filterExistingFiles=false",
                                       timeout=60) or []
