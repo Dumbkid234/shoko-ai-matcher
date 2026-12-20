@@ -2405,34 +2405,55 @@ def _learn_download_roots():
     return roots
 
 
+def _file_title(v):
+    """The episode title a file carries after its show name and number: 'Souten No Ken  S2 Death Sentence! The
+    Fallen Palm' -> 'Death Sentence! The Fallen Palm', 'Souten No Ken  17 A Trick of Fate' -> 'A Trick of Fate'."""
+    name = os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]
+    name = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", name)
+    m = _re.search(r"(?:\bS\d{1,2}\b|\b\d{1,3}(?:\.\d)?\b)\s*[-–_. ]*\s*(.+)$", name)
+    return (m.group(1) if m else "").strip(" -_.")
+
+
+def _best_title_ep(t, eps):
+    """The one episode whose title is the file's: the highest word overlap, clearly above the runner-up
+    ('The Aura of Hokuto Soukaken' is 'The Aura of Hokuto Sokaken', not 'Hokuto VS Hokuto'). -> episode or None"""
+    tt = audit._title_tokens(t)
+    if len(tt) < 2:
+        return None
+    scored = sorted(((len(tt & audit._title_tokens(e.get("title") or "")) / max(len(tt), len(audit._title_tokens(e.get("title") or "")) or 1), e)
+                     for e in eps), key=lambda x: -x[0])
+    if not scored or scored[0][0] < 0.6 or (len(scored) > 1 and scored[1][0] >= scored[0][0] - 0.2):
+        return None
+    return scored[0][1]
+
+
 def _fix_by_title(vids, series_id):
-    """Files of a pack Sonarr can't number on their own ('Souten No Ken  S1 Seeking a Haven.mkv' read as a whole
-    season, 'Souten No Ken  S3 The Aura of Hokuto Soukaken.mkv' as nothing) are given the one still-empty episode
-    whose title is the file's title, when exactly one matches and no other file of the pack holds it. Files Sonarr
-    already numbered are left as they are. -> vids"""
+    """A pack numbered its own way: the DVD 'Souten No Ken (2006 DVD)' puts four episodes TVDB has at 16, 17, 18 and
+    21 last, as 'S1'..'S4', so its '16 An Undaunted Offering of Flowers' is TVDB's episode 19, not 16. When every
+    file's title names exactly one still-empty episode, one to one, the titles decide for the whole pack; otherwise
+    only files Sonarr couldn't number are given the episode their title names. -> vids"""
     try:
         allep = config.ttl_cached(f"sonarr_eps:{int(series_id)}", 600,
                                   lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}", timeout=60) or [])
     except Exception:
         return vids
+    empty = [e for e in allep if int(e.get("seasonNumber") or 0) > 0 and not e.get("hasFile")]
+    def setep(v, e):
+        v["episodes"] = [{"id": int(e["id"]), "seasonNumber": e.get("seasonNumber"), "episodeNumber": e.get("episodeNumber"),
+                          "hasFile": False, "title": e.get("title")}]
+        v["rejections"] = []
+    by_title = [(v, _best_title_ep(_file_title(v), empty)) for v in vids]
+    ids = [int(e["id"]) for _, e in by_title if e]
+    if by_title and all(e for _, e in by_title) and len(ids) == len(set(ids)):
+        for v, e in by_title:
+            setep(v, e)
+        return vids
     taken = {int(e["id"]) for v in vids if len(v.get("episodes") or []) == 1 and not v.get("rejections") for e in v["episodes"]}
-    for v in vids:
-        if len(v.get("episodes") or []) == 1 and not v.get("rejections"):
+    for v, e in by_title:
+        if (len(v.get("episodes") or []) == 1 and not v.get("rejections")) or not e or int(e["id"]) in taken:
             continue
-        name = os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]
-        name = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", name)
-        rest = _RE_SEASON_ONLY.split(name, maxsplit=1)
-        t = (rest[-1] if len(rest) > 1 else _re.sub(r"^\D*?\d{1,3}\b", " ", name)).strip(" -_.")
-        if len(t.split()) < 2:
-            continue
-        hits = [e for e in allep if int(e.get("seasonNumber") or 0) > 0 and not e.get("hasFile") and int(e["id"]) not in taken
-                and parser.titles_genuinely_match(t, e.get("title") or "")]
-        if len(hits) == 1:
-            e = hits[0]
-            v["episodes"] = [{"id": int(e["id"]), "seasonNumber": e.get("seasonNumber"), "episodeNumber": e.get("episodeNumber"),
-                              "hasFile": False, "title": e.get("title")}]
-            v["rejections"] = []
-            taken.add(int(e["id"]))
+        setep(v, e)
+        taken.add(int(e["id"]))
     return vids
 
 
