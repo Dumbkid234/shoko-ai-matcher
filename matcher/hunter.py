@@ -2442,18 +2442,23 @@ def _fix_by_title(vids, series_id):
         v["episodes"] = [{"id": int(e["id"]), "seasonNumber": e.get("seasonNumber"), "episodeNumber": e.get("episodeNumber"),
                           "hasFile": False, "title": e.get("title")}]
         v["rejections"] = []
-    by_title = [(v, _best_title_ep(_file_title(v), empty)) for v in vids]
-    ids = [int(e["id"]) for _, e in by_title if e]
-    if by_title and all(e for _, e in by_title) and len(ids) == len(set(ids)):
-        for v, e in by_title:
-            setep(v, e)
+    # the title decides where it names one episode; Sonarr's own number stands for files whose title names none.
+    # Every file must end up on its own episode, or nothing changes.
+    plan = []
+    for v in vids:
+        e = _best_title_ep(_file_title(v), empty)
+        if e:
+            plan.append((v, e))
+        elif len(v.get("episodes") or []) == 1 and not v.get("rejections"):
+            plan.append((v, None))
+        else:
+            return vids
+    ids = [int(e["id"]) if e else int(v["episodes"][0]["id"]) for v, e in plan]
+    if len(ids) != len(set(ids)):
         return vids
-    taken = {int(e["id"]) for v in vids if len(v.get("episodes") or []) == 1 and not v.get("rejections") for e in v["episodes"]}
-    for v, e in by_title:
-        if (len(v.get("episodes") or []) == 1 and not v.get("rejections")) or not e or int(e["id"]) in taken:
-            continue
-        setep(v, e)
-        taken.add(int(e["id"]))
+    for v, e in plan:
+        if e:
+            setep(v, e)
     return vids
 
 
