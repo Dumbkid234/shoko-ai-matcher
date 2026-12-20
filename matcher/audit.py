@@ -3294,18 +3294,38 @@ def run_arr_audit(full_library=False, arr_idx=None, cache=None):
                 except Exception as e:
                     print(f"[WARN] Recent {atype} history audit fetch failed: {e}")
 
-            for bn in recent_fnames[:60]:
+            # imports Shoko had not hashed or linked yet are checked again on later runs (3 days): a 26-file pack
+            # fell out of the last 50 imports before Shoko linked it, and 16 wrong-show Mazinger files went unseen
+            try:
+                pending = json.loads(db.get_setting("audit_unlinked", "{}") or "{}")
+            except Exception:
+                pending = {}
+            now_t = time.time()
+            pending = {k: v for k, v in pending.items() if now_t - float(v) < 3 * 86400}
+            first_seen = {bn: now_t for bn in recent_fnames[:60]}
+            fnames = recent_fnames[:60] + [k for k in sorted(pending, key=pending.get) if k.lower() not in {x.lower() for x in recent_fnames[:60]}][:200]
+            for bn in fnames:
                 try:
                     res = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(bn, safe='')}", timeout=10)
                     items = res.get("List", []) if isinstance(res, dict) else (res or [])
+                    linked = False
                     for it in items[:2]:
                         full_f = http_pool.shoko_req("GET", f"/api/v3/File/{int(it['ID'])}?include=XRefs&include=AbsolutePaths", timeout=10)
                         checked += 1
+                        linked = linked or bool(full_f.get("SeriesIDs"))
                         for aud in _audit_single_shoko_file_vs_arr(full_f, arr_idx, mapping_idx, cache, ignored_titles):
                             if upsert_arr_audit(**aud):
                                 found += 1
+                    if linked:
+                        pending.pop(bn, None)
+                    elif bn not in pending:
+                        pending[bn] = first_seen.get(bn, now_t)
                 except Exception:
                     pass
+            try:
+                db.set_setting("audit_unlinked", json.dumps(dict(sorted(pending.items(), key=lambda kv: kv[1])[-500:])))
+            except Exception:
+                pass
 
             try:
                 if not was_running:
