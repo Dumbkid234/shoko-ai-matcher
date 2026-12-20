@@ -100,7 +100,11 @@ def _rank(r, seadex):
     Sonarr/Radarr still judge each one against the profile; this only decides which is offered first."""
     title = r.get("title") or ""
     grp = (parser.parse_anime_filename(title).get("group") or "").lower()
-    return (seadex.get(grp, 0), bool(_RE_DUAL.search(title)), r.get("protocol") == "usenet", int(r.get("seeders") or 0), str(r.get("publishDate") or ""))
+    # resolution before the newest post: '[NanDesuKa] Given Uragawa no Sonzai - 480p' was sent over its 1080p twin
+    # because it was posted a minute later (no resolution in the name: ranked between 480p and 720p)
+    m = _re.search(r"(2160|1080|720|576|480|360)p", title, _re.I)
+    res = min(int(m.group(1)), 1080) if m else 600
+    return (seadex.get(grp, 0), bool(_RE_DUAL.search(title)), res, r.get("protocol") == "usenet", int(r.get("seeders") or 0), str(r.get("publishDate") or ""))
 
 
 def _queries(names):
@@ -421,6 +425,29 @@ def _special_in_radarr(ep, show_title=""):
     for title, names in _radarr_names():
         if any(_same_title(t, n, df) or _franchise_same(t, show_title, n) for n in names):
             return title
+    return None
+
+
+def _special_in_other_series(ep, sid, show_title):
+    """A special that is an episode of another series you have in Sonarr, with a file there: TVDB lists all of
+    'Magi: Adventure of Sinbad' as Magi: The Labyrinth of Magic S00E01-18, and the Hunter downloaded episodes 9-12
+    again into Magi's specials. Only series that share the show's first word are compared, and only titles of 10+
+    letters. -> that series' title or None"""
+    norm = lambda x: _re.sub(r"[^a-z0-9]", "", str(x or "").lower())
+    t = norm(ep.get("title"))
+    first = (parser.norm_title(show_title).split() or [""])[0]
+    if len(t) < 10 or len(first) < 3:
+        return None
+    try:
+        others = [x for x in config.ttl_cached("sonarr_series_list", 600, lambda: http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or [])
+                  if int(x.get("id") or 0) != int(sid) and (parser.norm_title(x.get("title") or "").split() or [""])[0] == first]
+        for x in others[:6]:
+            eps = config.ttl_cached(f"sonarr_eps:{x['id']}", 3600,
+                                    lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(x['id'])}", timeout=60) or [])
+            if any(e.get("hasFile") and norm(e.get("title")) == t for e in eps):
+                return x.get("title")
+    except Exception:
+        return None
     return None
 
 
@@ -981,6 +1008,10 @@ def hunt_sonarr(budget, now, report):
                 break
             if special and _special_in_radarr(ep, title):
                 _log(key, label, now, None, "already a movie in Radarr")
+                continue
+            other = _special_in_other_series(ep, sid, title) if special else None
+            if other:
+                _log(key, label, now, None, f"already in your library as {other} (its own Sonarr series)")
                 continue
             if special and config.ANIME_RADARR_URL:
                 try:
