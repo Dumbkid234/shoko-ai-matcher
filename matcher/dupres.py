@@ -334,11 +334,18 @@ def shoko_release_pass(dry=False):
                 if audit.users_own_file("sonarr", h["arr_file_id"]):
                     left += 1
                     continue
+                # the slot is this file's own episode only when its TVDB episode is the one Shoko links; otherwise it is
+                # a wrong grab ('Gundam-san S00E06' in Mobile Suit Gundam's S00E06 'The Impression of First Gundam'):
+                # the slot stays wanted, the release is blocklisted and the real episode searched
+                shoko_tvdb = {int(x) for x in ((e.get("IDs") or {}).get("TvDB") or []) if x}
+                slot_tvdb = {int(x.get("tvdbId") or 0) for x in _slot_episodes(h)} - {0}
+                wrong_slot = bool(shoko_tvdb and slot_tvdb and not (shoko_tvdb & slot_tvdb))
                 if not dry:
-                    audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False, unmonitor=True)
+                    audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=wrong_slot, blocklist=wrong_slot, unmonitor=not wrong_slot)
                 removed += 1
                 lines.append(f"Same file twice: removed Sonarr's {os.path.basename(l.get('RelativePath') or '')[:80]} "
-                             f"(kept {os.path.basename(others[0].get('RelativePath') or '')[:70]}); slot unmonitored")
+                             f"(kept {os.path.basename(others[0].get('RelativePath') or '')[:70]}); "
+                             + ("it was in the wrong slot: slot searched again" if wrong_slot else "slot unmonitored"))
     summary = f"Shoko releases: {marked} other cut(s) marked as variations, {removed} second cop(ies) removed" + (f", {left} left for you" if left else "")
     if marked or removed:
         config.diag_log("DUP_RESOLVE", summary + " | " + " ; ".join(lines[:6]))
