@@ -224,11 +224,13 @@ def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id
     its title matches this special and no other special of the show, it is alive, not foreign-only, not a bundle,
     and Sonarr refused it only for numbering, mapping or score. -> release title or None"""
     res = http_pool.arr_req("sonarr", "GET", f"/api/v3/release?episodeId={int(ep['id'])}", timeout=240) or []
-    best = None
+    best, done = None, _imported_titles(sid)
     for r in res:
         t = r.get("title") or ""
         if not t or not _alive(r) or _foreign_only(t) or _bundle(t) or _RE_SUBS_ONLY.search(t):
             continue
+        if _norm_rel(t) in done or any("crc:" + m.upper() in done for m in _RE_CRC.findall(t)):
+            continue   # failed or used here before (same post under another name)
         rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
         if any(not _RE_OVERRIDABLE.search(x or "") for x in rej):
             continue   # blocklisted, wrong quality, language...: still out
@@ -794,6 +796,9 @@ def _not_a_video(t, wanted_titles=""):
     return bool(_RE_PROMO.search(t or "")) and not _RE_PROMO.search(wanted_titles or "")
 
 
+_RE_CRC = _re.compile(r"[\[(]([0-9A-Fa-f]{8})[\])]")
+
+
 def _norm_rel(t):
     return _re.sub(r"[\W_]+", " ", (t or "").lower()).strip()
 
@@ -809,8 +814,12 @@ def _imported_titles(sid):
             return set()
         h = h.get("records", []) if isinstance(h, dict) else h
         imported = {x.get("downloadId") for x in h if x.get("eventType") == "downloadFolderImported" and x.get("downloadId")}
-        out = {_norm_rel(x.get("sourceTitle")) for x in h if x.get("eventType") == "downloadFailed"}
-        out |= {_norm_rel(x.get("sourceTitle")) for x in h if x.get("eventType") == "grabbed" and x.get("downloadId") in imported}
+        used = [x.get("sourceTitle") or "" for x in h if x.get("eventType") == "downloadFailed"
+                or (x.get("eventType") == "grabbed" and x.get("downloadId") in imported)]
+        out = {_norm_rel(t) for t in used}
+        # the file's CRC too: a release sent under a cleaned-up name ('[Erai-raws] given - S00E04 - 1080p][36E2EAA7]')
+        # is the same incomplete usenet post as '[Erai-raws] Given - Uragawa no Sonzai [1080p][36E2EAA7]'
+        out |= {"crc:" + m.upper() for t in used for m in _RE_CRC.findall(t)}
         return out
     return config.ttl_cached(f"imported_titles:{int(sid)}", 600, _load)
 
@@ -821,8 +830,10 @@ def _fit_release(t, series, sn, years=()):
     anime of the franchise for a regular season, made only for other-language viewers, or no episode at all."""
     if _not_a_video(t) or _foreign_only(t) or _bundle(t):
         return False
-    if series.get("id") and _norm_rel(t) in _imported_titles(series["id"]):
-        return False
+    if series.get("id"):
+        done = _imported_titles(series["id"])
+        if _norm_rel(t) in done or any("crc:" + m.upper() in done for m in _RE_CRC.findall(t)):
+            return False
     if sn and sn > 0 and (_named_for_another(t, series, years) or _other_anime(t, series, sn)):
         return False
     return True
@@ -896,7 +907,8 @@ def hunt_sonarr(budget, now, report):
             if not t or t in seen or not (r.get("downloadUrl") or r.get("magnetUrl")) or _RE_SUBS_ONLY.search(t):
                 continue
             seen.add(t)
-            if _not_a_video(t, sp_titles) or _norm_rel(t) in done_titles:
+            if (_not_a_video(t, sp_titles) or _norm_rel(t) in done_titles
+                    or any("crc:" + m.upper() in done_titles for m in _RE_CRC.findall(t))):
                 continue   # (or already imported into this show once: its files went where they belong)
             usable.append(r)
             if (audit.release_title_score(t, tgt) or 0) >= 0.5:
