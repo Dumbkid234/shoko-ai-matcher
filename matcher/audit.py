@@ -2255,6 +2255,24 @@ def run_ai_task_planner(only_title=None):
             # imported as Mazinger Z (1972) S01E01-26 sat as manual_review because the model would not plan a delete.
             foreign = [x for x in post_items if x.get("arr_file_id") and x.get("severity") == "blatant"
                        and "NOT Sonarr show TMDB" in (x.get("reason") or "")]
+            rest = [x for x in items if x not in foreign]
+            if (atype == "sonarr" and foreign and rest and len(foreign) <= MAX_PROVEN_DUP_DELETES
+                    and all(x["stage"] == "post_hash" and "Actually belongs in Sonarr S" in (x.get("reason") or "") for x in rest)
+                    and all(_hunter_grabbed(x) for x in foreign)):
+                # files of this show that only sit in the wrong slot (the Mazinger Z Infinity film filed as S01E10,
+                # really S00E04) are moved first; the wrong-show files are removed on the next pass. The model saw
+                # the mix and asked for manual review, so nothing happened to either.
+                summary = (f"Move {len(rest)} misplaced file(s) to the slot Shoko's hash names first; then remove "
+                           f"{len(foreign)} file(s) proven to be another show.")
+                with db.db_conn() as c:
+                    c.execute(
+                        "INSERT INTO ai_tasks (task_key, arr_type, title, action, confidence, summary, payload_json, status, updated_at) "
+                        "VALUES (?, ?, ?, 'remap_show', 95, ?, ?, 'proposed', CURRENT_TIMESTAMP) "
+                        "ON CONFLICT(task_key) DO UPDATE SET action=excluded.action, confidence=excluded.confidence, "
+                        "summary=excluded.summary, payload_json=excluded.payload_json, status='proposed', updated_at=CURRENT_TIMESTAMP",
+                        (f"{atype}|{title}", atype, title, summary, json.dumps({"audit_keys": [x["audit_key"] for x in items]}, ensure_ascii=False)))
+                planned += 1
+                continue
             if (atype == "sonarr" and foreign and len(foreign) == len(items) and len(foreign) <= MAX_PROVEN_DUP_DELETES
                     and all(_hunter_grabbed(x) for x in foreign)):
                 other = (re.search(r"Shoko ED2K matched '([^']+)'", foreign[0].get("reason") or "") or [None, "another show"])[1]
