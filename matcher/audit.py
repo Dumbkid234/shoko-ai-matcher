@@ -838,6 +838,13 @@ def _primary_xrefs(eps):
     return full if full and len(full) < len(eps) else eps
 
 
+def _hunter_grabbed(row):
+    """True when the file of an Arr Guard finding was grabbed by the Hunter under a cleaned name (hunt_log has it)."""
+    m = re.search(r"Pre-import:\s*(.+?)\s*(?:\|\||$)", row.get("actual_label") or "")
+    rel = (m.group(1) if m else "").strip()
+    return len(rel) >= 12 and hunter_original_title(rel) != rel
+
+
 def hunter_original_title(rel):
     """The name a release really has when the Hunter sent it to Sonarr under a cleaned-up one so Sonarr could number
     it: '[Moxie] Overlord - S00E10 - BD Remux 1080p FLAC) [AB980564]' is '[Moxie] Overlord Movie 1 - The Undead King
@@ -2229,6 +2236,28 @@ def run_ai_task_planner(only_title=None):
                 planned += 1
                 continue
 
+            # Every open file is, by Shoko's hash, an episode of another show, and the Hunter itself grabbed each one
+            # under a cleaned name: the Hunter's own mistake, never your file. 'Mazinger Edition Z: The Impact!' (2009)
+            # imported as Mazinger Z (1972) S01E01-26 sat as manual_review because the model would not plan a delete.
+            foreign = [x for x in post_items if x.get("arr_file_id") and x.get("severity") == "blatant"
+                       and "NOT Sonarr show TMDB" in (x.get("reason") or "")]
+            if (atype == "sonarr" and foreign and len(foreign) == len(items) and len(foreign) <= MAX_PROVEN_DUP_DELETES
+                    and all(_hunter_grabbed(x) for x in foreign)):
+                other = (re.search(r"Shoko ED2K matched '([^']+)'", foreign[0].get("reason") or "") or [None, "another show"])[1]
+                payload = {"audit_keys": [x["audit_key"] for x in items],
+                           "targets": [{"audit_key": x["audit_key"], "arr_file_id": int(x["arr_file_id"])} for x in foreign]}
+                summary = (f"Shoko's hash proves {len(foreign)} file(s) the Hunter grabbed are '{other}', not {title}: "
+                           f"delete, blocklist and search again.")
+                with db.db_conn() as c:
+                    c.execute(
+                        "INSERT INTO ai_tasks (task_key, arr_type, title, action, confidence, summary, payload_json, status, updated_at) "
+                        "VALUES (?, ?, ?, 'delete_blocklist_search', 95, ?, ?, 'proposed', CURRENT_TIMESTAMP) "
+                        "ON CONFLICT(task_key) DO UPDATE SET action=excluded.action, confidence=excluded.confidence, "
+                        "summary=excluded.summary, payload_json=excluded.payload_json, status='proposed', updated_at=CURRENT_TIMESTAMP",
+                        (f"{atype}|{title}", atype, title, summary, json.dumps(payload, ensure_ascii=False)))
+                planned += 1
+                continue
+
             remap_info = {"safe": 0, "skipped": 0, "mount_ok": False, "pattern": "none", "sample_moves": [], "sample_skips": []}
             if atype == "sonarr" and post_items:
                 try:
@@ -2860,6 +2889,9 @@ def auto_guard():
             # the same AniDB episode by hash in Sonarr and in Radarr: films belong in Radarr, so the Sonarr copy goes
             # when Radarr's is at least as good (Gundam Hathaway: the very same release in both)
             pass
+        elif (t["action"] == "delete_blocklist_search" and len(rows) == len(keys)
+              and all(r["status"] == "open" and "NOT Sonarr show TMDB" in (r["reason"] or "") and _hunter_grabbed(r) for r in rows)):
+            pass   # every file is another show by hash, and the Hunter grabbed each one: its own mistake to undo
         elif len(rows) != len(keys) or not all(r["status"] == "open" and (any(k in (r["reason"] or "") for k in _PROVEN_DUP) or _both_copies_proven(r)) for r in rows):
             skipped += 1
             continue
