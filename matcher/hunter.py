@@ -1252,8 +1252,10 @@ def _show_name(rel_title):
     rng = _episode_range(rel_title)
     if rng:   # 'Getter Robo (1973) 1 - 51' parses as 'Getter Robo 1'
         rel_title = _re.sub(r"(?<![\d.])0*%d\s*(?:-|~|to)\s*0*%d(?!\d)" % rng, " ", rel_title, count=1)
-    return parser.norm_title(_RE_SEASON_ONLY.sub(" ", _re.sub(r"\b(?:the\s+)?(?:complete|batch|series|collection|tv|bd|dvd|box)\b", " ",
-                                   parser.parse_anime_filename(rel_title).get("title") or "", flags=_re.I)))
+    t = parser.parse_anime_filename(rel_title).get("title") or ""
+    head = _RE_SEASON_ONLY.split(t, maxsplit=1)[0]   # the name ends at a season tag: 'Saint Seiya Omega S02 MULTi'
+    t = head if head.strip() else _RE_SEASON_ONLY.sub(" ", t)
+    return parser.norm_title(_re.sub(r"\b(?:the\s+)?(?:complete|batch|series|collection|tv|bd|dvd|box)\b", " ", t, flags=_re.I))
 
 
 def _names_exactly(rel_title, tgt):
@@ -1271,7 +1273,11 @@ def _named_for_another(rel_title, ser, season_years=()):
     try:
         from . import animedb
         nt = _show_name(rel_title)
-        hits = [h for h in animedb.lookup_title(nt, limit=12) if parser.norm_title(h.get("title") or "") == nt and h.get("year")]
+        if not nt or nt == parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", ser.get("title") or "")):
+            return False
+        # any exact name of an entry counts, not only its main title: 'Mazinger Edition Z: The Impact!' is an English
+        # name of 'Shin Mazinger Shougeki! Z-hen' (2009), whose BD remux was grabbed as Mazinger Z (1972) S01E01-26
+        hits = [h for h in animedb.lookup_title(nt, limit=12) if h.get("year")]
     except Exception:
         return False
     years = {int(ser.get("year") or 0)} | {int(y) for y in season_years if y}
