@@ -792,11 +792,34 @@ def _not_a_video(t, wanted_titles=""):
     return bool(_RE_PROMO.search(t or "")) and not _RE_PROMO.search(wanted_titles or "")
 
 
+def _norm_rel(t):
+    return _re.sub(r"[\W_]+", " ", (t or "").lower()).strip()
+
+
+def _imported_titles(sid):
+    """Release titles already imported into this show (Sonarr history, recent first). Grabbing one again for its
+    'missing' episodes re-imports files that were moved where they belong: the DragsterPS 'Saint Seiya S02' pack is
+    1986 episodes 16-41, remapped to S01, and was grabbed again for the Asgard season. -> set of normalised titles"""
+    def _load():
+        try:
+            h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history/series?seriesId={int(sid)}", timeout=60) or []
+        except Exception:
+            return set()
+        h = h.get("records", []) if isinstance(h, dict) else h
+        imported = {x.get("downloadId") for x in h if x.get("eventType") == "downloadFolderImported" and x.get("downloadId")}
+        out = {_norm_rel(x.get("sourceTitle")) for x in h if x.get("eventType") == "downloadFailed"}
+        out |= {_norm_rel(x.get("sourceTitle")) for x in h if x.get("eventType") == "grabbed" and x.get("downloadId") in imported}
+        return out
+    return config.ttl_cached(f"imported_titles:{int(sid)}", 600, _load)
+
+
 def _fit_release(t, series, sn, years=()):
     """Sonarr's mapping alone isn't enough for a next-best grab: 'Saint.Seiya.Omega.S02.MULTi' (2012, French) was
     mapped to Saint Seiya S02 (the 1988 Asgard arc). The release must not be named for another anime, another
     anime of the franchise for a regular season, made only for other-language viewers, or no episode at all."""
     if _not_a_video(t) or _foreign_only(t) or _bundle(t):
+        return False
+    if series.get("id") and _norm_rel(t) in _imported_titles(series["id"]):
         return False
     if sn and sn > 0 and (_named_for_another(t, series, years) or _other_anime(t, series, sn)):
         return False
@@ -864,14 +887,15 @@ def hunt_sonarr(budget, now, report):
                 except Exception as ex:
                     report["errors"].append(f"Prowlarr search '{qn}': {str(ex)[:80]}")
         seen, mine, usable, other_show = set(), [], [], set()
+        done_titles = _imported_titles(sid)
         sp_titles = " ".join(str(e.get("title") or "") for _, e in eps)
         for r in results:
             t = r.get("title") or ""
             if not t or t in seen or not (r.get("downloadUrl") or r.get("magnetUrl")) or _RE_SUBS_ONLY.search(t):
                 continue
             seen.add(t)
-            if _not_a_video(t, sp_titles):
-                continue
+            if _not_a_video(t, sp_titles) or _norm_rel(t) in done_titles:
+                continue   # (or already imported into this show once: its files went where they belong)
             usable.append(r)
             if (audit.release_title_score(t, tgt) or 0) >= 0.5:
                 mine.append(r)
@@ -903,7 +927,10 @@ def hunt_sonarr(budget, now, report):
                 # matches more than one special of the series is a pack or ambiguous: Sonarr must map it itself.
                 by_title = {id(r) for r in usable if _special_match(r["title"], ep, id(r) in mine_ids, title)
                             and sum(1 for sp in specials if _special_match(r["title"], sp, id(r) in mine_ids, title)) == 1}
-                pool = [r for r in mine if _covers(r["title"], ep)] + [r for r in usable if id(r) in by_title]
+                # by numbering (S00E06) only when the release is named for this show itself: '[hchcsen].Mobile.Suit.
+                # Gundam-san.S00E06' is Gundam-san's special 6, not Mobile Suit Gundam's 'The Impression of First Gundam'
+                pool = ([r for r in mine if _covers(r["title"], ep) and id(r) not in other_show and _names_exactly(r["title"], tgt)]
+                        + [r for r in usable if id(r) in by_title])
             else:
                 pool = [r for r in mine if _covers(r["title"], ep) and id(r) not in other_show]
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
