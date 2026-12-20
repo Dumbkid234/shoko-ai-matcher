@@ -2405,6 +2405,37 @@ def _learn_download_roots():
     return roots
 
 
+def _fix_by_title(vids, series_id):
+    """Files of a pack Sonarr can't number on their own ('Souten No Ken  S1 Seeking a Haven.mkv' read as a whole
+    season, 'Souten No Ken  S3 The Aura of Hokuto Soukaken.mkv' as nothing) are given the one still-empty episode
+    whose title is the file's title, when exactly one matches and no other file of the pack holds it. Files Sonarr
+    already numbered are left as they are. -> vids"""
+    try:
+        allep = config.ttl_cached(f"sonarr_eps:{int(series_id)}", 600,
+                                  lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}", timeout=60) or [])
+    except Exception:
+        return vids
+    taken = {int(e["id"]) for v in vids if len(v.get("episodes") or []) == 1 and not v.get("rejections") for e in v["episodes"]}
+    for v in vids:
+        if len(v.get("episodes") or []) == 1 and not v.get("rejections"):
+            continue
+        name = os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]
+        name = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", name)
+        rest = _RE_SEASON_ONLY.split(name, maxsplit=1)
+        t = (rest[-1] if len(rest) > 1 else _re.sub(r"^\D*?\d{1,3}\b", " ", name)).strip(" -_.")
+        if len(t.split()) < 2:
+            continue
+        hits = [e for e in allep if int(e.get("seasonNumber") or 0) > 0 and not e.get("hasFile") and int(e["id"]) not in taken
+                and parser.titles_genuinely_match(t, e.get("title") or "")]
+        if len(hits) == 1:
+            e = hits[0]
+            v["episodes"] = [{"id": int(e["id"]), "seasonNumber": e.get("seasonNumber"), "episodeNumber": e.get("episodeNumber"),
+                              "hasFile": False, "title": e.get("title")}]
+            v["rejections"] = []
+            taken.add(int(e["id"]))
+    return vids
+
+
 ORPHAN_TRIES = 4
 ORPHAN_RETRY_HOURS = 2
 
@@ -2467,6 +2498,7 @@ def import_orphaned(days=5):
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6
                 and not _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(i.get("path") or "")))[0])]
         sid = int(g.get("seriesId") or 0)
+        vids = _fix_by_title(vids, sid)
         ok = bool(vids) and all(int((v.get("series") or {}).get("id") or 0) == sid and v.get("episodes") and not v.get("rejections")
                                 and all(not e.get("hasFile") for e in v["episodes"]) for v in vids)
         ids = [int(e["id"]) for v in vids for e in v.get("episodes") or []]
