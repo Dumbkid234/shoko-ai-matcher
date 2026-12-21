@@ -468,7 +468,7 @@ _RE_SPECIAL_JUNK = _re.compile(
     r"bonus|extras?|omake|mini|shorts?|chibi|corner|radio|drama cd|audio drama|commentary|commentaries|production diary|"
     r"outtakes?|discussion|q ?& ?a|voice actors?|seiyuu?|cast plays|setting image|image collection|"
     r"highlights?|highlight reel|broadcast commemoration|picture show|staff talk|documentary|late show|relight|remix|"
-    r"the best of|compilation|re-?edit(?:ed)?|roundup)\b", _re.I)
+    r"the best of|compilation|re-?edit(?:ed)?|roundup|sound novel|special program)\b", _re.I)
 _RE_SPECIAL_KEEP = _re.compile(r"\b(ova|oad|ona|movie|film|finale|gaiden|special episode|episode \d+)\b", _re.I)
 SPECIAL_SEARCHES = 20         # newly monitored specials Sonarr searches per run (each search hits every indexer)
 
@@ -693,7 +693,8 @@ def _special_wanted(e, today, show=None):
             return True
         v = _judged(e)
         if v:
-            return v == "keep" and (rt == 0 or rt >= 5)   # under 5 minutes: a clip ('Go! Saitama', 2 min)
+            # under 10 minutes and no OVA of its own: a gag short ('Shakugan no Shana-tan', 7 min; 'Go! Saitama', 2 min)
+            return v == "keep" and (rt == 0 or rt >= 10)
     return rt >= 20 or (rt == 0 and bool(_RE_SPECIAL_KEEP.search(t)))
 
 
@@ -701,7 +702,7 @@ def _judge_candidates(eps, today, show):
     """A show's missing, aired specials still waiting for the judge's verdict."""
     return [e for e in eps if e.get("seasonNumber") == 0 and not e.get("hasFile")
             and (e.get("title") or "").strip().upper() not in ("", "TBA", "TBD") and e.get("airDate") and e["airDate"] <= today
-            and (int(e.get("runtime") or 0) == 0 or int(e.get("runtime") or 0) >= 5)
+            and (int(e.get("runtime") or 0) == 0 or int(e.get("runtime") or 0) >= 10)
             and not _RE_SPECIAL_JUNK.search(e.get("title") or "") and _judged(e) is None and not _real_short_ova(e, show)]
 
 
