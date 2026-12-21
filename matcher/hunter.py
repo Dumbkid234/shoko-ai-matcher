@@ -782,7 +782,8 @@ def _real_short_ova(e, show):
                                                                           media_type="show") or [])[:1]:
                 a = animedb.by_id(anidb_id=aid) or {}
                 if (typ == "Episode" and str(a.get("type") or "").upper() in ("OVA", "ONA", "SPECIAL", "MOVIE")
-                        and (int(a.get("episode_minutes") or 0) >= 10 or 0 < int(a.get("episodes") or 0) <= 2)):
+                        and (int(a.get("episode_minutes") or 0) >= 10
+                             or (0 < int(a.get("episodes") or 0) <= 2 and (rt == 0 or rt >= 5)))):   # not a 2-minute clip ('3DCG')
                     return True   # its own AniDB entry: a short one only when it is one or two episodes, not a series of shorts
         words = {w for n in [show.get("title")] + [x.get("title") for x in show.get("alternateTitles") or []]
                  for w in parser.norm_title(n or "").split() if len(w) >= 4}
