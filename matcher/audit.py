@@ -123,14 +123,16 @@ def _abbrev_of(token, title):
     words = [w for w in parser.norm_title(title).split() if len(w) >= 2 or w.isdigit()]
     if len(token) < 3 or len(words) < 2:
         return False
-    def walk(t, i):
+    # at least two words must be used: counting from where the walk started, not from the title's first word ('side'
+    # is the one word 'Side' of 'Saki Episode of Side A', so 'Magia Record ... Side Story' scored 1.0 as Saki)
+    def walk(t, i, n):
         if not t:
-            return i >= 2
+            return n >= 2
         if i >= len(words):
             return False
         w = words[i]
-        return any(walk(t[k:], i + 1) for k in range(min(len(w), len(t)), 0, -1) if t[:k] == w[:k])
-    return any(walk(token, i) for i in range(len(words)))
+        return any(walk(t[k:], i + 1, n + 1) for k in range(min(len(w), len(t)), 0, -1) if t[:k] == w[:k])
+    return any(walk(token, i, 0) for i in range(len(words)))
 
 
 def _release_show_title(release_title):
