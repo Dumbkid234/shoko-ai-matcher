@@ -974,7 +974,13 @@ def _imported_titles(sid):
         out = {_norm_rel(t) for t in used}
         # the file's CRC too: a release sent under a cleaned-up name ('[Erai-raws] given - S00E04 - 1080p][36E2EAA7]')
         # is the same incomplete usenet post as '[Erai-raws] Given - Uragawa no Sonzai [1080p][36E2EAA7]'
-        out |= {"crc:" + m.upper() for t in used for m in _RE_CRC.findall(t)}
+        # ...but not the CRC of a copy that was only marked failed because it sat in the wrong slot (the Arr Guard's
+        # delete marks it 'Manually marked as failed'): the file is fine, just numbered as another special. Netaro's
+        # dual-audio 'Alicization 18.5 Recollection' is numbered S00E23 and belongs in S00E24
+        broken = [x.get("sourceTitle") or "" for x in h if not (x.get("eventType") == "downloadFailed"
+                  and "manually marked" in str((x.get("data") or {}).get("message") or "").lower())
+                  and (x.get("eventType") == "downloadFailed" or (x.get("eventType") == "grabbed" and x.get("downloadId") in imported))]
+        out |= {"crc:" + m.upper() for t in broken for m in _RE_CRC.findall(t)}
         return out
     return config.ttl_cached(f"imported_titles:{int(sid)}", 600, _load)
 
