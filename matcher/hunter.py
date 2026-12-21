@@ -462,13 +462,15 @@ def _special_in_other_series(ep, sid, show_title):
 
 
 # ------------------------------------------------------------------------------------------------ specials
+# extras you don't collect. Recaps, digests and compilations are NOT here: many count as part of the main series
+# (compilation films, recap episodes between cours, re-edits), so they are collected like any special
 _RE_SPECIAL_JUNK = _re.compile(
-    r"\b(recap|preview|trailer|commercial|cm|pv|promo|creditless|nc ?op|nc ?ed|opening|ending|picture drama|making of|"
-    r"behind the scenes|interview|talk|event|live|stage|music video|amv|mv|character song|digest|summary|catch-?up|"
+    r"\b(preview|trailer|commercial|cm|pv|promo|creditless|nc ?op|nc ?ed|opening|ending|picture drama|making of|"
+    r"behind the scenes|interview|talk|event|live|stage|music video|amv|mv|character song|"
     r"bonus|extras?|omake|mini|shorts?|chibi|corner|radio|drama cd|audio drama|commentary|commentaries|production diary|"
     r"outtakes?|discussion|q ?& ?a|voice actors?|seiyuu?|cast plays|setting image|image collection|"
-    r"highlights?|highlight reel|broadcast commemoration|picture show|staff talk|documentary|late show|relight|remix|"
-    r"the best of|compilation|re-?edit(?:ed)?|roundup|sound novel|special program|inside look|behind the scenes)\b", _re.I)
+    r"broadcast commemoration|picture show|staff talk|documentary|late show|"
+    r"sound novel|special program|inside look)\b", _re.I)
 _RE_SPECIAL_KEEP = _re.compile(r"\b(ova|oad|ona|movie|film|finale|gaiden|special episode|episode \d+)\b", _re.I)
 SPECIAL_SEARCHES = 20         # newly monitored specials Sonarr searches per run (each search hits every indexer)
 
@@ -730,11 +732,12 @@ def judge_short_specials(show, cands):  # any length
     prompt = ("You sort the SPECIALS of an anime series for a collector.\n"
               "SKIP only these kinds: picture shows / picture dramas (still images with voice), commentaries (audio or "
               "animated), cast or voice-actor shows, staff talks, production diaries, making-of or storyboard comparisons, "
-              "recaps / roundups / digests, rebroadcast or 'late show' versions of TV episodes, promotional introductions "
+              "rebroadcast or 'late show' versions of TV episodes, promotional introductions "
               "('What's <series>', pre-broadcast specials), and gag shorts (a "
               "numbered run of short comedy/chibi bonus clips, or a chibi spin-off of the series in short parts).\n"
               "KEEP everything else: OVAs, OADs, ONAs, story specials, extra episodes, bonus episodes with a story, "
-              "crossovers, prologues, epilogues - even when short.\n"
+              "crossovers, prologues, epilogues, and also recaps, digests, compilation films and re-edits (they count as "
+              "part of the series) - even when short.\n"
               + llm_agent.lessons_for("specials", f"{show.get('title')} " + " ".join(str(e.get('title') or '') for e in cands[:40])) +
               f"SERIES: {show.get('title')} ({show.get('year') or '?'})\nSPECIALS:\n{lines}\n"
               'Respond ONLY with JSON: {"<id>": "keep"|"skip", ...} for every id.')
