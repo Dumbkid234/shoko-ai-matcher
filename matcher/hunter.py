@@ -436,15 +436,26 @@ def _special_in_other_series(ep, sid, show_title):
     norm = lambda x: _re.sub(r"[^a-z0-9]", "", str(x or "").lower())
     t = norm(ep.get("title"))
     first = (parser.norm_title(show_title).split() or [""])[0]
-    if len(t) < 10 or len(first) < 3:
+    if len(t) < 5 or len(first) < 3:
         return None
+    stop = {"the", "and", "of", "a", "an", "pt", "part", "to", "in"}
+    def words(x):
+        return {w for w in parser.norm_title(str(x or "")).split() if w not in stop and len(w) >= 3}
+    tw = words(ep.get("title"))
+    def same(et):
+        # the same title, or the same words in another order ('D'Arby the Gambler' / 'Gambler D'Arby'); a short title
+        # ('Justice') only when it is the whole title on both sides
+        if norm(et) == t:
+            return len(t) >= 10 or len(tw) >= 1
+        ew = words(et)
+        return len(tw) >= 2 and len(ew) >= 2 and len(tw & ew) / len(tw | ew) >= 0.6
     try:
         others = [x for x in config.ttl_cached("sonarr_series_list", 600, lambda: http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or [])
                   if int(x.get("id") or 0) != int(sid) and (parser.norm_title(x.get("title") or "").split() or [""])[0] == first]
         for x in others[:6]:
             eps = config.ttl_cached(f"sonarr_eps:{x['id']}", 3600,
                                     lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(x['id'])}", timeout=60) or [])
-            if any(e.get("hasFile") and norm(e.get("title")) == t for e in eps):
+            if any(e.get("hasFile") and same(e.get("title")) for e in eps):
                 return x.get("title")
             # the special's title carries the other series' name before the episode's own: Lupin III S00E62 'The
             # Woman Called Fujiko Mine: Ghost Town' is episode 'Ghost Town' of 'Lupin the Third: The Woman Called
