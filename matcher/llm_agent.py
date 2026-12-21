@@ -264,6 +264,8 @@ _SEED_LESSONS = [
      "Recaps of the TV series: collected as part of it."),
     ("specials", "Mobile Suit Gundam: Iron-Blooded Orphans S00 'Urdr-Hunt: Path of the Little Challenger' (83 min)", "keep",
      "A compilation film of the Urdr-Hunt web series: compilations are collected."),
+    ("specials", "Fate/Zero S00 'Please! Einzbern Consultation Room: Part 1-5'; I'm Dating a Dark Summoner 'Dating a Dark Summoner at a Themed Cafe ...'; Miss Ueno 'ScienceTV - Experiment 1-5'", "skip",
+     "Numbered comedy bonus shorts in a chibi or skit style: gag shorts, even 10-16 minutes long."),
     ("specials", "Fullmetal Alchemist: Brotherhood S00 'Yet Another Man's Battlefield', 'The Blind Alchemist' (13-18 min)", "keep",
      "Story OVAs: short, but real episodes."),
     ("specials", "One-Punch Man S00 'The Shadow That Snuck Up Too Close', 'Genos and Amnesia' (12 min)", "keep",
