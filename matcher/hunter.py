@@ -809,7 +809,7 @@ def _sonarr_wanted():
     return items
 
 
-_RE_AUX_POST = _re.compile(r"\.(?:ass|srt|ssa|sup|idx|sub|nfo|par2|sfv|nzb|txt|jpe?g|png)\b[\"')\]]*\s*(?:yEnc)?\s*$|\[\d+/\d+\]\s*-\s*\"[^\"]*\.(?:ass|srt|ssa|sup|nfo|par2|sfv)\"", _re.I)
+_RE_AUX_POST = _re.compile(r"\.(?:mkv|mp4|avi)\.\d{3}\b|\.(?:ass|srt|ssa|sup|idx|sub|nfo|par2|sfv|nzb|txt|jpe?g|png)\b[\"')\]]*\s*(?:yEnc)?\s*$|\[\d+/\d+\]\s*-\s*\"[^\"]*\.(?:ass|srt|ssa|sup|nfo|par2|sfv)\"", _re.I)
 _RE_PROMO = _re.compile(r"\b(?:trailers?|teasers?|gag\s*sub|PV\d*|CM\d*|promo(?:tional)?\s+video|preview)\b", _re.I)
 
 
@@ -890,6 +890,16 @@ def _special_query(title):
     q = _re.sub(r"[^\w\s]", " ", title or "")
     short = _re.sub(r"\s+", " ", _RE_SP_KIND.sub(" ", q)).strip()
     return short if len(short.split()) >= 2 else _re.sub(r"\s+", " ", q).strip()
+
+
+def _other_season_anime(t, series, sn, cache):
+    key = (t, sn)
+    if key not in cache:
+        try:
+            cache[key] = bool(sn) and _other_anime(t, series, int(sn))
+        except Exception:
+            cache[key] = False
+    return cache[key]
 
 
 def hunt_sonarr(budget, now, report):
@@ -981,7 +991,7 @@ def hunt_sonarr(budget, now, report):
                 specials = [e for _, e in eps if e.get("seasonNumber") == 0]
         seadex = _seadex_groups(tvdb_id=series.get("tvdbId"))
         report["searched"].append(title)
-        covered = set()
+        covered, _oa_cache = set(), {}
         for kind, ep in eps:
             if int(ep["id"]) in covered:
                 continue
@@ -999,7 +1009,10 @@ def hunt_sonarr(budget, now, report):
                 pool = ([r for r in mine if _covers(r["title"], ep) and id(r) not in other_show and _names_exactly(r["title"], tgt)]
                         + [r for r in usable if id(r) in by_title])
             else:
-                pool = [r for r in mine if _covers(r["title"], ep) and id(r) not in other_show]
+                # and not another anime that TVDB files as a later season of this series: '[HorribleSubs] Saki - The
+                # Nationals - 13' is Saki Zenkoku-hen episode 13 (Sonarr's S03), not Saki S01E13
+                pool = [r for r in mine if _covers(r["title"], ep) and id(r) not in other_show
+                        and not _other_season_anime(r["title"], series, ep.get("seasonNumber"), _oa_cache)]
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
                            key=lambda r: _rank(r, seadex), reverse=True)
             pushed, why, sent_title = None, "nothing found on your indexers", ""

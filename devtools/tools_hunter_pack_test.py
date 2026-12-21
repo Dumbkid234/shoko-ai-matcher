@@ -58,7 +58,9 @@ FOREIGN = [("Goldorak.S01E70.MULTi.1080p.WEBRip.DD2.0.x265-[BATGirl]", True), ("
            ("Macross [DUAL] [BD 1080p] [Leg: Shin Seiki Animes]", True), ("Show.S01.MULTi.1080p.BluRay.x264-ENGLiSH", False),
            ("[Erai-raws] Show - 01 [1080p][Multiple Subtitle]", False), ("Show S01 VOSTFR 1080p", True), ("Show.S01.TRUEFRENCH.720p", True)]
 
-NOT_VIDEO = [('[DmonHiro] Dr.Stone - Stone Wars (BD, 720p) [1/9] - "00 - Eve Of The Battle.ass"', "Eve of the Battle", True),
+NOT_VIDEO = [('[HorribleSubs] Saki - The Nationals - 13 [1080p] [01/37] - "[HorribleSubs] Saki - The Nationals - 13 [1080p].mkv.001"', "", True),
+             ('[CBM] Prison School (Dual Audio) [BD 1080p x265 10bit] [1/5] - "[CBM].Prison.School.-.OAD.-.Mad.Wax.(480p.Subbed).[x265.10bit].[C64100AB].mkv"', "Mad Wax", False),
+             ('[DmonHiro] Dr.Stone - Stone Wars (BD, 720p) [1/9] - "00 - Eve Of The Battle.ass"', "Eve of the Battle", True),
              ("Strike.Witches.501st.JOINT.FIGHTER.WING.Take.Off.S01.1080p.JPN.Blu-ray.AVC.LPCM.2.0-NAN0", "", True),
              ("[Project Z Scans, Cornpone Flicks] Mazinger Z - Grandizer vs Great Mazinger (Trailer, Gag Sub)", "Grendizer vs Great Mazinger", True),
              ("[Erai-raws] Given - Uragawa no Sonzai [1080p][Multiple Subtitle][36E2EAA7]", "Uragawa no Sonzai", False),
