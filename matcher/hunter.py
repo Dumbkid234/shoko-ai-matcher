@@ -467,7 +467,8 @@ _RE_SPECIAL_JUNK = _re.compile(
     r"behind the scenes|interview|talk|event|live|stage|music video|amv|mv|character song|digest|summary|catch-?up|"
     r"bonus|extras?|omake|mini|shorts?|chibi|corner|radio|drama cd|audio drama|commentary|commentaries|production diary|"
     r"outtakes?|discussion|q ?& ?a|voice actors?|seiyuu?|cast plays|setting image|image collection|"
-    r"highlights|broadcast commemoration|picture show|staff talk|documentary)\b", _re.I)
+    r"highlights?|highlight reel|broadcast commemoration|picture show|staff talk|documentary|late show|relight|remix|"
+    r"the best of|compilation|re-?edit(?:ed)?|roundup)\b", _re.I)
 _RE_SPECIAL_KEEP = _re.compile(r"\b(ova|oad|ona|movie|film|finale|gaiden|special episode|episode \d+)\b", _re.I)
 SPECIAL_SEARCHES = 20         # newly monitored specials Sonarr searches per run (each search hits every indexer)
 

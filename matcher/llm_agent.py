@@ -258,6 +258,8 @@ _SEED_LESSONS = [
      "Rebroadcasts of TV episodes, recaps and promotional introductions are not new content."),
     ("specials", "91 Days S00 '91 Daze: [Episode 01-12]'; Baka and Test 'Spinout! Sore ga Bokura no Nichijou 1-6'", "skip",
      "Chibi gag shorts, despite 'Episode' in the title."),
+    ("specials", "NANA S00 'Episode 21.5: Junko's Room'; Nadia 'The Nautilus Story I-III'; VOTOMS 'Vol. I: Stories of the A.T. VOTOMS'", "skip",
+     "Recaps of the TV series told over old footage, however long."),
     ("specials", "Fullmetal Alchemist: Brotherhood S00 'Yet Another Man's Battlefield', 'The Blind Alchemist' (13-18 min)", "keep",
      "Story OVAs: short, but real episodes."),
     ("specials", "One-Punch Man S00 'The Shadow That Snuck Up Too Close', 'Genos and Amnesia' (12 min)", "keep",
