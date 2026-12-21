@@ -244,6 +244,20 @@ def _token_overlap(a, b):
 
 
 _SEED_LESSONS = [
+    ("specials", "A Certain Scientific Railgun S00 'MMR: Much More Railgun', 'MMR II' ... 'MMR VI' (9-14 min)", "skip",
+     "A numbered run of comedy bonus clips from the Blu-rays: gag shorts."),
+    ("specials", "Sword Art Online S00 'Sword Art Offline 1-9', Overlord 'Pure Pure Pleiades' (11-13 min)", "skip",
+     "Chibi gag shorts."),
+    ("specials", "My Little Sister Can't Be This Cute S00 'Animated Commentary 1-15'; Vision of Escaflowne 'Club Escaflowne'", "skip",
+     "Commentaries and cast shows."),
+    ("specials", "Toilet-bound Hanako-kun S00 'After School Hanako-kun: ...' (8 parts, 10 min); Dimension W 'Rose's Counseling Room 1-5'", "skip",
+     "Chibi comedy spin-off shorts and a numbered gag corner: gag shorts."),
+    ("specials", "Spice and Wolf (2024) S00 'Wise Wolf Holo's Wacchi Channel #1-#26' (7-12 min); Dumbbells 'Silverman Gym Intense Training Course'", "skip",
+     "A hosted corner or lesson segment in many numbered parts (talk, quiz, exercise), not a story: like a cast show."),
+    ("specials", "Fullmetal Alchemist: Brotherhood S00 'Yet Another Man's Battlefield', 'The Blind Alchemist' (13-18 min)", "keep",
+     "Story OVAs: short, but real episodes."),
+    ("specials", "One-Punch Man S00 'The Shadow That Snuck Up Too Close', 'Genos and Amnesia' (12 min)", "keep",
+     "Story OVAs bundled with the Blu-rays."),
     ("grab", "'Getter Robo Arc - S01E03' grabbed for 'Getter Robo' (1974) S01E03", "wrong",
      "Wrong SLOT, not wrong show: TVDB files Getter Robo Arc (2021) as Getter Robo S4, so the sequel's own 'S01E03' is S04E03. "
      "A sequel named release only fits the season that is that sequel (check the seasons' years and titles), never the original's season 1."),

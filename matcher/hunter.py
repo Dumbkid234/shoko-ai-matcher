@@ -465,7 +465,9 @@ def _special_in_other_series(ep, sid, show_title):
 _RE_SPECIAL_JUNK = _re.compile(
     r"\b(recap|preview|trailer|commercial|cm|pv|promo|creditless|nc ?op|nc ?ed|opening|ending|picture drama|making of|"
     r"behind the scenes|interview|talk|event|live|stage|music video|amv|mv|character song|digest|summary|catch-?up|"
-    r"bonus|extras?|omake|mini|shorts?|chibi|corner|radio|drama cd|audio drama)\b", _re.I)
+    r"bonus|extras?|omake|mini|shorts?|chibi|corner|radio|drama cd|audio drama|commentary|commentaries|production diary|"
+    r"outtakes?|discussion|q ?& ?a|voice actors?|seiyuu?|cast plays|setting image|image collection|"
+    r"highlights|broadcast commemoration|picture show|staff talk|documentary)\b", _re.I)
 _RE_SPECIAL_KEEP = _re.compile(r"\b(ova|oad|ona|movie|film|finale|gaiden|special episode|episode \d+)\b", _re.I)
 SPECIAL_SEARCHES = 20         # newly monitored specials Sonarr searches per run (each search hits every indexer)
 
@@ -682,9 +684,66 @@ def _special_wanted(e, today, show=None):
     if _RE_SPECIAL_JUNK.search(t):
         return False
     rt = int(e.get("runtime") or 0)
-    if 10 <= rt < 20 and show is not None:
-        return _real_short_ova(e, show)
-    return rt >= 20 or (rt == 0 and bool(_RE_SPECIAL_KEEP.search(t)))
+    if rt >= 20 or (rt == 0 and bool(_RE_SPECIAL_KEEP.search(t))):
+        return True
+    if show is not None and rt < 20:
+        # shorter: real when it is an OVA of its own (Railgun's 6-minute 'All the Important Things I Learned in a
+        # Bathhouse' is AniDB's OVA 'Daiji na Koto wa Zenbu Sentou ni Osowatta'), else what the specials judge decided
+        if _real_short_ova(e, show):
+            return True
+        # under 5 minutes and no OVA of its own: a clip, not an episode ('Go! Saitama', 2 min)
+        return 5 <= rt and _judged(e) == "keep"
+    return False
+
+
+SPECIALS_JUDGE_PER_RUN = 15   # shows whose short specials the model sorts per run (each one call)
+
+
+def _judged(e):
+    try:
+        with db.db_conn() as c:
+            r = c.execute("SELECT verdict FROM specials_judged WHERE episode_id=?", (int(e["id"]),)).fetchone()
+        return r[0] if r else None
+    except Exception:
+        return None
+
+
+def judge_short_specials(show, cands):
+    """The specials you don't want are picture shows (stills with narration), commentaries, cast shows, production
+    diaries and gag shorts; every other special counts, however short. Titles alone don't always tell (Railgun's six
+    'MMR: Much More Railgun' are gag shorts; One-Punch Man's 12-minute specials are real OVAs): the model sorts a show's
+    undecided ones in one call and its verdicts are kept. -> {episode_id: 'keep'|'skip'}"""
+    if not cands:
+        return {}
+    lines = "\n".join(f"{int(e['id'])}: S00E{int(e.get('episodeNumber') or 0):02d} '{e.get('title') or ''}' ({int(e.get('runtime') or 0)} min, {str(e.get('airDate') or '?')[:4]})"
+                       for e in cands[:40])
+    prompt = ("You sort the SPECIALS of an anime series for a collector.\n"
+              "SKIP only these kinds: picture shows / picture dramas (still images with voice), commentaries (audio or "
+              "animated), cast or voice-actor shows, staff talks, production diaries or making-of, and gag shorts (a "
+              "numbered run of short comedy/chibi bonus clips, or a chibi spin-off of the series in short parts).\n"
+              "KEEP everything else: OVAs, OADs, ONAs, story specials, extra episodes, bonus episodes with a story, "
+              "crossovers, prologues, epilogues - even when short.\n"
+              + llm_agent.lessons_for("specials", f"{show.get('title')} " + " ".join(str(e.get('title') or '') for e in cands[:40])) +
+              f"SERIES: {show.get('title')} ({show.get('year') or '?'})\nSPECIALS:\n{lines}\n"
+              'Respond ONLY with JSON: {"<id>": "keep"|"skip", ...} for every id.')
+    try:
+        resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
+            "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
+            "options": {"temperature": 0.05, "num_ctx": config.LLM_NUM_CTX, "num_predict": 900},
+            "messages": [{"role": "user", "content": prompt}]}, timeout=180)
+        txt = ((resp.get("message") or {}).get("content") or "").strip()
+        j, _ = json.JSONDecoder().raw_decode(txt, txt.find("{"))
+    except Exception as ex:
+        print(f"[WARN] Specials judge: {show.get('title')}: {str(ex)[:120]}")
+        return {}
+    ids = {int(e["id"]) for e in cands[:40]}
+    out = {int(k): str(v).lower() for k, v in (j or {}).items() if str(k).isdigit() and int(k) in ids and str(v).lower() in ("keep", "skip")}
+    with db.db_conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS specials_judged (episode_id INTEGER PRIMARY KEY, series_id INTEGER, label TEXT, verdict TEXT, ts INTEGER)")
+        c.executemany("INSERT OR REPLACE INTO specials_judged VALUES (?,?,?,?,?)",
+                      [(i, int(show["id"]), next((str(e.get("title") or "")[:80] for e in cands if int(e["id"]) == i), ""), v, int(time.time()))
+                       for i, v in out.items()])
+    return out
 
 
 _RE_SHORT_OVA = _re.compile(r"\b(?:OVA|OAD)\b", _re.I)
@@ -706,8 +765,9 @@ def _real_short_ova(e, show):
             for aid, typ, _eps, _src in (mappings.MAPPINGS.resolve_episode(tvdb_id=show["tvdbId"], season=0, episode=int(e.get("episodeNumber") or 0),
                                                                           media_type="show") or [])[:1]:
                 a = animedb.by_id(anidb_id=aid) or {}
-                if typ == "Episode" and str(a.get("type") or "").upper() in ("OVA", "ONA", "SPECIAL", "MOVIE") and int(a.get("episode_minutes") or 0) >= 10:
-                    return True
+                if (typ == "Episode" and str(a.get("type") or "").upper() in ("OVA", "ONA", "SPECIAL", "MOVIE")
+                        and (int(a.get("episode_minutes") or 0) >= 10 or 0 < int(a.get("episodes") or 0) <= 2)):
+                    return True   # its own AniDB entry: a short one only when it is one or two episodes, not a series of shorts
         words = {w for n in [show.get("title")] + [x.get("title") for x in show.get("alternateTitles") or []]
                  for w in parser.norm_title(n or "").split() if len(w) >= 4}
         for a in animedb.lookup_title(t, limit=5) or []:
@@ -731,6 +791,7 @@ def monitor_specials(dry=False):
     today = time.strftime("%Y-%m-%d", time.gmtime(time.time() - _DAY))
     now = int(time.time())
     newly, in_radarr, examples, undo, films, n_partial = [], 0, [], [], [], 0
+    judged_shows = 0
     with db.db_conn() as c:
         # each special is monitored once: one that was unmonitored later (a mislabelled release, your choice) stays so
         done_before = {r[0] for r in c.execute("SELECT episode_id FROM specials_log")}
@@ -746,6 +807,16 @@ def monitor_specials(dry=False):
             # some seasons are unmonitored because you already have good enough copies of them, not because you don't
             # want the rest of the show: specials you monitor here stay monitored. The app itself doesn't add any.
             continue
+        if not dry and judged_shows < SPECIALS_JUDGE_PER_RUN:
+            und = [e for e in eps if e.get("seasonNumber") == 0 and not e.get("monitored") and not e.get("hasFile")
+                   and e["id"] not in done_before and int(e.get("runtime") or 0) < 20
+                   and (e.get("title") or "").strip().upper() not in ("", "TBA", "TBD") and e.get("airDate") and e["airDate"] <= today
+                   and int(e.get("runtime") or 0) >= 5
+                   and not _RE_SPECIAL_JUNK.search(e.get("title") or "") and _judged(e) is None
+                   and not _special_wanted(e, today, s)]
+            if und:
+                judged_shows += 1
+                judge_short_specials(s, und)
         ids = []
         for e in eps:
             if (e.get("seasonNumber") == 0 and e.get("monitored") and not e.get("hasFile") and e["id"] in done_before
