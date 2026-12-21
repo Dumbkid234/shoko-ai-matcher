@@ -691,7 +691,8 @@ def _special_wanted(e, today, show=None):
         # Bathhouse' is AniDB's OVA 'Daiji na Koto wa Zenbu Sentou ni Osowatta'), else what the specials judge decided
         if _real_short_ova(e, show):
             return True
-        return _judged(e) == "keep"
+        # under 5 minutes and no OVA of its own: a clip, not an episode ('Go! Saitama', 2 min)
+        return 5 <= rt and _judged(e) == "keep"
     return False
 
 
@@ -719,7 +720,7 @@ def judge_short_specials(show, cands):
     prompt = ("You sort the SPECIALS of an anime series for a collector.\n"
               "SKIP only these kinds: picture shows / picture dramas (still images with voice), commentaries (audio or "
               "animated), cast or voice-actor shows, staff talks, production diaries or making-of, and gag shorts (a "
-              "numbered run of short comedy/chibi bonus clips).\n"
+              "numbered run of short comedy/chibi bonus clips, or a chibi spin-off of the series in short parts).\n"
               "KEEP everything else: OVAs, OADs, ONAs, story specials, extra episodes, bonus episodes with a story, "
               "crossovers, prologues, epilogues - even when short.\n"
               + llm_agent.lessons_for("specials", f"{show.get('title')} " + " ".join(str(e.get('title') or '') for e in cands[:40])) +
@@ -810,6 +811,7 @@ def monitor_specials(dry=False):
             und = [e for e in eps if e.get("seasonNumber") == 0 and not e.get("monitored") and not e.get("hasFile")
                    and e["id"] not in done_before and int(e.get("runtime") or 0) < 20
                    and (e.get("title") or "").strip().upper() not in ("", "TBA", "TBD") and e.get("airDate") and e["airDate"] <= today
+                   and int(e.get("runtime") or 0) >= 5
                    and not _RE_SPECIAL_JUNK.search(e.get("title") or "") and _judged(e) is None
                    and not _special_wanted(e, today, s)]
             if und:

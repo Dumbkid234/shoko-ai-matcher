@@ -250,6 +250,8 @@ _SEED_LESSONS = [
      "Chibi gag shorts."),
     ("specials", "My Little Sister Can't Be This Cute S00 'Animated Commentary 1-15'; Vision of Escaflowne 'Club Escaflowne'", "skip",
      "Commentaries and cast shows."),
+    ("specials", "Toilet-bound Hanako-kun S00 'After School Hanako-kun: ...' (8 parts, 10 min); Dimension W 'Rose's Counseling Room 1-5'", "skip",
+     "Chibi comedy spin-off shorts and a numbered gag corner: gag shorts."),
     ("specials", "Fullmetal Alchemist: Brotherhood S00 'Yet Another Man's Battlefield', 'The Blind Alchemist' (13-18 min)", "keep",
      "Story OVAs: short, but real episodes."),
     ("specials", "One-Punch Man S00 'The Shadow That Snuck Up Too Close', 'Genos and Amnesia' (12 min)", "keep",
