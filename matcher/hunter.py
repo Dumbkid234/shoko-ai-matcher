@@ -952,6 +952,10 @@ def _clean_title(rel_title, show_title, season=None, episode=None):
     """The same release under a name Sonarr/Radarr can't misread: their own show title + SxxEyy (or year) + the
     original's group and quality tags."""
     grp = parser.parse_anime_filename(rel_title).get("group") or ""
+    if _re.fullmatch(r"[0-9A-Fa-f]{8}", grp):
+        # a CRC is no group: 'Netaro-Sword Art Online-S00E23-...-1DADB9E7' is Netaro's (Sonarr showed '1DADB9E7')
+        m = _re.match(r"^\[?([A-Za-z0-9][\w.&]{1,24})\]?[\s.]*-", rel_title or "") or _re.search(r"-([A-Za-z][\w.&]{1,24})$", _RE_CRC.sub("", rel_title or "").strip(" -[]()"))
+        grp = m.group(1) if m and not _re.fullmatch(r"[0-9A-Fa-f]{8}", m.group(1)) else ""
     num = (f"S{int(season):02d}E{int(episode):02d}" if episode is not None else f"S{int(season):02d}") if season is not None else ""
     parts = [f"[{grp}]" if grp else "", show_title, f"- {num} -" if num else "-", _tech_tail(rel_title)]
     return " ".join(x for x in parts if x).strip(" -")
@@ -1651,6 +1655,11 @@ def fill_missing(now, report):
         # Sonarr's mapping alone isn't enough: 'Yandere Dark Elf S01E01 A Girl I Met in Another World' was mapped to
         # Another World (2019). The release has to name this show, and a bundle of several shows/seasons is skipped
         # ('Strike Witches (S1 +S2 + 501st + Movie), Brave Witches (S1 + OVA)').
+        # never a release already imported into this show (by title or CRC), the same memory the main pass keeps: the
+        # DragsterPS 'Saint Seiya S01'/'S02' packs, imported and remapped long ago, were grabbed again for S01's gaps
+        used = _imported_titles(sid)
+        res = [r for r in res if _norm_rel(r.get("title") or "") not in used
+               and not any("crc:" + m.upper() in used for m in _RE_CRC.findall(r.get("title") or ""))]
         ok_now = [r for r in res if _any_version_ok(r)]
         if not any(int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn for r in ok_now):
             # nothing without a penalty: a release refused only for AV1 is still better than no copy (your call)
