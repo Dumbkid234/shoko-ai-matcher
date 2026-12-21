@@ -2649,6 +2649,37 @@ def run_ai_task_planner(only_title=None):
         config.audit_lock.release()
 
 
+def _drop_stale_duplicate_targets(atype, targets):
+    """A 'Wrong Duplicate Episode!' file is deleted only while the copy it duplicates is still there, checked right
+    before the delete: Sword Art Online's 'Alicization 18.5: Recollection' lost both copies in one minute (the
+    release pass removed the S00E24 copy as the worse one, then this task removed the new S00E23 copy as a duplicate of
+    the S00E24 copy planned an hour earlier). -> (targets to delete, targets kept)"""
+    if atype != "sonarr":
+        return targets, []
+    keep, stale = [], []
+    for tg in targets:
+        try:
+            with db.db_conn() as c:
+                r = c.execute("SELECT reason FROM arr_audits WHERE audit_key=?", (tg.get("audit_key"),)).fetchone()
+            m = re.search(r"Valid copy already exists at S(\d{1,2})E(\d{1,4})", (r["reason"] if r else "") or "")
+            if not m:
+                keep.append(tg)
+                continue
+            ef = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(tg['arr_file_id'])}", timeout=15) or {}
+            eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(ef.get('seriesId') or 0)}", timeout=30) or [] if ef.get("seriesId") else []
+            if any(int(e.get("seasonNumber") or 0) == int(m.group(1)) and int(e.get("episodeNumber") or 0) == int(m.group(2))
+                   and e.get("hasFile") and int(e.get("episodeFileId") or 0) != int(tg["arr_file_id"]) for e in eps):
+                keep.append(tg)
+            else:
+                stale.append(tg)
+                with db.db_conn() as c:
+                    c.execute("UPDATE arr_audits SET status='resolved', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (tg.get("audit_key"),))
+                print(f"[ARR-GUARD] kept file {tg['arr_file_id']}: its valid copy S{int(m.group(1)):02d}E{int(m.group(2)):02d} is gone")
+        except Exception:
+            stale.append(tg)   # unknown: keep the file
+    return keep, stale
+
+
 def execute_approved_ai_task(task_key):
     with db.db_conn() as c:
         t = c.execute("SELECT * FROM ai_tasks WHERE task_key=?", (task_key,)).fetchone()
@@ -2698,7 +2729,10 @@ def execute_approved_ai_task(task_key):
                     _untrack_finished_downloads(int(ef0["seriesId"]), title)   # or it imports the same copies again
             except Exception:
                 pass
+        targets, stale = _drop_stale_duplicate_targets(atype, targets)
         msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=True, blocklist=True) for tg in targets]
+        if stale:
+            msgs.append(f"kept {len(stale)} file(s): the 'valid copy' they duplicate is gone now")
         with db.db_conn() as c:
             c.execute("UPDATE ai_tasks SET status='executed', updated_at=CURRENT_TIMESTAMP WHERE task_key=?", (task_key,))
         return " | ".join(msgs)
