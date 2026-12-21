@@ -266,7 +266,8 @@ def tmdb_live_action(title, year):
             y = str(m.get("release_date") or "")[:4]
             names = {parser.norm_title(m.get("title") or ""), parser.norm_title(m.get("original_title") or "")}
             if y.isdigit() and abs(int(y) - int(year)) <= 1 and any(n and (n == nt or n in nt or nt in n) for n in names):
-                out = 16 not in (m.get("genre_ids") or [])
+                g = m.get("genre_ids") or []
+                out = 16 not in g and 99 not in g   # not animated, not a documentary ('The Era of Space Battleship Yamato')
                 break
     except Exception:
         return False
