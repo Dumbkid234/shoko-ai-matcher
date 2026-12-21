@@ -722,7 +722,10 @@ def _live_action(e, show):
         return False
     try:
         from . import animedb
-        return any(animedb.tmdb_live_action(q, int(y)) for q in (f"{show.get('title') or ''}: {t}", t))
+        qs = (f"{show.get('title') or ''}: {t}", t)
+        if any(animedb.lookup_title(q, limit=1) for q in qs):
+            return False   # AniDB lists it: anime ('Lupin III: Pilot Film' has no Animation genre on TMDB)
+        return any(animedb.tmdb_live_action(q, int(y)) for q in qs)
     except Exception:
         return False
 
