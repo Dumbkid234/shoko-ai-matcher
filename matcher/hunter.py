@@ -1134,7 +1134,10 @@ def hunt_sonarr(budget, now, report):
                             and sum(1 for sp in specials if _special_match(r["title"], sp, id(r) in mine_ids, title)) == 1}
                 # by numbering (S00E06) only when the release is named for this show itself: '[hchcsen].Mobile.Suit.
                 # Gundam-san.S00E06' is Gundam-san's special 6, not Mobile Suit Gundam's 'The Impression of First Gundam'
-                pool = ([r for r in mine if _covers(r["title"], ep) and id(r) not in other_show and _names_exactly(r["title"], tgt)]
+                # never by an absolute number alone: TVDB gives Iron-Blooded Orphans' 83-minute 'Urdr-Hunt' special the
+                # absolute number 26, and '[HorribleSubs] ... Iron-Blooded Orphans - 26' (season 2 episode 1) was sent for it
+                pool = ([r for r in mine if _covers(r["title"], ep) and id(r) not in other_show and _names_exactly(r["title"], tgt)
+                         and _special_release_ok(r["title"], ep, specials, title)]
                         + [r for r in usable if id(r) in by_title])
             else:
                 # and not another anime that TVDB files as a later season of this series: '[HorribleSubs] Saki - The
