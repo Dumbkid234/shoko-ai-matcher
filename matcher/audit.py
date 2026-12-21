@@ -1159,7 +1159,13 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
             reasons.append(f"Shoko ED2K says this is a {shoko_ep['type']} ('{shoko_ep['title']}'), not the main movie")
     else:
         arr_tmdb, arr_tvdb = arr_hint.get("tmdb_id"), arr_hint.get("tvdb_id")
-        if arr_tmdb and shoko_tmdb_shows and int(arr_tmdb) not in shoko_tmdb_shows and not _tvdb_folded(shoko_ep, shoko_series_name, arr_hint):
+        # a special TVDB files under the main show that AniDB/TMDB keep as their own entry ('Mini Link Click S2' is Link
+        # Click S00E28 'The Hour Hand Flees'): the slot's title is the hash's episode title, so it is in the right place
+        same_special = bool(shoko_ep) and any(
+            int(a.get("season") or 0) == 0 and evidence.meaningful_title(shoko_ep.get("title"))
+            and parser.titles_genuinely_match(shoko_ep.get("title"), a.get("title") or "") for a in (arr_hint.get("episodes") or []))
+        if (arr_tmdb and shoko_tmdb_shows and int(arr_tmdb) not in shoko_tmdb_shows and not _tvdb_folded(shoko_ep, shoko_series_name, arr_hint)
+                and not same_special):
             if mapping_idx.anidb_matches_external(shoko_aid, tvdb_id=arr_tvdb, tmdb_id=arr_tmdb, imdb_id=arr_hint.get("imdb_id")) is not True:
                 severity = "blatant"
                 reasons.append(f"Shoko ED2K matched '{shoko_series_name}' (TMDB {shoko_tmdb_shows}), NOT Sonarr show TMDB #{arr_tmdb}")
