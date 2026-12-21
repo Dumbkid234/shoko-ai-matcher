@@ -446,6 +446,16 @@ def _special_in_other_series(ep, sid, show_title):
                                     lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(x['id'])}", timeout=60) or [])
             if any(e.get("hasFile") and norm(e.get("title")) == t for e in eps):
                 return x.get("title")
+            # the special's title carries the other series' name before the episode's own: Lupin III S00E62 'The
+            # Woman Called Fujiko Mine: Ghost Town' is episode 'Ghost Town' of 'Lupin the Third: The Woman Called
+            # Fujiko Mine', which you have
+            xt = norm(x.get("title"))
+            for e in eps:
+                et = norm(e.get("title"))
+                if e.get("hasFile") and len(et) >= 6 and t.endswith(et) and len(t) > len(et):
+                    head = t[:-len(et)]
+                    if len(head) >= 6 and head in xt:
+                        return x.get("title")
     except Exception:
         return None
     return None
@@ -661,16 +671,51 @@ def partly_monitored(series):
     return any(x.get("monitored") for x in regular) and any(not x.get("monitored") for x in regular)
 
 
-def _special_wanted(e, today):
+def _special_wanted(e, today, show=None):
     """Real content worth keeping: aired, full length (20+ min) or untimed but called an OVA/movie, not a recap,
-    preview, picture drama or other extra, and not 'TBA'."""
+    preview, picture drama or other extra, and not 'TBA'. A 10-19 minute special counts when it is a real OVA:
+    see _real_short_ova."""
     t = (e.get("title") or "").strip()
     if not t or t.upper() in ("TBA", "TBD") or not e.get("airDate") or e["airDate"] > today:
         return False
     if _RE_SPECIAL_JUNK.search(t):
         return False
     rt = int(e.get("runtime") or 0)
+    if 10 <= rt < 20 and show is not None:
+        return _real_short_ova(e, show)
     return rt >= 20 or (rt == 0 and bool(_RE_SPECIAL_KEEP.search(t)))
+
+
+_RE_SHORT_OVA = _re.compile(r"\b(?:OVA|OAD)\b", _re.I)
+
+
+def _real_short_ova(e, show):
+    """A 10-19 minute special is mostly a bonus short (commentaries, chibi gags, cast games), but some are real OVAs:
+    Fullmetal Alchemist: Brotherhood's 'Yet Another Man's Battlefield' (18 min), Guilty Crown 'Lost Christmas',
+    Naruto's OVAs. Real when the title says OVA/OAD, when AniDB (by the TVDB mapping) files it as an episode of its own
+    OVA/ONA/special/film entry of 10+ minutes, or when AniDB has an entry of that name of 10+ minute episodes, at most
+    4 of them, whose title shares a word with the show ('Sword Art Offline' has 9: bonus shorts). -> bool"""
+    t = (e.get("title") or "").strip()
+    if _RE_SHORT_OVA.search(t):
+        return True
+    try:
+        from . import animedb
+        if show.get("tvdbId"):
+            mappings.MAPPINGS.refresh_if_needed()
+            for aid, typ, _eps, _src in (mappings.MAPPINGS.resolve_episode(tvdb_id=show["tvdbId"], season=0, episode=int(e.get("episodeNumber") or 0),
+                                                                          media_type="show") or [])[:1]:
+                a = animedb.by_id(anidb_id=aid) or {}
+                if typ == "Episode" and str(a.get("type") or "").upper() in ("OVA", "ONA", "SPECIAL", "MOVIE") and int(a.get("episode_minutes") or 0) >= 10:
+                    return True
+        words = {w for n in [show.get("title")] + [x.get("title") for x in show.get("alternateTitles") or []]
+                 for w in parser.norm_title(n or "").split() if len(w) >= 4}
+        for a in animedb.lookup_title(t, limit=5) or []:
+            if (str(a.get("type") or "").upper() in ("OVA", "ONA", "SPECIAL") and int(a.get("episode_minutes") or 0) >= 10
+                    and 0 < int(a.get("episodes") or 0) <= 4 and words & set(parser.norm_title(a.get("title") or "").split())):
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def monitor_specials(dry=False):
@@ -709,7 +754,7 @@ def monitor_specials(dry=False):
                 undo.append(e["id"])   # monitored here earlier, but Radarr has this film: Sonarr would only duplicate it
                 continue
             if (config.ANIME_RADARR_URL and e.get("seasonNumber") == 0 and not e.get("hasFile") and sum(1 for f in films if f.endswith("(added)")) < FILMS_TO_RADARR_PER_RUN
-                    and (e.get("monitored") or (e["id"] not in done_before and _special_wanted(e, today)))):
+                    and (e.get("monitored") or (e["id"] not in done_before and _special_wanted(e, today, s)))):
                 try:
                     r = route_film(s, e, dry)
                 except Exception as ex:
@@ -719,7 +764,7 @@ def monitor_specials(dry=False):
                     films.append(f"{s.get('title')}: {e.get('title')} ({ {'added': 'added', 'in_radarr': 'already in Radarr'}.get(r, 'already in your library')})")
                     done_before.add(e["id"])
                     continue
-            if e.get("seasonNumber") != 0 or e.get("monitored") or e.get("hasFile") or e["id"] in done_before or not _special_wanted(e, today):
+            if e.get("seasonNumber") != 0 or e.get("monitored") or e.get("hasFile") or e["id"] in done_before or not _special_wanted(e, today, s):
                 continue
             if _special_in_radarr(e, s.get("title")):
                 in_radarr += 1
