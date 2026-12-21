@@ -664,8 +664,9 @@ def route_film(show, e, dry=False):
 
 
 def partly_monitored(series):
-    """You monitor only some regular seasons of this series (Pokémon: just Horizons): its specials and films are left
-    to you, never monitored or sent to Radarr by the app."""
+    """You monitor only some regular seasons of this series (Pokémon: just Horizons), usually because your copies of
+    the others are good enough: its specials and films are left to you, never monitored, unmonitored or sent to Radarr
+    by the app."""
     regular = [x for x in series.get("seasons") or [] if int(x.get("seasonNumber") or 0) > 0
                and int((x.get("statistics") or {}).get("totalEpisodeCount") or 1) > 0]
     return any(x.get("monitored") for x in regular) and any(not x.get("monitored") for x in regular)
@@ -742,10 +743,8 @@ def monitor_specials(dry=False):
         except Exception:
             continue
         if partial:
-            # you picked which seasons you want: take back the specials this app monitored here, and touch nothing else
-            back = [e["id"] for e in eps if e.get("seasonNumber") == 0 and e.get("monitored") and not e.get("hasFile") and e["id"] in done_before]
-            undo += back
-            n_partial += len(back)
+            # some seasons are unmonitored because you already have good enough copies of them, not because you don't
+            # want the rest of the show: specials you monitor here stay monitored. The app itself doesn't add any.
             continue
         ids = []
         for e in eps:
