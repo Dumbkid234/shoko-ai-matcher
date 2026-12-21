@@ -245,6 +245,10 @@ def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id
         named = parser.norm_title(show_title) and parser.norm_title(show_title) in parser.norm_title(t)
         if not _special_match(t, ep, bool(named), show_title):
             continue
+        if _RE_EP_DASH.search(t) and not _RE_S00.search(t) and not _re.search(r"\d", ep.get("title") or ""):
+            # 'Kimetsu no Yaiba Hashira Geiko Hen - 02' is episode 2 of the Hashira Training TV arc, not the
+            # compilation film called 'Hashira Geiko-hen' (S00E15): a numbered episode of the arc the special is named for
+            continue
         if sum(1 for sp in specials if _special_match(t, sp, bool(named), show_title)) != 1:
             continue   # names several specials: a pack or ambiguous
         mapped = int(r.get("mappedSeriesId") or 0)
@@ -335,6 +339,7 @@ def _covers(rel_title, ep):
 
 
 _RE_REGULAR_EP = _re.compile(r"\bS0*[1-9]\d?E\d{1,4}\b", _re.I)
+_RE_EP_DASH = _re.compile(r"[\s._]-[\s._]\d{1,3}(?:v\d)?(?=[\s._\[(]|$)|\bE\d{1,3}\b", _re.I)   # '... - 02', '.-.02.', 'E02'
 SPECIAL_QUERIES = 5           # specials searched by their own title, per series per run
 
 
