@@ -684,16 +684,24 @@ def _special_wanted(e, today, show=None):
     if _RE_SPECIAL_JUNK.search(t):
         return False
     rt = int(e.get("runtime") or 0)
-    if rt >= 20 or (rt == 0 and bool(_RE_SPECIAL_KEEP.search(t))):
-        return True
-    if show is not None and rt < 20:
-        # shorter: real when it is an OVA of its own (Railgun's 6-minute 'All the Important Things I Learned in a
-        # Bathhouse' is AniDB's OVA 'Daiji na Koto wa Zenbu Sentou ni Osowatta'), else what the specials judge decided
+    if show is not None:
+        # an OVA of its own counts at any length (Railgun's 6-minute 'All the Important Things I Learned in a
+        # Bathhouse' is AniDB's OVA 'Daiji na Koto wa Zenbu Sentou ni Osowatta'); otherwise the specials judge's
+        # verdict decides, at any length: Soul Eater's 51 'Late Show' rebroadcasts run 25 minutes
         if _real_short_ova(e, show):
             return True
-        # under 5 minutes and no OVA of its own: a clip, not an episode ('Go! Saitama', 2 min)
-        return 5 <= rt and _judged(e) == "keep"
-    return False
+        v = _judged(e)
+        if v:
+            return v == "keep" and (rt == 0 or rt >= 5)   # under 5 minutes: a clip ('Go! Saitama', 2 min)
+    return rt >= 20 or (rt == 0 and bool(_RE_SPECIAL_KEEP.search(t)))
+
+
+def _judge_candidates(eps, today, show):
+    """A show's missing, aired specials still waiting for the judge's verdict."""
+    return [e for e in eps if e.get("seasonNumber") == 0 and not e.get("hasFile")
+            and (e.get("title") or "").strip().upper() not in ("", "TBA", "TBD") and e.get("airDate") and e["airDate"] <= today
+            and (int(e.get("runtime") or 0) == 0 or int(e.get("runtime") or 0) >= 5)
+            and not _RE_SPECIAL_JUNK.search(e.get("title") or "") and _judged(e) is None and not _real_short_ova(e, show)]
 
 
 SPECIALS_JUDGE_PER_RUN = 15   # shows whose short specials the model sorts per run (each one call)
@@ -708,7 +716,7 @@ def _judged(e):
         return None
 
 
-def judge_short_specials(show, cands):
+def judge_short_specials(show, cands):  # any length
     """The specials you don't want are picture shows (stills with narration), commentaries, cast shows, production
     diaries and gag shorts; every other special counts, however short. Titles alone don't always tell (Railgun's six
     'MMR: Much More Railgun' are gag shorts; One-Punch Man's 12-minute specials are real OVAs): the model sorts a show's
@@ -719,7 +727,9 @@ def judge_short_specials(show, cands):
                        for e in cands[:40])
     prompt = ("You sort the SPECIALS of an anime series for a collector.\n"
               "SKIP only these kinds: picture shows / picture dramas (still images with voice), commentaries (audio or "
-              "animated), cast or voice-actor shows, staff talks, production diaries or making-of, and gag shorts (a "
+              "animated), cast or voice-actor shows, staff talks, production diaries, making-of or storyboard comparisons, "
+              "recaps / roundups / digests, rebroadcast or 'late show' versions of TV episodes, promotional introductions "
+              "('What's <series>', pre-broadcast specials), and gag shorts (a "
               "numbered run of short comedy/chibi bonus clips, or a chibi spin-off of the series in short parts).\n"
               "KEEP everything else: OVAs, OADs, ONAs, story specials, extra episodes, bonus episodes with a story, "
               "crossovers, prologues, epilogues - even when short.\n"
@@ -756,8 +766,9 @@ def _real_short_ova(e, show):
     OVA/ONA/special/film entry of 10+ minutes, or when AniDB has an entry of that name of 10+ minute episodes, at most
     4 of them, whose title shares a word with the show ('Sword Art Offline' has 9: bonus shorts). -> bool"""
     t = (e.get("title") or "").strip()
-    if _RE_SHORT_OVA.search(t):
-        return True
+    rt = int(e.get("runtime") or 0)
+    if _RE_SHORT_OVA.search(t) and (rt == 0 or rt >= 5):
+        return True   # ('Kenichi: OVA Special 4' runs 2 minutes)
     try:
         from . import animedb
         if show.get("tvdbId"):
@@ -808,15 +819,15 @@ def monitor_specials(dry=False):
             # want the rest of the show: specials you monitor here stay monitored. The app itself doesn't add any.
             continue
         if not dry and judged_shows < SPECIALS_JUDGE_PER_RUN:
-            und = [e for e in eps if e.get("seasonNumber") == 0 and not e.get("monitored") and not e.get("hasFile")
-                   and e["id"] not in done_before and int(e.get("runtime") or 0) < 20
-                   and (e.get("title") or "").strip().upper() not in ("", "TBA", "TBD") and e.get("airDate") and e["airDate"] <= today
-                   and int(e.get("runtime") or 0) >= 5
-                   and not _RE_SPECIAL_JUNK.search(e.get("title") or "") and _judged(e) is None
-                   and not _special_wanted(e, today, s)]
+            und = _judge_candidates(eps, today, s)
             if und:
                 judged_shows += 1
                 judge_short_specials(s, und)
+                # specials this app turned on earlier that the judge now calls extras go off again
+                skipped = [e["id"] for e in eps if e["id"] in done_before and e.get("monitored") and not e.get("hasFile")
+                           and _judged(e) == "skip" and not _real_short_ova(e, s)]
+                if skipped:
+                    undo += skipped
         ids = []
         for e in eps:
             if (e.get("seasonNumber") == 0 and e.get("monitored") and not e.get("hasFile") and e["id"] in done_before
@@ -853,7 +864,7 @@ def monitor_specials(dry=False):
     if undo and not dry:
         http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": undo, "monitored": False}, timeout=60)
         with db.db_conn() as c:
-            c.executemany("UPDATE specials_log SET note='in Radarr: unmonitored' WHERE episode_id=?", [(i,) for i in undo])
+            c.executemany("UPDATE specials_log SET note='unmonitored again (in Radarr, or an extra)' WHERE episode_id=?", [(i,) for i in undo])
     searched = 0
     if not dry:
         with db.db_conn() as c:
@@ -865,7 +876,7 @@ def monitor_specials(dry=False):
             searched = len(todo)
     msg = (f"Specials: {'would monitor' if dry else 'monitored'} {len(newly)} OVA/movie special(s)"
            + (f", skipped {in_radarr} already in Radarr" if in_radarr else "")
-           + (f", unmonitored {len(undo) - n_partial} earlier one(s) that Radarr has" if len(undo) > n_partial else "")
+           + (f", unmonitored {len(undo) - n_partial} earlier one(s) that Radarr has or that are extras" if len(undo) > n_partial else "")
            + (f", took back {n_partial} in series you monitor only partly" if n_partial else "")
            + (f", added {sum(1 for f in films if f.endswith('(added)'))} film(s) to Radarr" if any(f.endswith("(added)") for f in films) else "")
            + (f", unmonitored {sum(1 for f in films if not f.endswith('(added)'))} film special(s) you already have (Radarr or your library)"
