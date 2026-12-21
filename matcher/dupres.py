@@ -11,6 +11,8 @@ less is left for a click on "Resolve Duplicate".
 """
 import json
 import os
+import re
+import time
 
 from . import audit, clients, config, db, evidence, http_pool, parser
 
@@ -207,6 +209,20 @@ def _in_wrong_slot(shoko_ep_id, h):
         return False
 
 
+def _slot_refilled(rel):
+    """This Sonarr slot (same folder, same SxxEyy) already had a file deleted twice in the last 7 days. -> bool"""
+    m = re.search(r"\bS(\d{2})E(\d{2,4})\b", os.path.basename(rel or ""))
+    if not m:
+        return False
+    try:
+        with db.db_conn() as c:
+            rows = c.execute("SELECT path FROM delete_log WHERE ts > ?", (time.time() - 7 * 86400,)).fetchall()
+    except Exception:
+        return False
+    folder = os.path.basename(os.path.dirname(rel or ""))
+    return sum(1 for r in rows if folder and folder in (r[0] or "") and f"S{m.group(1)}E{m.group(2)}" in os.path.basename(r[0] or "")) >= 2
+
+
 def shoko_release_pass(dry=False):
     """Works through Shoko's 'Release Management' and 'Duplicate Files' lists, the way you would:
       * a file Shoko calls redundant that is really another cut is marked a variation in Shoko, so Shoko never
@@ -280,6 +296,12 @@ def shoko_release_pass(dry=False):
                     # season 2 episode 1, as the Urdr-Hunt special; '[SCY] Guilty Crown - 01' as 'Lost Christmas'): that
                     # slot stays wanted, the release is blocklisted so Sonarr doesn't grab it again, the slot searched
                     wrong = _in_wrong_slot(eid, h)
+                    if wrong and _slot_refilled(rel):
+                        # Sonarr keeps filing the same episode into this slot from other postings (TVDB gives the
+                        # Urdr-Hunt special the absolute number 26, so every 'Iron-Blooded Orphans - 26' lands there):
+                        # searching again only repeats it, so the slot goes off and stays for you to decide
+                        wrong = False
+                        lines.append(f"{s['SeriesTitle']}: Sonarr filed the same wrong episode into this slot again; slot unmonitored, not searched")
                     if not dry:
                         audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=wrong, blocklist=wrong, unmonitor=not wrong)
                     removed += 1

@@ -260,6 +260,8 @@ _SEED_LESSONS = [
      "Chibi gag shorts, despite 'Episode' in the title."),
     ("specials", "NANA S00 'Episode 21.5: Junko's Room'; Nadia 'The Nautilus Story I-III'; VOTOMS 'Vol. I: Stories of the A.T. VOTOMS'", "skip",
      "Recaps of the TV series told over old footage, however long."),
+    ("specials", "Mobile Suit Gundam: Iron-Blooded Orphans S00 'Urdr-Hunt: Path of the Little Challenger' (83 min)", "skip",
+     "A compilation film of the Urdr-Hunt web series: a compilation, though its name doesn't say so."),
     ("specials", "Fullmetal Alchemist: Brotherhood S00 'Yet Another Man's Battlefield', 'The Blind Alchemist' (13-18 min)", "keep",
      "Story OVAs: short, but real episodes."),
     ("specials", "One-Punch Man S00 'The Shadow That Snuck Up Too Close', 'Genos and Amnesia' (12 min)", "keep",
