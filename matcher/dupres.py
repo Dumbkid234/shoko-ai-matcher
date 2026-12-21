@@ -195,6 +195,18 @@ def _slot_episodes(h):
         return []
 
 
+def _in_wrong_slot(shoko_ep_id, h):
+    """The Sonarr slot a file sits in is not the file's own episode: Shoko's TVDB link for the episode the hash proves
+    and the slot's TVDB episode differ. Unknown -> False. -> bool"""
+    try:
+        e = http_pool.shoko_req("GET", f"/api/v3/Episode/{int(shoko_ep_id)}", timeout=15) or {}
+        shoko_tvdb = {int(x) for x in ((e.get("IDs") or {}).get("TvDB") or []) if x}
+        slot_tvdb = {int(x.get("tvdbId") or 0) for x in _slot_episodes(h)} - {0}
+        return bool(shoko_tvdb and slot_tvdb and not (shoko_tvdb & slot_tvdb))
+    except Exception:
+        return False
+
+
 def shoko_release_pass(dry=False):
     """Works through Shoko's 'Release Management' and 'Duplicate Files' lists, the way you would:
       * a file Shoko calls redundant that is really another cut is marked a variation in Shoko, so Shoko never
@@ -264,10 +276,15 @@ def shoko_release_pass(dry=False):
                 if ok and audit.users_own_file("sonarr", h["arr_file_id"]):
                     ok = False   # one of your own files: left for you
                 if ok:
+                    # the copy sat in another episode's slot (Sonarr filed '[HorribleSubs] Iron-Blooded Orphans - 26',
+                    # season 2 episode 1, as the Urdr-Hunt special; '[SCY] Guilty Crown - 01' as 'Lost Christmas'): that
+                    # slot stays wanted, the release is blocklisted so Sonarr doesn't grab it again, the slot searched
+                    wrong = _in_wrong_slot(eid, h)
                     if not dry:
-                        audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False, unmonitor=True)
+                        audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=wrong, blocklist=wrong, unmonitor=not wrong)
                     removed += 1
-                    lines.append(f"{s['SeriesTitle']}: removed the second copy {name[:80]} in Sonarr (kept {os.path.basename(k.get('AbsolutePath') or '')[:60]}); slot unmonitored")
+                    lines.append(f"{s['SeriesTitle']}: removed the second copy {name[:80]} in Sonarr (kept {os.path.basename(k.get('AbsolutePath') or '')[:60]}); "
+                                 + ("it sat in another episode's slot: blocklisted, slot searched again" if wrong else "slot unmonitored"))
                 else:
                     left += 1
                     lines.append(f"{s['SeriesTitle']}: left for you: {name[:80]}")
