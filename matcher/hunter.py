@@ -704,11 +704,30 @@ def _special_wanted(e, today, show=None):
         # verdict decides, at any length: Soul Eater's 51 'Late Show' rebroadcasts run 25 minutes
         if _real_short_ova(e, show):
             return True
+        if rt >= 40 and _live_action(e, show):
+            return False   # you collect anime only
         v = _judged(e)
         if v:
             # under 10 minutes and no OVA of its own: a gag short ('Shakugan no Shana-tan', 7 min; 'Go! Saitama', 2 min)
             return v == "keep" and (rt == 0 or rt >= 10)
     return rt >= 20 or (rt == 0 and bool(_RE_SPECIAL_KEEP.search(t)))
+
+
+def _live_action(e, show):
+    """A film-length special TMDB knows as a live-action film (Lupin III S00E02 'Strange Psychokinetic Strategy',
+    1974), tried both as '<show>: <title>' and as the title alone. -> bool"""
+    t = (e.get("title") or "").strip()
+    y = str(e.get("airDate") or "")[:4]
+    if not t or not y.isdigit():
+        return False
+    try:
+        from . import animedb
+        qs = (f"{show.get('title') or ''}: {t}", t)
+        if any(animedb.lookup_title(q, limit=1) for q in qs):
+            return False   # AniDB lists it: anime ('Lupin III: Pilot Film' has no Animation genre on TMDB)
+        return any(animedb.tmdb_live_action(q, int(y)) for q in qs)
+    except Exception:
+        return False
 
 
 def _judge_candidates(eps, today, show):
@@ -743,7 +762,7 @@ def judge_short_specials(show, cands):  # any length
     prompt = ("You sort the SPECIALS of an anime series for a collector.\n"
               "SKIP only these kinds: picture shows / picture dramas (still images with voice), commentaries (audio or "
               "animated), cast or voice-actor shows, staff talks, production diaries, making-of or storyboard comparisons, "
-              "rebroadcast or 'late show' versions of TV episodes, promotional introductions "
+              "rebroadcast or 'late show' versions of TV episodes, live-action films or dramas, promotional introductions "
               "('What's <series>', pre-broadcast specials), and gag shorts (a "
               "numbered run of short comedy/chibi bonus clips, or a chibi spin-off of the series in short parts).\n"
               "KEEP everything else: OVAs, OADs, ONAs, story specials, extra episodes, bonus episodes with a story, "

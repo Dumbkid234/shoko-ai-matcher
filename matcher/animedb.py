@@ -242,6 +242,39 @@ def kitsu_episodes(anidb_id=None, kitsu_id=None, title=None, ep_min=None, ep_max
 _TMDB_GROUP_TYPES = {1: "Original air date", 2: "Absolute", 3: "DVD", 4: "Digital", 5: "Story arc", 6: "Production", 7: "TV"}
 
 
+def tmdb_live_action(title, year):
+    """TMDB knows a film of this title from that year (one year either way) and it isn't animated (no Animation
+    genre): a live-action film, such as Lupin III's 1974 'Strange Psychokinetic Strategy' that TVDB lists among the
+    anime's specials. Unknown (no key, no match, an error) -> False. -> bool"""
+    key = getattr(config, "TMDB_API_KEY", "")
+    title = re.sub(r"\s+", " ", str(title or "")).strip()
+    if not key or not title or not year:
+        return False
+    ck = f"tmdb_la:{title.lower()}:{int(year)}"
+    with db.db_conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS web_cache (q TEXT PRIMARY KEY, results_json TEXT NOT NULL, at INTEGER NOT NULL)")
+        r = c.execute("SELECT results_json, at FROM web_cache WHERE q=?", (ck,)).fetchone()
+    if r and time.time() - r["at"] < 30 * 86400:
+        return bool(json.loads(r["results_json"]))
+    bearer = len(key) > 40
+    q = urllib.parse.urlencode({"query": title} if bearer else {"query": title, "api_key": key})
+    out = False
+    try:
+        d = _get_json(f"https://api.themoviedb.org/3/search/movie?{q}", headers={"Authorization": f"Bearer {key}"} if bearer else None)
+        nt = parser.norm_title(title)
+        for m in (d or {}).get("results") or []:
+            y = str(m.get("release_date") or "")[:4]
+            names = {parser.norm_title(m.get("title") or ""), parser.norm_title(m.get("original_title") or "")}
+            if y.isdigit() and abs(int(y) - int(year)) <= 1 and any(n and (n == nt or n in nt or nt in n) for n in names):
+                out = 16 not in (m.get("genre_ids") or [])
+                break
+    except Exception:
+        return False
+    with db.db_conn() as c:
+        c.execute("INSERT OR REPLACE INTO web_cache (q, results_json, at) VALUES (?,?,?)", (ck, json.dumps(out), int(time.time())))
+    return out
+
+
 def tmdb_episode_orders(tmdb_id):
     """The alternative episode orders TMDB lists for a show (needs TMDB_API_KEY, free from themoviedb.org).
     -> [{"name", "type", "episodes", "groups"}] ([] without a key or on failure)"""
