@@ -252,6 +252,8 @@ _SEED_LESSONS = [
      "Commentaries and cast shows."),
     ("specials", "Toilet-bound Hanako-kun S00 'After School Hanako-kun: ...' (8 parts, 10 min); Dimension W 'Rose's Counseling Room 1-5'", "skip",
      "Chibi comedy spin-off shorts and a numbered gag corner: gag shorts."),
+    ("specials", "Spice and Wolf (2024) S00 'Wise Wolf Holo's Wacchi Channel #1-#26' (7-12 min); Dumbbells 'Silverman Gym Intense Training Course'", "skip",
+     "A hosted corner or lesson segment in many numbered parts (talk, quiz, exercise), not a story: like a cast show."),
     ("specials", "Fullmetal Alchemist: Brotherhood S00 'Yet Another Man's Battlefield', 'The Blind Alchemist' (13-18 min)", "keep",
      "Story OVAs: short, but real episodes."),
     ("specials", "One-Punch Man S00 'The Shadow That Snuck Up Too Close', 'Genos and Amnesia' (12 min)", "keep",
