@@ -91,9 +91,9 @@ def _part_numbers(t):
 def _show_groups(name, anidb_name, tmdb_shows, sonarr_all):
     """The Sonarr shows a file can belong to, best first: the one with the longest title the file's or AniDB entry's name
     starts with ('Mobile Suit Gundam ZZ', which TVDB ties to Zeta's TMDB show), then those of the same TMDB show."""
-    texts = [_clean_name(name) + " ", parser.norm_title(anidb_name) + " "]
-    pre = [(len(parser.norm_title(x.get("title") or "")), x) for x in sonarr_all
-           if len(parser.norm_title(x.get("title") or "")) >= 8 and any(t.startswith(parser.norm_title(x["title"]) + " ") for t in texts)]
+    texts = [_clean_name(name) + " ", _norm(anidb_name) + " "]
+    pre = [(len(_norm(x.get("title") or "")), x) for x in sonarr_all
+           if len(_norm(x.get("title") or "")) >= 8 and any(t.startswith(_norm(x["title"]) + " ") for t in texts)]
     out = [[x for n, x in pre if n == max(m for m, _ in pre)]] if pre else []
     out.append([x for x in sonarr_all if x.get("tmdbId") and int(x["tmdbId"]) in tmdb_shows])
     return [g for g in out if g]

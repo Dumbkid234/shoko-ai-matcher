@@ -363,6 +363,7 @@ check("opening", slot("[smol] Show - NCED 01 (BD).mkv", [("Credits", 1, "Chapter
 check("same day, another length", slot("[X] Show - Extra.mkv", [("Special", 3, "Extra", "2005-12-23")], 3, "Show", *HC), None)
 SHOWS = [{"title": "Mobile Suit Gundam", "tmdbId": 1}, {"title": "Mobile Suit Gundam ZZ", "tmdbId": 0}, {"title": "Mobile Suit Zeta Gundam", "tmdbId": 13674}]
 check("longest show name first", [[x["title"] for x in g] for g in adopt._show_groups("[h] Mobile Suit Gundam ZZ S00E01 [BD].mkv", "Mobile Suit Gundam ZZ", {13674}, SHOWS)], [["Mobile Suit Gundam ZZ"], ["Mobile Suit Zeta Gundam"]])
+check("show name with an accent", [x["title"] for g in adopt._show_groups("[AT] Pokemon Chronicles - 020 - Trouble In Big Town.mkv", "Pocket Monsters", set(), [{"title": "Pokémon"}, {"title": "Pokémon Chronicles"}]) for x in g], ["Pokémon Chronicles"])
 MZ = [{"title": "Megazone 23", "year": 1985, "runtime": 81, "tmdbId": 1}, {"title": "Megazone 23 III - Part 2 - Day of Liberation", "year": 1989, "runtime": 50, "tmdbId": 3},
       {"title": "Megazone 23 III - Part 1 - The Awakening of Eve", "year": 1989, "runtime": 52, "tmdbId": 4}]
 adopt.http_pool.arr_req = lambda *a, **k: MZ
