@@ -115,6 +115,9 @@ G = ["Legend of the Galactic Heroes: Die Neue These", "Ginga Eiyuu Densetsu: Die
 check("typo + season", hunter._names_show_and_season(K, G, 2), True)
 check("other season", hunter._names_show_and_season(K, G, 3), False)
 check("older show", hunter._names_show_and_season("[X] Ginga Eiyuu Densetsu (Season 2) [DVD]", G, 2), False)
+check("special by absolute", hunter._covers("[sam] One Punch Man S2 - OVA - 03 [BD 1080p FLAC]", {"seasonNumber": 0, "episodeNumber": 2, "absoluteEpisodeNumber": 3}), False)
+check("special by S00", hunter._covers("Show S00E02 1080p", {"seasonNumber": 0, "episodeNumber": 2, "absoluteEpisodeNumber": 3}), True)
+check("regular by absolute", hunter._covers("[X] Show - 26 [1080p]", {"seasonNumber": 2, "episodeNumber": 2, "absoluteEpisodeNumber": 26}), True)
 check("op collection", bool(hunter._RE_EXTRA_FILE.search("[KaixeRho-mSubs] Blue Comet SPT Layzner OP Collection Disc 1 [D7D909E8]")), True)
 check("not op collection", bool(hunter._RE_EXTRA_FILE.search("Show - 05 - The Stamp Collection")), False)
 P = "/anime/Saint Seiya (1986) [tvdb-72775]/Saint Seiya (1986) - S%02dE%02d - 089 - X [HDTV-1080p][x264 8bit]-DragsterPS.mkv"
