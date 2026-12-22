@@ -56,7 +56,7 @@ SINGLES = [
 
 FOREIGN = [("Goldorak.S01E70.MULTi.1080p.WEBRip.DD2.0.x265-[BATGirl]", True), ("[DragsterPS] Saint Seiya S01 [1080p] [Multi-Audio] [Multi-Subs]", False),
            ("Macross [DUAL] [BD 1080p] [Leg: Shin Seiki Animes]", True), ("Show.S01.MULTi.1080p.BluRay.x264-ENGLiSH", False),
-           ("[Erai-raws] Show - 01 [1080p][Multiple Subtitle]", False), ("Show S01 VOSTFR 1080p", True), ("Show.S01.TRUEFRENCH.720p", True)]
+           ("[Erai-raws] Show - 01 [1080p][Multiple Subtitle]", False), ("Show S01 VOSTFR 1080p", True), ("City.Hunter.the.Movie.Angel.Dust.2023.SUB.1080p.WEB.H264-FW", True), ("[Erai-raws] Show - 01 [1080p][Multi-Sub]-FW", False), ("Show.S01.TRUEFRENCH.720p", True)]
 
 NOT_VIDEO = [('[HorribleSubs] Saki - The Nationals - 13 [1080p] [01/37] - "[HorribleSubs] Saki - The Nationals - 13 [1080p].mkv.001"', "", True),
              ('[CBM] Prison School (Dual Audio) [BD 1080p x265 10bit] [1/5] - "[CBM].Prison.School.-.OAD.-.Mad.Wax.(480p.Subbed).[x265.10bit].[C64100AB].mkv"', "Mad Wax", False),

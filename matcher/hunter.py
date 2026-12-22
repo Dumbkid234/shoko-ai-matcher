@@ -1516,7 +1516,8 @@ _RE_UNKNOWN_SERIES = _re.compile(r"^unknown series", _re.I)
 # made for viewers of another language, with no English: '[Leg: Shin Seiki Animes]' (Portuguese subtitles),
 # 'Goldorak.S01E70.MULTi.1080p.WEBRip' (French scene: MULTi = French + Japanese audio, French subtitles only)
 _RE_FOREIGN_ONLY = _re.compile(r"\b(?:leg|legendad[oa]s?|legendas|dublad[oa]|vostfr|vosta|vosi|sub[\s._-]?(?:esp|ita|fra?|ptbr|pt)|"
-                               r"castellano|latino|pt[\s._-]?br|vff|vfq|vfi|vf2|truefrench|french|german|multi(?![\s._-]?(?:audio|subs?|lang)))\b", _re.I)
+                               r"castellano|latino|pt[\s._-]?br|vff|vfq|vfi|vf2|truefrench|french|german|multi(?![\s._-]?(?:audio|subs?|lang)))\b|"
+                               r"\bsub\b.*-fw$", _re.I)   # group FW: French web releases, 'SUB' = French subtitles
 _RE_ENGLISH = _re.compile(r"\b(?:eng(?:lish)?|en|dual[\s._-]?audio|multi[\s._-]?subs?|multisub)\b", _re.I)
 
 
