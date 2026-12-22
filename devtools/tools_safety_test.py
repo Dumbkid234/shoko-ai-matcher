@@ -189,6 +189,7 @@ for slot, want in ((EPS[0], "blatant"), (EPS[1], None)):
     if h:
         check("belongs in S00E02", "Actually belongs in Sonarr S00E02" in h["reason"], True)
 
+audit._title_df = lambda: {"summer": 9, "movie": 50, "ova": 50}
 # ---- the film, not the series of the same name
 TV = {"future boy conan": [("TV", 1978)], "nadia the secret of blue water": [("TV", 1990), ("MOVIE", 1991)], "sand land": [("MOVIE", 2023)],
       "slam dunk": [("TV", 1993)]}
@@ -206,7 +207,6 @@ for rel, title, year, want in (
         ("City Hunter the Movie Angel Dust 2023 MULTi 1080p WEB H265-FW", "City Hunter the Movie: Angel Dust", 2023, False),   # French
         ("City Hunter the Movie Angel Dust 2023 1080p BluRay Dual Audio", "City Hunter the Movie: Angel Dust", 2023, True)):
     check(rel, hunter._film_release_ok(rel, {"title": title, "year": year}, [title]), want)
-audit._title_df = lambda: {"summer": 9, "movie": 50, "ova": 50}
 for rel, title, alts, want in (
         ("The.Tunnel.to.Summer.the.Exit.of.Goodbyes.2022", "The Summer", ["That Summer"], False),
         ("The Summer 2023 1080p WEB-DL", "The Summer", [], True),
