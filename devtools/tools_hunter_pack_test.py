@@ -110,6 +110,11 @@ check("bare season ids", [x["episodes"][0]["id"] for x in v][:6], [104, 109, 106
 check("bare season gap", hunter._number_bare_season(files(*[f"Episode {n}.mkv" for n in range(1, 12)]), S2), False)
 check("bare season offset", hunter._number_bare_season(files(*[f"{n}.mkv" for n in range(13, 25)]), S2), False)
 check("bare season named", hunter._number_bare_season(files(*[f"Show - {n}.mkv" for n in range(1, 13)]), S2), False)
+K = "[Kuzen] Gina Eiyuu Densetsu - Die Neue These - Seiran (Season 2) [BD 1920x1080 HEVC10 AAC] [Dual-Audio]"
+G = ["Legend of the Galactic Heroes: Die Neue These", "Ginga Eiyuu Densetsu: Die Neue These"]
+check("typo + season", hunter._names_show_and_season(K, G, 2), True)
+check("other season", hunter._names_show_and_season(K, G, 3), False)
+check("older show", hunter._names_show_and_season("[X] Ginga Eiyuu Densetsu (Season 2) [DVD]", G, 2), False)
 check("op collection", bool(hunter._RE_EXTRA_FILE.search("[KaixeRho-mSubs] Blue Comet SPT Layzner OP Collection Disc 1 [D7D909E8]")), True)
 check("not op collection", bool(hunter._RE_EXTRA_FILE.search("Show - 05 - The Stamp Collection")), False)
 P = "/anime/Saint Seiya (1986) [tvdb-72775]/Saint Seiya (1986) - S%02dE%02d - 089 - X [HDTV-1080p][x264 8bit]-DragsterPS.mkv"

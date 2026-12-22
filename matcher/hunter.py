@@ -2482,12 +2482,7 @@ def _release_is_series(rec, cache):
             sev = ""
         return "other" if sev else ""
     if words - known:
-        # an uploader's typo in one word of a long, otherwise exact name ('Gina Eiyuu Densetsu - Die Neue These -
-        # Seiran' for Ginga) is still this show; a short name, or two odd words, stays unsure
-        odd = words - known
-        if not (len(odd) == 1 and len(words & known) >= 4
-                and max(difflib.SequenceMatcher(None, next(iter(odd)), k).ratio() for k in known) >= 0.85):
-            return ""
+        return ""
     m = _RE_EP_TITLE.search(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel))
     ep_words = _stem_tokens(_RE_TECH.sub("", m.group(1))) if m else set()
     if len(ep_words) >= 2:
@@ -2528,6 +2523,22 @@ def _number_unread_files(vids, eps):
 
 
 _RE_BARE_NO = _re.compile(r"^\s*(?:Episode|Ep|E)?[\s._#-]*(\d{1,3})(?:v\d)?\s*$", _re.I)
+
+
+def _names_show_and_season(rel, names, sn):
+    """The release carries a whole title of the show (4+ words, one typo allowed: 'Gina' for 'Ginga Eiyuu Densetsu -
+    Die Neue These') and says it is this very season ('- Seiran (Season 2)'). The leftover word is then the season's
+    own subtitle. -> bool"""
+    tags = {int(a or b) for a, b in _re.findall(r"\bSeason\s*(\d{1,2})\b|\bS(\d{1,2})\b", rel or "", _re.I)}
+    if tags != {int(sn or 0)}:
+        return False
+    have = _stem_tokens(rel)
+    for n in names:
+        want = {w for w in _stem_tokens(_re.sub(r"\(\d{4}\)", " ", n or "")) if not w.isdigit()}
+        gone = want - have
+        if len(want) >= 4 and (not gone or (len(gone) == 1 and max((difflib.SequenceMatcher(None, next(iter(gone)), h).ratio() for h in have), default=0) >= 0.85)):
+            return True
+    return False
 
 
 def _number_bare_season(vids, eps):
@@ -2725,8 +2736,14 @@ def import_blocked_regular():
                     http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": missing}, timeout=60)
                 done += 1
             continue
+        by_files = False
         if verdict != "same":
-            continue
+            sns = {int(e.get("seasonNumber") or 0) for e in eps.values()}
+            ser = series_cache.get(int(r0["seriesId"])) or {}
+            names = [ser.get("title") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []] + list(ser.get("_anidb") or [])
+            if len(sns) != 1 or not _names_show_and_season(r0.get("title") or "", names, next(iter(sns))):
+                continue
+            by_files = True   # only when the files are exactly that season's episodes too (below)
         filled = {i for i, e in eps.items() if e.get("hasFile")}
         try:
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(r0['seriesId'])}"
@@ -2739,7 +2756,10 @@ def import_blocked_regular():
         # openings, endings and promos in a pack never go in, and never block the episodes (Macross II's NCOP, NCED,
         # 'BD Box CM' kept episodes 01 and 06 out)
         vids = [v for v in vids if not _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])]
-        if not _number_bare_season(vids, eps):
+        bare = _number_bare_season(vids, eps)
+        if by_files and not bare:
+            continue
+        if not bare:
             vids = _number_by_title(vids, int(r0["seriesId"]), eps)
             _number_unread_files(vids, eps)
             _number_some_unread(vids, eps)
