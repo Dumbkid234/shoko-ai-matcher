@@ -279,5 +279,55 @@ check("same picture as a season's suggestion", posters._repeats("new-C", sh), "t
 check("a season's small poster counts too", posters._repeats("new-D", sh), "the poster of 'S3'")
 check("own picture", posters._repeats("new-E", sh), "")
 check("suggestions don't block an apply", posters._repeats("new-C", posters._shown_by([1, 2, 3], pending=False)), "")
+
+# ---- specials: descriptions, live action, films under the show's name
+def sp(i, title, overview="", runtime=25, date="2023-03-18"):
+    return {"id": i, "title": title, "overview": overview, "runtime": runtime, "airDate": date, "seasonNumber": 0, "episodeNumber": i}
+
+
+SHOW = {"id": 1, "title": "Fullmetal Alchemist"}
+CAST = sp(13, "The Transmutation of A Phenomenon", "Interviews with the english cast", 31)
+STORY = sp(3, "New Order", "An alternate ending, first performed in 2006 by the voice actors.")
+PLAIN = sp(4, "Reflections", "A recap of the series.")
+with db.db_conn() as c:
+    c.execute("CREATE TABLE IF NOT EXISTS specials_judged (episode_id INTEGER PRIMARY KEY, series_id INTEGER, label TEXT, verdict TEXT, ts INTEGER)")
+    c.executemany("INSERT INTO specials_judged VALUES (?,1,'',?,0)", [(13, "keep"), (4, "keep")])   # an older version's table
+check("keep from the title alone is judged again", hunter._judged(CAST), None)
+check("no hint: the old verdict stands", hunter._judged(PLAIN), "keep")
+hunter._real_short_ova = lambda e, s: False
+hunter.http_pool.http_json = lambda *a, **k: {"message": {"content": '{"13": "skip", "3": "keep"}'}}
+hunter.judge_short_specials(SHOW, [CAST, STORY])
+check("judged by description", (hunter._judged(CAST), hunter._judged(STORY)), ("skip", "keep"))
+check("cast show not wanted", (hunter._special_wanted(CAST, "2026-01-01", SHOW), hunter._never_wanted(CAST, SHOW)), (False, True))
+hunter._real_short_ova = lambda e, s: True
+check("not even with its own AniDB entry", hunter._special_wanted(CAST, "2026-01-01", SHOW), False)
+check("a story stays", hunter._never_wanted(STORY, SHOW), False)
+check("live action by description", hunter._never_wanted(sp(12, "Fullmetal Alchemist", "(Live Action) Two brothers go on a quest", 135, "2017-12-01"), SHOW), True)
+hunter._radarr_names = lambda: [("Dragon Ball Z: Resurrection 'F'", ["Dragon Ball Z: Resurrection 'F'"])]
+check("film under the show's name", hunter._special_in_radarr({"title": "Resurrection 'F'"}, "Dragon Ball Z"), "Dragon Ball Z: Resurrection 'F'")
+check("another film", hunter._special_in_radarr({"title": "Battle of Gods"}, "Dragon Ball Z"), None)
+
+# ---- AniDB's unnamed special: same day and length
+from matcher import clients, engine
+EP = {"episode_id": 7, "type": "Special", "number": 1, "title": "Episode S1", "air_date": "2022-01-07", "duration_min": 50.0, "has_file": False, "file_count": 0}
+HINT = {"arr": "sonarr", "tvdb_id": 1, "episodes": [{"season": 0, "episode": 10, "title": "Battle Digest", "air_date": "2022-01-07"}]}
+
+
+class NoMap:
+    def resolve_episode(self, **k):
+        return []
+
+
+def unnamed(minutes, *eps):
+    clients.shoko_list_episodes = lambda sid, ep_type=None, cache=None, **k: list(eps)
+    m, _ = engine.try_deterministic_match(HINT, [{"series_id": 1, "name": "Initial D: Legend"}], "Initial D - S00E10 - Battle Digest.mkv", NoMap(), mi={"duration_min": minutes})
+    return m and (m["episode_ids"], m["confidence"] < 98)
+
+
+check("unnamed special", unnamed(47.5, EP), ([7], True))
+check("another length", unnamed(24.0, EP), None)
+check("another day", unnamed(47.5, dict(EP, air_date="2022-02-07")), None)
+check("two of them", unnamed(47.5, EP, dict(EP, episode_id=8, number=2)), None)
+check("a named one", unnamed(47.5, dict(EP, title="Making-of")), None)
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))

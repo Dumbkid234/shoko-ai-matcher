@@ -503,8 +503,10 @@ def _special_in_radarr(ep, show_title=""):
     t = ep.get("title") or ""
     compact = lambda x: _re.sub(r"[^a-z0-9]", "", str(x or "").lower())
     if len(compact(t)) >= 5:
+        # 'Gantz:O' is Radarr's 'GANTZ:O'; 'Resurrection 'F'' of Dragon Ball Z is 'Dragon Ball Z: Resurrection 'F''
+        same = {compact(t), compact(f"{show_title} {t}")}
         for title, names in _radarr_names():
-            if any(compact(n) == compact(t) for n in names):   # 'Gantz:O' is Radarr's 'GANTZ:O'
+            if any(compact(n) in same for n in names):
                 return title
     if len(audit._title_tokens(t)) < 2:
         return None
@@ -569,6 +571,10 @@ _RE_SPECIAL_JUNK = _re.compile(
     r"outtakes?|discussion|q ?& ?a|voice actors?|seiyuu?|cast plays|setting image|image collection|"
     r"broadcast commemoration|picture show|staff talk|documentary|late show|"
     r"sound novel|special program|inside look)\b", _re.I)
+# a description that hints at one: only a hint (stories mention interviews and voice actors too), so the judge reads it
+_RE_OVERVIEW_HINT = _re.compile(
+    r"live[- ]action|interview|commentar|behind[- ]the[- ]scenes|making[- ]of|voice (?:cast|act)|main cast|seiyuu?|"
+    r"documentary|promotional|variety show|(?:highlight|bonus|music) video|staff and cast|cast and staff|talk show", _re.I)
 _RE_SPECIAL_KEEP = _re.compile(r"\b(ova|oad|ona|movie|film|finale|gaiden|special episode|episode \d+)\b", _re.I)
 SPECIAL_SEARCHES = 20         # newly monitored specials Sonarr searches per run (each search hits every indexer)
 
@@ -786,6 +792,8 @@ def _special_wanted(e, today, show=None):
         return False
     rt = int(e.get("runtime") or 0)
     if show is not None:
+        if _overview_hint(e) and _judged(e) == "skip":
+            return False   # judged by its description: a cast show is one even when AniDB gives it its own entry
         # an OVA of its own counts at any length (Railgun's 6-minute 'All the Important Things I Learned in a
         # Bathhouse' is AniDB's OVA 'Daiji na Koto wa Zenbu Sentou ni Osowatta'); otherwise the specials judge's
         # verdict decides, at any length: Soul Eater's 51 'Late Show' rebroadcasts run 25 minutes
@@ -800,11 +808,20 @@ def _special_wanted(e, today, show=None):
     return rt >= 20 or (rt == 0 and bool(_RE_SPECIAL_KEEP.search(t)))
 
 
+def _never_wanted(e, show):
+    """Live action, or an extra by its description (cast interviews, staff talks, promotion). -> bool"""
+    if _overview_hint(e) and _judged(e) == "skip":
+        return True
+    return (int(e.get("runtime") or 0) >= 40 or bool(_re.match(r"\W*live[- ]action", str(e.get("overview") or ""), _re.I))) and _live_action(e, show)
+
+
 def _live_action(e, show):
     """A film-length special TMDB knows as a live-action film (Lupin III S00E02 'Strange Psychokinetic Strategy',
     1974), tried both as '<show>: <title>' and as the title alone. -> bool"""
     t = (e.get("title") or "").strip()
     y = str(e.get("airDate") or "")[:4]
+    if _re.match(r"\W*live[- ]action\b\W*", str(e.get("overview") or ""), _re.I):
+        return True   # TVDB says so: '(Live Action) Two alchemist brothers go on a quest ...'
     if not t or not y.isdigit():
         return False
     try:
@@ -822,17 +839,33 @@ def _judge_candidates(eps, today, show):
     return [e for e in eps if e.get("seasonNumber") == 0 and not e.get("hasFile")
             and (e.get("title") or "").strip().upper() not in ("", "TBA", "TBD") and e.get("airDate") and e["airDate"] <= today
             and (int(e.get("runtime") or 0) == 0 or int(e.get("runtime") or 0) >= 10)
-            and not _RE_SPECIAL_JUNK.search(e.get("title") or "") and _judged(e) is None and not _real_short_ova(e, show)]
+            and not _RE_SPECIAL_JUNK.search(e.get("title") or "") and _judged(e) is None
+            and (_overview_hint(e) or not _real_short_ova(e, show))]
 
 
 SPECIALS_JUDGE_PER_RUN = 15   # shows whose short specials the model sorts per run (each one call)
 
 
+def _overview_hint(e):
+    return bool(_RE_OVERVIEW_HINT.search(str(e.get("overview") or "")))
+
+
+def _judged_table(c):
+    c.execute("CREATE TABLE IF NOT EXISTS specials_judged (episode_id INTEGER PRIMARY KEY, series_id INTEGER, label TEXT, verdict TEXT, ts INTEGER)")
+    if "described" not in {r[1] for r in c.execute("PRAGMA table_info(specials_judged)")}:
+        c.execute("ALTER TABLE specials_judged ADD COLUMN described INTEGER DEFAULT 0")   # 1: the judge read the description
+
+
 def _judged(e):
+    """The judge's verdict. A 'keep' given from the title alone doesn't count when the description hints at an extra
+    ('The Transmutation of a Phenomenon' is 'Interviews with the english cast'): it is judged again with it."""
     try:
         with db.db_conn() as c:
-            r = c.execute("SELECT verdict FROM specials_judged WHERE episode_id=?", (int(e["id"]),)).fetchone()
-        return r[0] if r else None
+            _judged_table(c)
+            r = c.execute("SELECT verdict, described FROM specials_judged WHERE episode_id=?", (int(e["id"]),)).fetchone()
+        if not r or (r[0] == "keep" and not r[1] and _overview_hint(e)):
+            return None
+        return r[0]
     except Exception:
         return None
 
@@ -845,6 +878,7 @@ def judge_short_specials(show, cands):  # any length
     if not cands:
         return {}
     lines = "\n".join(f"{int(e['id'])}: S00E{int(e.get('episodeNumber') or 0):02d} '{e.get('title') or ''}' ({int(e.get('runtime') or 0)} min, {str(e.get('airDate') or '?')[:4]})"
+                       + (f" DESCRIPTION: {' '.join(str(e.get('overview')).split())[:260]}" if _overview_hint(e) else "")
                        for e in cands[:40])
     prompt = ("You sort the SPECIALS of an anime series for a collector.\n"
               "SKIP only these kinds: picture shows / picture dramas (still images with voice), commentaries (audio or "
@@ -855,6 +889,9 @@ def judge_short_specials(show, cands):  # any length
               "KEEP everything else: OVAs, OADs, ONAs, story specials, extra episodes, bonus episodes with a story, "
               "crossovers, prologues, epilogues, and also recaps, digests, compilation films and re-edits (they count as "
               "part of the series) - even when short.\n"
+              "Where a DESCRIPTION is given it decides, not the title: skip when the special itself IS an interview, cast or "
+              "staff appearance, live-action program or promotion; keep when it tells an animated story or is a recap, "
+              "even if the text mentions actors, a stage play or an interview.\n"
               + llm_agent.lessons_for("specials", f"{show.get('title')} " + " ".join(str(e.get('title') or '') for e in cands[:40])) +
               f"SERIES: {show.get('title')} ({show.get('year') or '?'})\nSPECIALS:\n{lines}\n"
               'Respond ONLY with JSON: {"<id>": "keep"|"skip", ...} for every id.')
@@ -871,8 +908,8 @@ def judge_short_specials(show, cands):  # any length
     ids = {int(e["id"]) for e in cands[:40]}
     out = {int(k): str(v).lower() for k, v in (j or {}).items() if str(k).isdigit() and int(k) in ids and str(v).lower() in ("keep", "skip")}
     with db.db_conn() as c:
-        c.execute("CREATE TABLE IF NOT EXISTS specials_judged (episode_id INTEGER PRIMARY KEY, series_id INTEGER, label TEXT, verdict TEXT, ts INTEGER)")
-        c.executemany("INSERT OR REPLACE INTO specials_judged VALUES (?,?,?,?,?)",
+        _judged_table(c)
+        c.executemany("INSERT OR REPLACE INTO specials_judged (episode_id, series_id, label, verdict, ts, described) VALUES (?,?,?,?,?,1)",
                       [(i, int(show["id"]), next((str(e.get("title") or "")[:80] for e in cands if int(e["id"]) == i), ""), v, int(time.time()))
                        for i, v in out.items()])
     return out
@@ -929,6 +966,7 @@ def monitor_specials(dry=False):
     with db.db_conn() as c:
         # each special is monitored once: one that was unmonitored later (a mislabelled release, your choice) stays so
         done_before = {r[0] for r in c.execute("SELECT episode_id FROM specials_log")}
+        undone = {r[0] for r in c.execute("SELECT episode_id FROM specials_log WHERE note LIKE 'unmonitored again%'")}
     for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
         if not s.get("monitored"):
             continue
@@ -947,10 +985,12 @@ def monitor_specials(dry=False):
                 judged_shows += 1
                 judge_short_specials(s, und)
                 # specials this app turned on earlier that the judge now calls extras go off again
-                skipped = [e["id"] for e in eps if e["id"] in done_before and e.get("monitored") and not e.get("hasFile")
-                           and _judged(e) == "skip" and not _real_short_ova(e, s)]
-                if skipped:
-                    undo += skipped
+                undo += [e["id"] for e in eps if e["id"] in done_before and e.get("monitored") and not e.get("hasFile")
+                         and _judged(e) == "skip" and not _overview_hint(e) and not _real_short_ova(e, s)]
+        # what you never want goes off even when this app didn't turn it on, once: live action and cast shows by
+        # their description. One you turn on again after that stays on
+        undo += [e["id"] for e in eps if e.get("seasonNumber") == 0 and e.get("monitored") and not e.get("hasFile")
+                 and e["id"] not in undone and e["id"] not in undo and _never_wanted(e, s)]
         ids = []
         for e in eps:
             if (e.get("seasonNumber") == 0 and e.get("monitored") and not e.get("hasFile") and e["id"] in done_before
@@ -987,6 +1027,7 @@ def monitor_specials(dry=False):
     if undo and not dry:
         http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": undo, "monitored": False}, timeout=60)
         with db.db_conn() as c:
+            c.executemany("INSERT OR IGNORE INTO specials_log (episode_id, monitored_at, searched_at) VALUES (?,?,?)", [(i, now, now) for i in undo])
             c.executemany("UPDATE specials_log SET note='unmonitored again (in Radarr, or an extra)' WHERE episode_id=?", [(i,) for i in undo])
     searched = 0
     if not dry:
@@ -1336,6 +1377,9 @@ def hunt_sonarr(budget, now, report):
                 break
             if special and _special_in_radarr(ep, title):
                 _log(key, label, now, None, "already a movie in Radarr")
+                continue
+            if special and _never_wanted(ep, series):
+                _log(key, label, now, None, "live action or a cast show: you don't collect those")
                 continue
             other = _special_in_other_series(ep, sid, title) if special else None
             if other:

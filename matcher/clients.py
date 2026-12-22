@@ -654,7 +654,8 @@ def shoko_ensure_anidb_series(anidb_id, cache=None):
                     cache.invalidate_anidb(aid)
                 return s["series_id"], s["name"]
             time.sleep(1.0)
-    raise RuntimeError(f"Shoko did not create local series for AniDB #{aid}")
+    raise RuntimeError(f"Shoko could not add AniDB #{aid}: AniDB may have removed it or merged it into another entry (look for it among the "
+                       f"specials of the show's other entries)")   # 18032 'Battle Digest' is now a special of 9987 'Initial D: Legend'
 
 
 def shoko_by_folder(folder, cache=None):
