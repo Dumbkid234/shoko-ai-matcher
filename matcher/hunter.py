@@ -43,13 +43,27 @@ def _prowlarr_search(query, movie=False):
     return res if isinstance(res, list) else []
 
 
+def _sent_and_failed(key):
+    """The release sent last for this item, under its own name, when its download failed: Sonarr's blocklist knows only
+    the clean name it was sent under and takes it again ('Repair failed, 957 blocks short', twice in 4 hours). -> set"""
+    with db.db_conn() as c:
+        r = c.execute("SELECT pushed_title, pushed_at FROM hunt_log WHERE item_key=?", (key,)).fetchone()
+    if not r or not r["pushed_title"] or not r["pushed_at"] or not _failed_since(key, int(r["pushed_at"])):
+        return set()
+    m = _re.search(r"\(released as: (.*)\)$", r["pushed_title"])
+    return {r["pushed_title"].split("  (released as:")[0]} | ({m.group(1)} if m else set())
+
+
 def _failed_since(key, since):
-    """Sonarr logged a failed download for this episode after we sent one. -> bool"""
-    m = _re.match(r"sonarr:ep:(\d+)$", key or "")
+    """Sonarr or Radarr logged a failed download for this item after we sent one. -> bool"""
+    m = _re.match(r"(sonarr:ep|radarr:movie):(\d+)$", key or "")
     if not m:
         return False
     try:
-        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?episodeId={int(m.group(1))}&pageSize=20", timeout=30) or {}
+        if m.group(1) == "sonarr:ep":
+            h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?episodeId={int(m.group(2))}&pageSize=20", timeout=30) or {}
+        else:
+            h = http_pool.arr_req("radarr", "GET", f"/api/v3/history/movie?movieId={int(m.group(2))}", timeout=30) or []
     except Exception:
         return False
     cut = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since))
@@ -414,6 +428,18 @@ def _special_words(ep, show_title=""):
     return audit._title_tokens(ep.get("title") or "") - audit._title_tokens(show_title or "")
 
 
+def _only_the_show(rel_title, ep, show_titles):
+    """The special's title is the show's own name and at most a letter or two: 'Mo Dao Zu Shi Q (The Founder of Diabolism
+    Q)'. Every release of the show 'names' it (season 2's '[Erai-raws] Mo Dao Zu Shi 2 - 01 ~ 08' was sent for it), so
+    the letter has to be there and a numbered run of episodes is never it. -> bool"""
+    norm = lambda t: set(parser.norm_title(_re.sub(r"[._]", " ", t or "")).split())
+    show = set().union(*[norm(t) for t in show_titles if t])
+    extra = norm(ep.get("title")) - show - {"the", "of", "a"}
+    if any(len(w) > 2 for w in extra):
+        return False
+    return not extra or not extra <= norm(rel_title) or bool(_RE_SERIES_MARK.search(rel_title or ""))
+
+
 def _named_like_an_arc(ep):
     """A film-length special whose title is exactly a TV season's: Demon Slayer S00E15 'Kimetsu no Yaiba: Hashira
     Geiko-hen' is a 103-min compilation film, and also the name of the 8-episode Hashira Training arc. Every release
@@ -540,7 +566,11 @@ def _special_in_other_series(ep, sid, show_title):
         return len(tw) >= 2 and len(ew) >= 2 and len(tw & ew) / len(tw | ew) >= 0.6
     try:
         others = [x for x in config.ttl_cached("sonarr_series_list", 600, lambda: http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or [])
-                  if int(x.get("id") or 0) != int(sid) and (parser.norm_title(x.get("title") or "").split() or [""])[0] == first]
+                  if int(x.get("id") or 0) != int(sid) and ((parser.norm_title(x.get("title") or "").split() or [""])[0] == first
+                      # or the special's title starts with that series' name: The Fruit of Grisaia S00E16 'Grisaia:
+                      # Phantom Trigger - 03. Stargazer' is episode 3 of 'Grisaia: Phantom Trigger'
+                      or (len(norm(x.get("title"))) >= 10 and len((x.get("title") or "").split()) >= 2 and t.startswith(norm(x.get("title")))))]
+        others.sort(key=lambda x: not t.startswith(norm(x.get("title"))))
         for x in others[:6]:
             eps = config.ttl_cached(f"sonarr_eps:{x['id']}", 3600,
                                     lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(x['id'])}", timeout=60) or [])
@@ -553,7 +583,7 @@ def _special_in_other_series(ep, sid, show_title):
             for e in eps:
                 et = norm(e.get("title"))
                 if e.get("hasFile") and len(et) >= 6 and t.endswith(et) and len(t) > len(et):
-                    head = t[:-len(et)]
+                    head = _re.sub(r"\d+$", "", t[:-len(et)])
                     if len(head) >= 6 and head in xt:
                         return x.get("title")
     except Exception:
@@ -1389,7 +1419,8 @@ def hunt_sonarr(budget, now, report):
             if special:
                 # specials: by their own numbering (S00E03, an S00 pack) or by their title. A release whose title
                 # matches more than one special of the series is a pack or ambiguous: Sonarr must map it itself.
-                by_title = {id(r) for r in usable if _special_match(r["title"], ep, id(r) in mine_ids, title)
+                show_titles = [title] + [a.get("title") for a in series.get("alternateTitles") or []]
+                by_title = {id(r) for r in usable if _special_match(r["title"], ep, id(r) in mine_ids, title) and not _only_the_show(r["title"], ep, show_titles)
                             and sum(1 for sp in specials if _special_match(r["title"], sp, id(r) in mine_ids, title)) == 1}
                 # by numbering (S00E06) only when the release is named for this show itself: '[hchcsen].Mobile.Suit.
                 # Gundam-san.S00E06' is Gundam-san's special 6, not Mobile Suit Gundam's 'The Impression of First Gundam'
@@ -1427,7 +1458,10 @@ def hunt_sonarr(budget, now, report):
                 if routed:
                     _log(key, label, now, None, "a film: " + {"added": "added to Radarr", "in_radarr": "already in Radarr"}.get(routed, "already in your library"))
                     continue
+            failed = _sent_and_failed(key)
             for r in cands:
+                if r["title"] in failed:
+                    continue
                 # while every refusal is only about the minimum score, look at a few more to find the best of them
                 if tries >= PUSH_TRIES + (4 if fallback and len(fallback) == tries else 0):
                     break
@@ -2050,6 +2084,88 @@ def _last_hunt(key):
 
 
 # ------------------------------------------------------------------------------------------------ Radarr
+_FILM_TAGS = (r"\b(?:UHD|BD[ ._-]?Remux|Blu-?Ray|BD(?:[ ._-]?Rip)?|WEB-?DL|WEB-?Rip|WEB|HDTV|DVD-?Rip|DVD)(?=\b|\d{3})", r"\bRemux\b",
+              r"\b(?:HEVC|AVC|AV1|XviD|DivX|[xh][ .]?26[45])\b", r"\bHi10P?\b|\b(?:10|8)[ -]?bits?\b", r"\bHDR(?:10)?\b",
+              r"\b(?:FLAC|TrueHD|DTS(?:-HD(?:[ .]MA)?)?|E?AC-?3|DDP?[ .]?[257]\.1|DDP?|AAC|Opus)\b", r"\bDual[ ._-]?Audio\b")
+
+
+def _film_clean_title(rel_title, title, year):
+    """The release under a name Radarr reads: 'Title (Year) 1080p BluRay FLAC-Group'. The year used to go last, behind the
+    quality, where Radarr doesn't see it: only releases without any tags were recognised, and those were refused as
+    quality 'Unknown' ('[Doki] Shakugan no Shana - The Movie [1920x1080 Hi10P BD FLAC]' never came through)."""
+    t = _re.sub(r"_", " ", rel_title or "")
+    m = _re.search(r"(?<!\d)(2160|1080|720|576|540|480)[pi]\b|\d{3,4}\s?[x×]\s?(2160|1080|1036|1040|816|804|800|720|576|540|480)\b", t, _re.I)
+    h = int(m.group(1) or m.group(2)) if m else 0
+    res = "" if not h else f"{next(r for r in (2160, 1080, 720, 576, 480) if h > {2160: 1080, 1080: 720, 720: 576, 576: 480, 480: 0}[r])}p"
+    tags = [x.group(0) for x in (_re.search(p, t, _re.I) for p in _FILM_TAGS) if x]
+    remux = any("remux" in x.lower() for x in tags)
+    tags = ["x264" if x.upper() == "AVC" and not remux else "Dual Audio" if x.lower().startswith("dual") else x for x in tags]   # 'BluRay AVC' reads as a raw disc
+    tags = ["BluRay" if _re.fullmatch(r"(?i)BD(?:[ ._-]?Rip)?|Blu-?Ray", x) else "BluRay Remux" if _re.fullmatch(r"(?i)BD[ ._-]?Remux", x) else x for x in tags]
+    grp = parser.parse_anime_filename(rel_title or "").get("group") or ""
+    if not _re.fullmatch(r"[A-Za-z][\w.&]{1,24}", grp) or _re.fullmatch(r"(?i)DL|Rip|HD|MA|Audio|[xh]?26[45]|[0-9A-F]{8}", grp):
+        grp = ""
+    return " ".join(x for x in [f"{title} ({year})" if year else title, res] + tags if x) + (f"-{grp}" if grp else "")
+
+
+def _certain_film(rel_title, m, own_names, size):
+    """Radarr doesn't recognise the name itself, so nothing but these checks stands behind it: big enough to be the film
+    (3 MB a minute: no subtitle file or bonus clips), one film only, the number its title ends in ('Silent Möbius 2'),
+    and no other title words left over ('Nadia: ... - Nautilus Story' is not the film). -> bool"""
+    if int(m.get("runtime") or 0) and int(size or 0) < 3e6 * int(m["runtime"]):
+        return False
+    core = _re.sub(r"\[[^\]]*\]", " ", _re.sub(r"[._]", " ", rel_title or ""))
+    names = " ".join(own_names)
+    if _re.search(r"\b(?:extras|bonus|trailers?|nc(?:op|ed)|soundtrack|ost)\b", core, _re.I) or (_re.search(r"\w\W*\s\+\s*[A-Z]\w{2,}", core) and "+" not in names):
+        return False
+    if _re.search(r"\bE\d{2}", core) or _re.search(r"\s-\s*\d{2,3}(?:v\d)?\s*(?:[\[(]|$)", core.strip()):
+        return False   # an episode ('...Seiran.Three.2019.E041080p...' for the film 'Seiran 1')
+    last = _re.search(r"\b(\d{1,2}|ii|iii|iv|v|vi)\s*$", str(m.get("title") or ""), _re.I)
+    if last:
+        n = _ROMAN.get(last.group(1).lower()) or int(last.group(1))
+        said = {_ROMAN.get(x) or int(x) for x in _re.findall(r"\b(\d{1,2}|ii|iii|iv|v|vi)\b", _re.split(r"(?i)\b(?:\d{3,4}p|bd|dvd|web|blu)", core)[0].lower()) if x in _ROMAN or x.isdigit()}
+        words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+        said |= {words[w] for w in core.lower().split() if w in words}
+        if n not in said and (n > 1 or said):
+            return False
+    df = audit._title_df()
+    own = set().union(*[audit._title_tokens(n) for n in own_names if n]) if own_names else set()
+    head = _re.split(r"\s*[\[(]|\s+(?:19|20)\d\d\b|\s+\d{3,4}p\b|\s+(?:DVD|BD|BluRay|Blu-ray|WEB)", core.strip(), maxsplit=1, flags=_re.I)[0]
+    return not any(audit._word_weight(w, df) >= 1.0 and len(w) > 3 and not _RE_FILM_WORD.fullmatch(w) for w in audit._title_tokens(head) - own)
+
+
+_RE_FILM_OVERRIDABLE = _re.compile(r"unknown is not wanted|unknown movie|unable to (?:identify|parse|find)|movie wasn't requested|wrong movie", _re.I)
+
+
+def _film_override(m, titles, dry=False):
+    """Any version of a film that is missing: Radarr's own search, then 'download anyway' for the first of the releases
+    checked above (_certain_film, best first) that Radarr refused only for the minimum score, a quality it can't read
+    or a name it can't place. -> release title or None"""
+    norm = lambda t: " ".join(parser.norm_title(_re.sub(rf"\b{int(m.get('year') or 0)}\b", " ", t or "")).split())   # some indexers put the year into names
+    res = {}
+    for r in http_pool.arr_req("radarr", "GET", f"/api/v3/release?movieId={int(m['id'])}", timeout=240) or []:
+        res.setdefault(norm(r.get("title")), r)
+    for t in titles:
+        r = res.get(norm(t))
+        if not r or not _alive(r) or int(r.get("customFormatScore") or 0) < 0:
+            continue
+        rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+        if any(not (_RE_FILM_OVERRIDABLE.search(x or "") or _RE_CF_MIN.search(x or "")) for x in rej):
+            continue
+        if not dry:
+            q = r.get("quality") or {}
+            if not (q.get("quality") or {}).get("id"):   # no quality in the name: DVD until Radarr reads the file itself
+                q = {"quality": {"id": 2, "name": "DVD"}, "revision": {"version": 1, "real": 0, "isRepack": False}}
+            http_pool.arr_req("radarr", "POST", "/api/v3/release", payload={
+                "guid": r.get("guid"), "indexerId": r.get("indexerId") or 0, "shouldOverride": True, "movieId": int(m["id"]),
+                "quality": q, "languages": r.get("languages") or []}, timeout=60)
+        return r.get("title")
+    return None
+
+
+def _main_words(title):
+    return {w for w in parser.norm_title(title).split() if len(w) >= 3 or w.isdigit()} - {"the", "movie", "film"}
+
+
 def _radarr_wanted():
     movies = http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or []
     out = []
@@ -2129,8 +2245,8 @@ def _is_the_tv_show(rel_title, m):
         return False
     core = _re.split(r"\s*[\[(]|\s+(?:19|20)\d\d\b|\s+\d{3,4}p\b|\s+(?:DVD|BD|BluRay|WEB)", t, maxsplit=1, flags=_re.I)[0].strip(" -")
     try:
-        from . import animedb
-        tv = [x for x in animedb.lookup_title(core) if str(x.get("type") or "").upper() in ("TV", "ONA")]
+        from . import animedb   # each of its names: '[DB] Mirai Shounen Conan | Future Boy Conan [Dual Audio 10bit BD1080p]'
+        tv = [x for c in _re.split(r"\s+[|/]\s+", core) for x in animedb.lookup_title(c.strip(" -")) if str(x.get("type") or "").upper() in ("TV", "ONA")]
     except Exception:
         return False
     if not tv:
@@ -2220,14 +2336,14 @@ def hunt_radarr(budget, now, report):
                 report["errors"].append(f"Prowlarr search '{short}': {str(ex)[:80]}")
         report["searched"].append(label)
         seadex = _seadex_groups(tmdb_id=m.get("tmdbId"), movie=True)
-        cands, seen = [], set()
+        cands, seen, failed = [], set(), _sent_and_failed(key)
         for r in results:
             t = r.get("title") or ""
             if not t or t in seen or not (r.get("downloadUrl") or r.get("magnetUrl")):
                 continue
             seen.add(t)
             ry = parser.extract_source_year(t)
-            if (ry and year and abs(int(ry) - int(year)) > 1):
+            if (ry and year and abs(int(ry) - int(year)) > 1) or t in failed:
                 continue
             r["_score"] = _movie_title_ok(t, m, own_names)
             if r["_score"] <= 0 or not _film_release_ok(t, m, own_names):
@@ -2235,13 +2351,19 @@ def hunt_radarr(budget, now, report):
             if r.get("protocol") != "usenet" and int(r.get("seeders") or 0) <= 0:
                 continue
             cands.append(r)
-        cands.sort(key=lambda r: _rank(r, seadex), reverse=True)
+        # TMDB's other names can also be another cut's ('Death and Rebirth' for 'EVANGELION: DEATH (TRUE)2'): when some
+        # releases carry every word of the film's own title, the others are left out
+        full = [r for r in cands if _main_words(title) and _main_words(title) <= set(parser.norm_title(_re.sub(r"[._]", " ", r["title"])).split())]
+        cands = full or cands
+        cands.sort(key=lambda r: (not _re.search(r"\bAV1\b", r["title"], _re.I),) + _rank(r, seadex), reverse=True)   # AV1 only when nothing else
+        certain = [r["title"] for r in cands if r.get("_score", 0) >= 0.9 and _certain_film(r["title"], m, own_names, r.get("size"))]
         pushed, why, tries, fallback = None, "nothing found on your indexers", 0, []
         for r in cands:
             if tries >= PUSH_TRIES + (4 if fallback and len(fallback) == tries else 0):
                 break
             send = None
-            tries_t = [r["title"]] + ([f"{_clean_title(r['title'], title)} {year or ''}".strip()] if r.get("_score", 0) >= 0.9 else [])
+            tries_t = [r["title"]] + ([_film_clean_title(r["title"], title, year)] if r.get("_score", 0) >= 0.9
+                                      and _certain_film(r["title"], m, own_names, r.get("size")) else [])
             for t_try in tries_t:
                 try:
                     p = http_pool.arr_req("radarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(t_try)}", timeout=30) or {}
@@ -2262,7 +2384,10 @@ def hunt_radarr(budget, now, report):
             fs = _fallback_score(rej, res)
             if fs is not None:
                 fallback.append((fs, _rank(r, seadex), send, r, res))
-        added_old = str(m.get("added") or "9") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
+        # out long enough for a better release to have come: by the film's own release dates, as for episodes (a 1991 film
+        # added yesterday has nothing to wait for)
+        dates = [str(m[k]) for k in ("digitalRelease", "physicalRelease") if m.get(k)] or [f"{int(year or 9998) + 1}"]
+        added_old = min(dates) < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
         if (not pushed and kind == "missing" and added_old and report["fallback_left"] > 0 and not config.HUNT_DRY_RUN
                 and db.get_setting("hunt_fallback", "true").lower() == "true"
                 and not _language_gated("radarr", m.get("qualityProfileId"))):
@@ -2272,6 +2397,12 @@ def hunt_radarr(budget, now, report):
                                  and _own_search_ok(r.get("title") or "", m, own_names))
             except Exception as ex:
                 got, why = None, why + f" | next-best search failed: {str(ex)[:80]}"
+            if not got and certain:
+                try:
+                    t = _film_override(m, certain)
+                    got = (t, 0) if t else None
+                except Exception as ex:
+                    why += f" | override failed: {telemetry.redact(ex)[:80]}"
             if got:
                 pushed = got[0]
                 why = f"next best: nothing reaches your minimum score; this release scores {got[1]}. Radarr upgrades it when a better one appears"
@@ -3488,6 +3619,16 @@ def fix_blocked_imports():
                 if _remove_queue(x, blocklist=True, why=f"it is the TV season ({len(numbered)} numbered episodes), not the {int(ep.get('runtime'))}-min special '{ep.get('title')}'"):
                     done += 1
                 continue
+        if len(mains) > 1 and int(ep.get("seasonNumber") or 0) == 0:
+            each = _specials_file_by_file(mains, int(x["seriesId"]), ep)
+            if each:
+                q0 = lambda v: v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
+                files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [i], "quality": q0(v), "languages": v.get("languages") or x.get("languages") or [],
+                          "releaseGroup": v.get("releaseGroup") or "", "downloadId": dl, "indexerFlags": 0} for v, i in each]
+                http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
+                config.diag_log("IMPORT", f"Imported {len(files)} specials of '{title}' file by file")
+                done += 1
+                continue
         if len(mains) > 1:
             if int(ep.get("seasonNumber") or 0) == 0 and len(mains) <= 6 and not ep.get("hasFile"):
                 # one special (a film) delivered as several parts: Sonarr keeps a special as one file, so these
@@ -3512,12 +3653,35 @@ def fix_blocked_imports():
     return done
 
 
+def _specials_file_by_file(mains, sid, ep):
+    """A release of several specials ('Thus Spoke Kishibe Rohan', 4 OVAs that TVDB lists one by one) was grabbed for one of
+    them and thrown away as 'split into 4 parts'. When the wanted special is one of its files by title, that file and
+    every other one that names an empty special goes in. -> [(file, episode id)] or []"""
+    from . import adopt
+    sps = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=30) or [] if e.get("seasonNumber") == 0]
+    out, used = [], set()
+    generic = {"the", "and", "part", "episode", "special", "ova", "with", "from"}
+    for v in mains:
+        text = set(adopt._clean_name(os.path.basename(str(v.get("path") or ""))).split())
+        hits = []
+        for e in sps:
+            t = adopt._norm(e.get("title"))
+            own = {w for w in (adopt._norm(str(e.get("title")).rsplit(":", 1)[-1]) if ":" in str(e.get("title")) else t).split() if len(w) >= 3} - generic
+            if own and own <= text and (len(own) >= 2 or len(set(t.split()) & text) >= 3):
+                hits.append(e)
+        if len(hits) == 1 and not hits[0].get("hasFile") and hits[0]["id"] not in used:
+            used.add(hits[0]["id"])
+            out.append((v, int(hits[0]["id"])))
+    return out if int(ep.get("id") or 0) in used else []
+
+
 _RE_RADARR_FIXABLE = _re.compile(r"matched to movie by id|manual import required|unable to parse|unknown movie|not found in the grabbed release", _re.I)
 
 
 def _small_numbers(text):
     """Instalment-like numbers in a title or file name: tags in brackets, years, resolutions and codecs left out."""
     t = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", text or "")
+    t = _re.sub(r"(?<=[A-Za-z])\.(?=\d{1,2}\.[A-Za-z])|(?<=[A-Za-z]\.\d)\.(?=[A-Za-z])|(?<=[A-Za-z]\.\d\d)\.(?=[A-Za-z])", " ", t)   # 'Movie.2.The'
     t = _re.sub(r"(?i)\b(?:\d{3,4}p|[xh][ ._]?26[45]|hi10p?|10[ ._-]?bit|8[ ._-]?bit|aac|flac|ac3|dts|ddp?|opus|truehd)[\d.]*\b", " ", t)
     t = _re.sub(r"\b(?:19|20)\d\d\b", " ", t)
     return {int(n) for n in _re.findall(r"(?<![\d.])(\d{1,2})(?![\d.])", t) if 0 < int(n) < 60}

@@ -36,6 +36,13 @@ def run(force=False):
             notes.append(f"anime-offline-database refreshed ({n} entries)")
     except Exception as ex:
         notes.append(f"anime-offline-database refresh failed: {ex}")
+    try:
+        from . import adopt
+        n = adopt.remove_emptied()
+        if n:
+            notes.append(f"{n} emptied folder(s) of adopted packs removed")
+    except Exception as ex:
+        notes.append(f"empty folders skipped ({str(ex)[:80]})")
     # empty staging folders left after Radarr imported adopted films
     for root in ("/Anime Movies/_adopt",):
         try:

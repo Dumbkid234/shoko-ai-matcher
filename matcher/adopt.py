@@ -176,6 +176,30 @@ def _film_by_name(anidb_name, meta, minutes):
     return hits[0] if len(hits) == 1 else None
 
 
+def _true_quality(app, name, quality):
+    """Radarr reads 'BDRemux' as WEBDL (Megazone 23): a Blu-ray remux by its name keeps its rank. -> quality"""
+    now = str(((quality or {}).get("quality") or {}).get("name") or "")
+    if not re.search(r"\bBD[ ._-]?Remux\b", name, re.I) or "remux" in now.lower() or "2160" in now or not now.endswith(("1080p", "Unknown")):
+        return quality
+    want = {"radarr": "Remux-1080p", "sonarr": "Bluray-1080p Remux"}[app]
+    d = next((x["quality"] for x in http_pool.arr_req(app, "GET", "/api/v3/qualitydefinition", timeout=30) or [] if (x.get("quality") or {}).get("name") == want), None)
+    return dict(quality, quality=d) if d else quality
+
+
+def remove_emptied():
+    """Folders of hand-added packs whose files were all moved out: rmdir only takes truly empty ones."""
+    n = 0
+    for root in ("/anime", "/Anime Movies"):
+        for d in unmanaged_folders(root):
+            for p, _, _ in os.walk(os.path.join(root, d), topdown=False):
+                try:
+                    os.rmdir(p)
+                    n += 1
+                except OSError:
+                    pass
+    return n
+
+
 def _minutes(f):
     try:
         h, m, x = str(f.get("Duration") or "").split(":")
@@ -369,7 +393,7 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
                 {"quality": {"id": 7, "name": "Bluray-1080p"}, "revision": {"version": 1, "real": 0}}
             if not os.path.exists(path):
                 continue
-            body.append({"path": path, "seriesId": int(sid), "episodeIds": ep_ids, "quality": q, "languages": it.get("languages") or [],
+            body.append({"path": path, "seriesId": int(sid), "episodeIds": ep_ids, "quality": _true_quality("sonarr", os.path.basename(path), q), "languages": it.get("languages") or [],
                          "releaseGroup": it.get("releaseGroup") or "", "indexerFlags": 0})
         if body:
             http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "move", "files": body}, timeout=120)
@@ -394,7 +418,7 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
             it = items.get(path) or {}
             q = it.get("quality") if ((it.get("quality") or {}).get("quality") or {}).get("id") else \
                 {"quality": {"id": 7, "name": "Bluray-1080p"}, "revision": {"version": 1, "real": 0}}
-            body.append({"path": path, "movieId": int(mid), "quality": q, "languages": it.get("languages") or [],
+            body.append({"path": path, "movieId": int(mid), "quality": _true_quality("radarr", os.path.basename(path), q), "languages": it.get("languages") or [],
                          "releaseGroup": it.get("releaseGroup") or "", "indexerFlags": 0})
         http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "move", "files": body}, timeout=120)
         rep["movies"] = len(body)
