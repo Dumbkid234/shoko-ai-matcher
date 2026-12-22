@@ -206,6 +206,40 @@ for rel, title, year, want in (
         ("City Hunter the Movie Angel Dust 2023 MULTi 1080p WEB H265-FW", "City Hunter the Movie: Angel Dust", 2023, False),   # French
         ("City Hunter the Movie Angel Dust 2023 1080p BluRay Dual Audio", "City Hunter the Movie: Angel Dust", 2023, True)):
     check(rel, hunter._film_release_ok(rel, {"title": title, "year": year}, [title]), want)
+# ---- what Radarr is sent, and one error not ending the run
+sent = []
+http_pool.arr_req = lambda a, m, p, payload=None, **k: sent.append(payload) or [{"rejected": False}]
+hunter._arr_indexer = lambda *a: ("x", 1)
+hunter._push("radarr", {"title": "F", "downloadUrl": "u"}, {"tmdbId": 5, "imdbId": "tt0086544"})
+hunter._push("radarr", {"title": "F", "downloadUrl": "u"}, {"tmdbId": 5, "imdbId": ""})
+check("imdb id is a number", [x.get("imdbId") for x in sent], [86544, None])
+
+
+def refuse(*a, **k):
+    raise RuntimeError("HTTP 400 on x")
+
+
+http_pool.arr_req = refuse
+check("a refused push is not fatal", hunter._push("radarr", {"title": "F"}, {})[0], False)
+
+# ---- remakes and arcs
+DB = {"saint seiya knights of the zodiac": [{"title": "Saint Seiya", "type": "TV", "year": 1986, "episodes": 114}, {"title": "Saint Seiya: Knights of the Zodiac", "type": "ONA", "year": 2019, "episodes": 6}],
+      "saint seiya": [{"title": "Saint Seiya", "type": "TV", "year": 1986, "episodes": 114}],
+      "kimetsu no yaiba hashira geiko hen": [{"title": "Kimetsu no Yaiba: Hashira Geiko-hen", "type": "TV", "year": 2024, "episodes": 8}]}
+animedb.lookup_title = lambda t, limit=8: DB.get(parser.norm_title(t), [])
+OLD, NEW = {"title": "Saint Seiya", "year": 1986}, {"title": "Saint Seiya: Knights of the Zodiac", "year": 2019}
+R1 = "Saint Seiya - S03E01 - 1080p CR WEB-DL AAC2.0 H 264-VARYG (Saint Seiya: Knights of the Zodiac, Dual-Audio, Multi-Subs)"
+check("remake in brackets", hunter._bracket_names_another(R1, OLD, {1988}), True)
+check("remake for the remake", hunter._bracket_names_another(R1, NEW, {2024}), False)
+check("own name in brackets", hunter._bracket_names_another("Saint Seiya S03E05 1080p (Saint Seiya, Multi-Subs)", OLD, {1988}), False)
+check("tags in brackets", hunter._bracket_names_another("Saint Seiya S03 (BD 1080p HEVC FLAC) (Dual Audio)", OLD, {1988}), False)
+FILM = {"title": "Kimetsu no Yaiba: Hashira Geiko-hen", "runtime": 103}
+for rel, want in (("Kimetsu.no.Yaiba.-.Hashira.Geiko.Hen.[TV-4].[2024].[WEBRip].[1080p].[RUS.+.JAP]-xpost", False),
+                  ("[DB] Kimetsu no Yaiba: Hashira Geiko-hen | Demon Slayer: Kimetsu no Yaiba Hashira Training Arc [Dual Audio 10bit BD1080p]", False),
+                  ("Kimetsu no Yaiba Hashira Geiko-hen Compilation Movie [1080p]", True)):
+    check(rel[:60], hunter._special_match(rel, FILM, False), want)
+check("short special unaffected", hunter._special_match("Kimetsu no Yaiba Hashira Geiko-hen [1080p]", dict(FILM, runtime=24), False), True)
+
 # ---- posters: one picture per season
 from matcher import posters
 check("poster shapes", [posters._poster_shaped(*x) for x in ((600, 600), (1000, 1500), (930, 1200), (1200, 600), (None, 5))], [False, True, True, False, False])
