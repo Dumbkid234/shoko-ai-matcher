@@ -2098,6 +2098,14 @@ def _film_release_ok(t, m, own_names):
     return not _is_the_tv_show(t, m)
 
 
+def _own_search_ok(t, m, own_names):
+    """The same checks for Radarr's own search (the next-best path). There the film's year proves nothing: it is put
+    into names that carry none ('Future Boy Conan (BDRip ...)[sxales]', the 26-episode show, came back as 'Future Boy
+    Conan 1979 [Mirai Shounen Conan] ...' and was grabbed for the 1979 film), so it is taken out first. -> bool"""
+    bare = _re.sub(rf"\s*[\[(]?\b{int(m.get('year') or 0)}\b[\])]?", " ", t or "", count=1) if m.get("year") else (t or "")
+    return not _RE_SERIES_MARK.search(_re.sub(r"\b(19|20)\d\d\b", " ", bare)) and _film_release_ok(bare, m, own_names)
+
+
 def hunt_radarr(budget, now, report):
     queued = set()
     try:
@@ -2182,7 +2190,8 @@ def hunt_radarr(budget, now, report):
                 and not _language_gated("radarr", m.get("qualityProfileId"))):
             report["fallback_left"] -= 1
             try:
-                got = _next_best("radarr", f"movieId={m['id']}", lambda r: int(r.get("movieId") or m["id"]) == int(m["id"]))
+                got = _next_best("radarr", f"movieId={m['id']}", lambda r: int(r.get("movieId") or m["id"]) == int(m["id"])
+                                 and _own_search_ok(r.get("title") or "", m, own_names))
             except Exception as ex:
                 got, why = None, why + f" | next-best search failed: {str(ex)[:80]}"
             if got:

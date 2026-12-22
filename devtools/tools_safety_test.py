@@ -220,6 +220,10 @@ for rel, title, alts, want in (
         ("City Hunter Movie / Tenshi no Namida | City Hunter the Movie: Angel Dust [BD]", "City Hunter the Movie: Angel Dust", [], True)):
     check(rel[:60], hunter._film_release_ok(rel, {"title": title, "year": 2000}, [title] + alts), want)
 
+CN = {"title": "Future Boy Conan", "year": 1979}
+check("year put in by the search", hunter._own_search_ok("Future Boy Conan 1979 [Mirai Shounen Conan] (BDRip 1440x1080p x265 HEVC FLAC)[sxales]", CN, ["Future Boy Conan"]), False)
+check("the film in the own search", hunter._own_search_ok("Future Boy Conan The Movie 1979 [BD 1080p]", CN, ["Future Boy Conan"]), True)
+check("an ordinary film", hunter._own_search_ok("[Anon] Puella Magi Madoka Magica Concept Movie 2015 [720p]", {"title": "Puella Magi Madoka Magica: Concept Movie", "year": 2015}, ["Puella Magi Madoka Magica: Concept Movie"]), True)
 TF = ["Tenchi Forever!", "Tenchi Muyo in Love 2 - Distant Memories", "Tenchi Muyo in Love - Movie II", "Tenchi Muyo! - The Movie 3 - In Love 2"]
 check("first film for the third", hunter._movie_title_ok("[Exiled-Destiny] Tenchi Muyo! In Love Movie 1", {"year": 1999}, TF), 0.0)
 check("third film", hunter._movie_title_ok("Tenchi Forever! Movie 3 (1999)", {"year": 1999}, TF) > 0, True)
