@@ -335,5 +335,37 @@ check("another length", unnamed(24.0, EP), None)
 check("another day", unnamed(47.5, dict(EP, air_date="2022-02-07")), None)
 check("two of them", unnamed(47.5, EP, dict(EP, episode_id=8, number=2)), None)
 check("a named one", unnamed(47.5, dict(EP, title="Making-of")), None)
+
+# ---- adopting hand-added files: the slot has to be proven
+from matcher import adopt
+
+
+def slot(name, metas, minutes, show, *eps):
+    r = adopt._slot_by_evidence(name, metas, minutes, show, [dict(zip(("id", "seasonNumber", "episodeNumber", "title", "airDate", "runtime"), (i,) + e)) for i, e in enumerate(eps, 1)])
+    return r and [e["id"] for e in r]
+
+
+HC = [(0, 1, "Chapter L: Facing the Legend", "2005-12-23", 22), (0, 2, "Chapter F: You Are The Fashion King", "2006-02-24", 23)]
+check("title start", slot("[EJF] Honey and Clover - 18.5 [DVD].mkv", [("Special", 2, "Chapter F", "2006-02-24")], 22.6, "Honey and Clover", *HC), [2])
+SG = [(0, 24, "C.E. 73: Stargazer - Stage 1", "2006-07-14", 50), (0, 25, "C.E. 73: Stargazer - Stage 2", "2006-08-21", 25), (0, 26, "C.E. 73: Stargazer - Stage 3", "2006-09-29", 25)]
+check("three in one file", slot("[h] Mobile Suit Gundam SEED C.E. 73 Stargazer S01E01-E03 [BD].mkv", [("Episode", i, f"STAGE-{i}", "2006-07-14") for i in (1, 2, 3)], 50, "Mobile Suit Gundam SEED", *SG), [1, 2, 3])
+ZZ = [(0, 1, "Gundam Frag - Gundam Team", "2009-09-25", 4), (0, 2, "Gundam Frag - ZZ G", "2009-11-25", 5)]
+check("own number and date", slot("[h] Mobile Suit Gundam ZZ S00E02 [BD].mkv", [("Special", 2, "Gundam Frag 2", "2009-11-25")], 5.2, "Mobile Suit Gundam ZZ", *ZZ), [2])
+check("own number, nothing agrees", slot("[h] Show S00E02 [BD].mkv", [("Special", 9, "Something", "2001-01-01")], 90, "Show", *ZZ), None)
+SE = [(0, 3, "Special Edition I: The Shattered World", "2006-05-02", 25), (0, 4, "Special Edition II: Their Respective Swords", "2006-08-25", 25)]
+SD = "Mobile Suit Gundam SEED Destiny"
+check("special edition by date and words", slot(f"[h] {SD} Special Edition I - The Broken World (2006) [BD].mkv", [("Episode", 1, "TV Special", "2006-05-02")], 92, SD, *SE), [1])
+check("special edition by words and number", slot(f"[h] {SD} Special Edition II - Respective Swords (2006) [BD].mkv", [("Episode", 1, "TV Special", "2006-07-27")], 92, SD, *SE), [2])
+check("another edition", slot(f"[h] {SD} Special Edition IV - The Cost of Freedom [BD].mkv", [("Episode", 1, "TV Special", "2007-01-08")], 92, SD, *SE), None)
+check("opening", slot("[smol] Show - NCED 01 (BD).mkv", [("Credits", 1, "Chapter L", "2005-12-23")], 1.5, "Show", *HC), None)
+check("same day, another length", slot("[X] Show - Extra.mkv", [("Special", 3, "Extra", "2005-12-23")], 3, "Show", *HC), None)
+SHOWS = [{"title": "Mobile Suit Gundam", "tmdbId": 1}, {"title": "Mobile Suit Gundam ZZ", "tmdbId": 0}, {"title": "Mobile Suit Zeta Gundam", "tmdbId": 13674}]
+check("longest show name first", [[x["title"] for x in g] for g in adopt._show_groups("[h] Mobile Suit Gundam ZZ S00E01 [BD].mkv", "Mobile Suit Gundam ZZ", {13674}, SHOWS)], [["Mobile Suit Gundam ZZ"], ["Mobile Suit Zeta Gundam"]])
+MZ = [{"title": "Megazone 23", "year": 1985, "runtime": 81, "tmdbId": 1}, {"title": "Megazone 23 III - Part 2 - Day of Liberation", "year": 1989, "runtime": 50, "tmdbId": 3},
+      {"title": "Megazone 23 III - Part 1 - The Awakening of Eve", "year": 1989, "runtime": 52, "tmdbId": 4}]
+adopt.http_pool.arr_req = lambda *a, **k: MZ
+check("OVA film", adopt._film_by_name("Megazone 23 PART I", ("Episode", 1, "OVA", "1985-03-09"), 80.8), 1)
+check("OVA film, part by title", adopt._film_by_name("Megazone 23 PART III", ("Episode", 2, "Day of Liberation", "1989-12-22"), 50.7), 3)
+check("OVA film, not certain", adopt._film_by_name("Megazone 23 PART III", ("Episode", 2, "OVA", "1989-12-22"), 51), None)
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))
