@@ -206,6 +206,20 @@ for rel, title, year, want in (
         ("City Hunter the Movie Angel Dust 2023 MULTi 1080p WEB H265-FW", "City Hunter the Movie: Angel Dust", 2023, False),   # French
         ("City Hunter the Movie Angel Dust 2023 1080p BluRay Dual Audio", "City Hunter the Movie: Angel Dust", 2023, True)):
     check(rel, hunter._film_release_ok(rel, {"title": title, "year": year}, [title]), want)
+audit._title_df = lambda: {"summer": 9, "movie": 50, "ova": 50}
+for rel, title, alts, want in (
+        ("The.Tunnel.to.Summer.the.Exit.of.Goodbyes.2022", "The Summer", ["That Summer"], False),
+        ("The Summer 2023 1080p WEB-DL", "The Summer", [], True),
+        ("Shakugan no Shana ALL SPECIAL SHORTS", "Shakugan no Shana: The Movie", [], False),
+        ("Shakugan.no.Shana.The.Movie.2007.1080p.BluRay.x264", "Shakugan no Shana: The Movie", [], True),
+        ("[Tamaya] Munto OVAs", "Munto 2: Beyond the Walls of Time", [], False),
+        ("[WonderhoyRips] Made in Abyss - Awakening Mystery (2026) [1080p HDCAM V1][AVC]", "Made in Abyss: Mezameru Shinpi", [], False),
+        ("[Orphan] B.B. Fish (LD)", "Blue Butterfly Fish", ["B.B. Fish"], True),
+        ("[Orphan] Mother - Saigo no Shoujo Eve (VHS)", "The E.Y.E.S. of Mars", ["Mother: Saigo no Shojo Eve"], True),
+        ("[Trix] Urusei Yatsura: The Obstacle Course Swim Meet (2008) (BD 1080p AV1) - Shougaibutsu Suieitaikai OVA", "Urusei Yatsura: The Obstacle Course Swim Meet", [], True),
+        ("City Hunter Movie / Tenshi no Namida | City Hunter the Movie: Angel Dust [BD]", "City Hunter the Movie: Angel Dust", [], True)):
+    check(rel[:60], hunter._film_release_ok(rel, {"title": title, "year": 2000}, [title] + alts), want)
+
 # ---- what Radarr is sent, and one error not ending the run
 sent = []
 http_pool.arr_req = lambda a, m, p, payload=None, **k: sent.append(payload) or [{"rejected": False}]

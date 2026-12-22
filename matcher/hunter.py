@@ -2057,12 +2057,39 @@ def _is_the_tv_show(rel_title, m):
     return not (ry and year and int(ry) == year and all(int(x.get("year") or 0) != year for x in tv))
 
 
+_RE_CAM = _re.compile(r"\b(?:hd-?)?cam(?:-?rip)?\b|\bhd-?ts\b|\btele-?sync\b", _re.I)
+_RE_MANY = _re.compile(r"\b(?:shorts|specials|ovas|oads|all\s+special)\b", _re.I)
+
+
+def _mostly_other_words(rel_title, own_names):
+    """The film's words are in the name, but the name is mostly another title: 'The.Tunnel.to.Summer.the.Exit.of.
+    Goodbyes.2022' for 'The Summer' (2023). Any alias part ('A / B', 'A | B') that is this film is enough. -> bool"""
+    t = _re.sub(r"[._]", " ", _re.sub(r"^\s*\[[^\]]*\]\s*", "", rel_title or ""))
+    df, own = audit._title_df(), set()
+    for n in own_names:
+        own |= audit._title_tokens(n)
+    worst = False
+    for seg in _re.split(r"\s+[/|]\s+", t):
+        core = _re.split(r"\s*[\[(]|\s+(?:19|20)\d\d\b|\s+\d{3,4}p\b|\s+(?:DVD|BD|BluRay|Blu-ray|WEB)", seg, maxsplit=1, flags=_re.I)[0]
+        tok = audit._title_tokens(core)
+        if not tok:
+            continue
+        w = {x: audit._word_weight(x, df) for x in tok}
+        if sum(w[x] for x in tok & own) / sum(w.values()) >= 0.5:
+            return False
+        worst = True
+    return worst
+
+
 def _film_release_ok(t, m, own_names):
     """Checks the title words can't make: no subtitle files, trailers or releases made only for other-language viewers,
     no pack of several films (one film is one file), and not the TV series of the same name. -> bool"""
     if _not_a_video(t, m.get("title") or "") or _foreign_only(t):
         return False
-    if _RE_FILM_PACK.search(_re.sub(r"[._]", " ", t)) and not _RE_FILM_PACK.search(" ".join(own_names)):
+    names, spaced = " ".join(own_names), _re.sub(r"[._]", " ", t)
+    if _RE_CAM.search(spaced) or (_RE_MANY.search(spaced) and not _RE_MANY.search(names)) or _mostly_other_words(t, own_names):
+        return False   # filmed in a cinema; the show's shorts, specials or OVAs together; another title
+    if _RE_FILM_PACK.search(spaced) and not _RE_FILM_PACK.search(names):
         return False
     return not _is_the_tv_show(t, m)
 
