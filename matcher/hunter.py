@@ -1543,7 +1543,7 @@ def _too_heavy(r, ser, season_size, whole=False):
 _RE_UNKNOWN_SERIES = _re.compile(r"^unknown series", _re.I)
 # made for viewers of another language, with no English: '[Leg: Shin Seiki Animes]' (Portuguese subtitles),
 # 'Goldorak.S01E70.MULTi.1080p.WEBRip' (French scene: MULTi = French + Japanese audio, French subtitles only)
-_RE_FOREIGN_ONLY = _re.compile(r"\b(?:leg|legendad[oa]s?|legendas|dublad[oa]|vostfr|vosta|vosi|sub[\s._-]?(?:esp|ita|fra?|ptbr|pt)|"
+_RE_FOREIGN_ONLY = _re.compile(r"\b(?:leg|legendad[oa]s?|legendas|dublad[oa]|vostfr|vosta|vosi|sub[\s._-]?(?:esp|ita|french|fra?|ptbr|pt)|"
                                r"castellano|latino|pt[\s._-]?br|vff|vfq|vfi|vf2|truefrench|french|german|multi(?![\s._-]?(?:audio|subs?|lang)))\b|"
                                r"\bsub\b.*-fw$", _re.I)   # group FW: French web releases, 'SUB' = French subtitles
 _RE_ENGLISH = _re.compile(r"\b(?:eng(?:lish)?|en|dual[\s._-]?audio|multi[\s._-]?subs?|multisub)\b", _re.I)
@@ -2023,6 +2023,10 @@ def _movie_title_ok(rel_title, m, names):
             return 0.0
         if k not in got and not any(str(x) in _re.findall(r"\d+", rel_title) for x in nums if x):
             return 0.0
+    known = {x for n in names for k, nums in _instalments(n).items() if k in ("movi", "film") for x in nums}
+    said = got.get("movi", set()) | got.get("film", set())
+    if known and said and not (known & said):
+        return 0.0   # 'Tenchi Muyo! In Love Movie 1' for Tenchi Forever!, also known as 'The Movie 3 - In Love 2'
     for k, nums in got.items():
         if k in ("act", "chap", "part", "vol") and k not in want:
             return 0.0
