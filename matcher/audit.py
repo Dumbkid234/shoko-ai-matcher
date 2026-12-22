@@ -2911,6 +2911,11 @@ def auto_guard():
         _dr.shoko_release_pass()
     except Exception as ex:
         print(f"[WARN] Shoko release pass: {ex}")
+    try:
+        from . import hunter as _h
+        _h.undo_numbered_specials()
+    except Exception as ex:
+        print(f"[WARN] Numbered specials: {ex}")
     with db.db_conn() as c:
         if not c.execute("SELECT 1 FROM arr_audits WHERE status='open' LIMIT 1").fetchone():
             try:

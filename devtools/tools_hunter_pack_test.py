@@ -88,4 +88,34 @@ for r, sn, all_eps, want in SINGLES:
     if got != want:
         fail += 1
         print("FAIL single", r["title"], sn, got)
-print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO)} cases, failures: {fail}")
+more = 0
+
+
+def check(name, got, want):
+    global fail, more
+    more += 1
+    if got != want:
+        fail += 1
+        print("FAIL", name, got)
+
+
+def files(*names):
+    return [{"path": "/d/" + n, "episodes": [{"id": 1}, {"id": 2}]} for n in names]
+
+
+S2 = {100 + n: {"seasonNumber": 2, "episodeNumber": n} for n in range(1, 13)}
+v = files(*[f"Episode {n}.mkv" for n in (4, 9, 6, 7, 3, 12, 8, 5, 2, 1, 10, 11)])
+check("bare season", hunter._number_bare_season(v, S2), True)
+check("bare season ids", [x["episodes"][0]["id"] for x in v][:6], [104, 109, 106, 107, 103, 112])
+check("bare season gap", hunter._number_bare_season(files(*[f"Episode {n}.mkv" for n in range(1, 12)]), S2), False)
+check("bare season offset", hunter._number_bare_season(files(*[f"{n}.mkv" for n in range(13, 25)]), S2), False)
+check("bare season named", hunter._number_bare_season(files(*[f"Show - {n}.mkv" for n in range(1, 13)]), S2), False)
+check("op collection", bool(hunter._RE_EXTRA_FILE.search("[KaixeRho-mSubs] Blue Comet SPT Layzner OP Collection Disc 1 [D7D909E8]")), True)
+check("not op collection", bool(hunter._RE_EXTRA_FILE.search("Show - 05 - The Stamp Collection")), False)
+P = "/anime/Saint Seiya (1986) [tvdb-72775]/Saint Seiya (1986) - S%02dE%02d - 089 - X [HDTV-1080p][x264 8bit]-DragsterPS.mkv"
+check("misnumbered group", hunter._misnumbered_groups([P % (2, n) for n in range(3, 9)] + [P % (3, 1)]), {"DragsterPS": 2})
+check("two copies only", hunter._misnumbered_groups([P % (2, 3), P % (2, 4), P % (2, 4)]), {})
+check("arc episode", hunter._numbered_arc_episode("[1 8]. [Moozzi2].Kimetsu.no.Yaiba.Hashira.Geiko.Hen.-.02.(BD.3840x2160).mkv", {"title": "Kimetsu no Yaiba: Hashira Geiko-hen"}), True)
+check("the film", hunter._numbered_arc_episode("Kimetsu no Yaiba Hashira Geiko-hen Movie (BD 1080p)", {"title": "Kimetsu no Yaiba: Hashira Geiko-hen"}), False)
+check("minutes", [round(hunter._minutes(x)) for x in ("1:43:20", "23:40", "", None)], [103, 24, 0, 0])
+print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
