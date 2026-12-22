@@ -18,9 +18,15 @@ Text: TMDB tags posters that carry a title logo with the logo's language (ja/en/
 artwork. A textless copy always wins; one with a logo is only used when no clean copy of the same art exists, and is
 swapped for a clean one as soon as one turns up.
 
-Alternative artwork (review only, never automatic): a different, larger, textless poster that is provably unique to
-that entry: a TMDB SEASON poster (not 'Specials') whose season matches the entry's episode count, never one of the
-show-wide images every season shares (Monogatari), and never an image another entry already uses.
+More sources: when TMDB and AniList have no larger copy, Kitsu's cover and then TheTVDB's posters (through Sonarr) are
+compared the same way and uploaded to Shoko.
+
+Different artwork (review only, never automatic), when no larger copy of the same art exists. It must be the entry's own:
+  - a TMDB SEASON poster (not 'Specials') whose season has the entry's episode count, never a show-wide image;
+  - a show-wide TMDB poster only when the entry IS the whole show (its episodes are all of the show's), or a film's own;
+  - the Kitsu or AniList cover (one page per season there), or TheTVDB's poster of exactly this season.
+And no two entries of a series ever share a picture: each suggestion is fingerprinted against the current poster and the
+pending suggestion of every other entry of the same show or Shoko group, and again when it is applied.
 
 Applying sets Shoko's preferred poster (Shokofin passes the preferred image to Jellyfin) and refreshes that
 item's images in Jellyfin. Undo restores the previous poster. A poster you picked yourself is never touched.
@@ -36,6 +42,7 @@ from . import config, db, http_pool, imgsig
 
 AUTO_SIM, REVIEW_SIM, MIN_GAIN = 0.90, 0.72, 1.5
 TRIM_SAME, TRIM_MIN_LUMA = 0.95, 0.70   # logo-tolerant 'same artwork' (imgsig._trimmed)
+RULES = 2                               # raised when new sources or rules make a 'nothing found' worth checking again
 BATCH = int(os.environ.get("POSTER_BATCH", "400"))      # series checked per run (oldest checks first)
 RECHECK_DAYS = 30
 _last = {"ran_at": None, "summary": None}
@@ -155,12 +162,13 @@ def assess(sid, aid=None, v6_hint=None, ours=None):
         al = _anilist_cover(aid)
         if al:
             cands.append(al)
-    scored = []
-    for c in cands:
+    scored, more = [], []
+
+    def score(c):
         try:
             url = c.get("probe") or _probe_url(c)
             if not url:
-                continue
+                return
             cs = _sig(url)
             sim, det = imgsig.compare(rs, cs)
             raw = sim
@@ -170,27 +178,49 @@ def assess(sid, aid=None, v6_hint=None, ours=None):
                 # matches (calibrated on the library: same art 0.95-0.99 trimmed, different art at most ~0.89; 0.94-0.95 stays for review)
                 sim = round(max(sim, det["trim"] - 0.04), 3)
             w, h = c.get("w"), c.get("h")
-            if c.get("upload") and not w:            # AniList: real size of the cover that would be uploaded
+            if c.get("upload") and not w:            # another site: real size of the cover that would be uploaded
                 big = _sig(c["url"])
-                w, h = big["w"], big["h"]
+                c["w"], c["h"] = w, h = big["w"], big["h"]
+                if not _poster_shaped(w, h):
+                    return
             gain = round((w or 0) / ref_w, 2) if w and ref_w else None
-            scored.append({"key": c["key"], "source": c["source"], "w": w, "h": h, "lang": c.get("lang"), "text": has_text(c), "sim": sim, "gain": gain,
+            scored.append({"key": c["key"], "source": c["source"], "w": w, "h": h, "lang": c.get("lang"), "text": None if c.get("upload") else has_text(c), "sim": sim, "gain": gain,
                            "colour": det.get("colour"), "colour_mismatch": det.get("colour_mismatch"),
                            "raw_sim": raw, "trim": det.get("trim"),
                            "url": c.get("url") or c.get("remote") or c.get("shoko_path"), "probe": url, "upload": bool(c.get("upload")),
-                           "preview": (_tmdb_thumb(c, "w342") if not c.get("upload") else c.get("probe")) or url,
+                           "preview": (_tmdb_thumb(c, "w342") if not c.get("upload") else c.get("preview") or c.get("probe")) or url,
                            "available": c.get("available", True),
                            "id": c.get("id"), "v6": c.get("v6")})
         except Exception as ex:
             scored.append({"key": c["key"], "source": c["source"], "error": str(ex)[:120]})
-    good = [s for s in scored if "sim" in s and s["sim"] >= REVIEW_SIM and (s["gain"] or 0) >= MIN_GAIN]
+
+    def usable():
+        return [s for s in scored if "sim" in s and s["sim"] >= REVIEW_SIM and (s["gain"] or 0) >= MIN_GAIN]
+
+    for c in cands:
+        score(c)
+    good = usable()
+    if v6 and aid and not any(s["sim"] >= AUTO_SIM for s in good):
+        more = [dict(c, own="its AniList page") for c in cands if c["source"] == "AniList"]
+        for source in (_kitsu_cover, _tvdb_posters):
+            found = source(aid)
+            more += found
+            for c in found:
+                score(c)
+            good = usable()
+            if any(s["sim"] >= AUTO_SIM for s in good):
+                break
     try:
-        uniq = unique_alternatives(sid, imgs, ref_w, {s["key"] for s in good}) if v6 else []
+        # different artwork only when nothing shows the same one larger: a sure match needs no alternatives
+        # (a larger copy that carries a title logo still lists clean ones)
+        same = {s["key"] for s in scored if (s.get("sim") or 0) >= REVIEW_SIM}
+        uniq = (unique_alternatives(sid, imgs, ref_w, same, more)
+                if v6 and not any(s["sim"] >= AUTO_SIM and not s.get("text") for s in good) else [])
     except Exception as ex:
         uniq = []
         config.diag_log("POSTERS", f"alternative artwork lookup failed for series {sid}: {str(ex)[:120]}")
     detail = {"ref": {"key": ref["key"], "w": ref_w, "h": ref_h, "probe": ref_url, "id": ref.get("id"), "source": ref["source"]},
-              "current": pref["key"] if pref else None, "v6": bool(v6),
+              "current": pref["key"] if pref else None, "v6": bool(v6), "rules": RULES,
               "checked": sorted(({k: s.get(k) for k in ("source", "w", "sim", "lang", "colour", "colour_mismatch", "error") if s.get(k) is not None}
                                  for s in scored), key=lambda s: -(s.get("sim") or -1))[:8]}
     if uniq:
@@ -201,57 +231,193 @@ def assess(sid, aid=None, v6_hint=None, ours=None):
             return "candidate", detail
         return "none", detail
     # same artwork first, then a clean (textless) copy over one with a title logo, then resolution
-    good.sort(key=lambda s: (s["sim"] < AUTO_SIM, s.get("text", False), -(s["w"] or 0), -s["sim"]))
+    good.sort(key=lambda s: (s["sim"] < AUTO_SIM, bool(s.get("text")), -(s["w"] or 0), -s["sim"]))
     detail["best"], detail["alternatives"] = good[0], good[1:4]
     if detail["best"].get("text") and uniq:
         detail["alternatives"] = (good[1:3] + uniq)[:4]
     return "candidate", detail
 
 
-def _used_elsewhere(sid):
-    """Image keys/URLs already applied to OTHER entries (an alternative must not repeat another season's poster)."""
-    used = set()
+def _poster_shaped(w, h):
+    """Covers on other sites can be squares or banners (Kitsu's Boruto cover is 600x600). -> bool"""
+    return bool(w and h and 0.6 <= w / h <= 0.8)
+
+
+def _upload_cand(source, key, url, probe=None, **more):
+    return {"source": source, "key": key, "url": url, "probe": probe or url, "w": None, "h": None, "lang": None, "v6": True, "upload": True, **more}
+
+
+def _kitsu_cover(aid):
+    try:
+        from . import animedb
+        kid = (animedb.by_id(anidb_id=int(aid)) or {}).get("kitsu_id")
+        if kid:
+            raw = http_pool.http_bytes("GET", f"https://kitsu.app/api/edge/anime/{int(kid)}?fields[anime]=posterImage",
+                                       headers={"Accept": "application/vnd.api+json"}, timeout=15)
+            p = ((json.loads(raw).get("data") or {}).get("attributes") or {}).get("posterImage") or {}
+            if p.get("original"):
+                return [_upload_cand("Kitsu", f"kitsu:{kid}", p["original"], preview=p.get("medium") or p.get("large"), own="its Kitsu page")]
+    except Exception as ex:
+        print(f"[WARN] Posters: Kitsu lookup for AniDB {aid}: {str(ex)[:100]}")
+    return []
+
+
+def _tvdb_posters(aid):
+    """TheTVDB posters Sonarr knows for this entry's show. 'own' is set only on the poster of the one season the
+    mapping list gives this entry, when no other AniDB entry is mapped to that season (split cours share it)."""
+    if not config.ANIME_SONARR_URL:
+        return []
+    try:
+        from .anidata import kometa_index
+        idx = kometa_index()["by_aid"]
+        rec = idx.get(int(aid)) or {}
+        tv, sn = rec.get("tvdb_id"), rec.get("tvdb_season")
+        shows = config.ttl_cached("sonarr_season_images", 3600, lambda: {int(x.get("tvdbId") or 0): x for x in http_pool.arr_req(
+            "sonarr", "GET", "/api/v3/series?includeSeasonImages=true", timeout=120) or []})
+        ser = shows.get(int(tv or 0))
+        if not ser:
+            return []
+        alone = sn and sn > 0 and sum(1 for r in idx.values() if r.get("tvdb_id") == tv and r.get("tvdb_season") == sn) == 1
+        out = []
+        for n, holder in [(None, ser)] + [(int(x.get("seasonNumber") or 0), x) for x in ser.get("seasons") or []]:
+            for i in holder.get("images") or []:
+                if i.get("coverType") == "poster" and str(i.get("remoteUrl") or "").startswith("http"):
+                    own = f"TheTVDB season {sn}" if alone and n == sn else None
+                    out.append(_upload_cand("TheTVDB", "tvdb:" + i["remoteUrl"].rsplit("/", 1)[-1], i["remoteUrl"], own=own))
+        return out
+    except Exception as ex:
+        print(f"[WARN] Posters: TheTVDB lookup for AniDB {aid}: {str(ex)[:100]}")
+        return []
+
+
+# -------------------------------------------------------------------------------- one picture per season
+_family = {"at": 0.0, "of": {}, "members": {}}
+
+
+def _family_of(sid):
+    """The other entries of the same series: linked to the same TMDB show, or in the same top Shoko group. -> [series id]"""
+    if time.time() - _family["at"] > 1800:
+        from .anidata import shoko_list_all
+        of, members = {}, {}
+        for x in shoko_list_all("/api/v3/Series"):
+            ids = x.get("IDs") or {}
+            if not ids.get("ID"):
+                continue
+            keys = [f"tmdb:{t}" for t in (ids.get("TMDB") or {}).get("Show") or []]
+            if ids.get("TopLevelGroup") or ids.get("ParentGroup"):
+                keys.append(f"group:{ids.get('TopLevelGroup') or ids.get('ParentGroup')}")
+            of[int(ids["ID"])] = keys
+            for k in keys:
+                members.setdefault(k, set()).add(int(ids["ID"]))
+        _family.update(at=time.time(), of=of, members=members)
+    return sorted({m for k in _family["of"].get(int(sid), []) for m in _family["members"].get(k, ())} - {int(sid)})
+
+
+def _shown_by(sids, pending=True):
+    """{series id: [(what, fingerprint)]}: the poster each entry shows now, plus the different artwork already
+    suggested for it (so two seasons are never offered the same picture)."""
+    out = {}
     with db.db_conn() as c:
-        for r in c.execute("SELECT series_id, detail_json FROM poster_upgrades WHERE status='applied'"):
-            if r["series_id"] != int(sid):
-                a = (json.loads(r["detail_json"]).get("applied") or {})
-                used |= {a.get("key"), a.get("url")} - {None}
-    return used
+        rows_ = [dict(r) for i in range(0, len(sids), 500) for r in c.execute(
+            f"SELECT series_id, name, status, detail_json FROM poster_upgrades WHERE series_id IN ({','.join('?' * len(sids[i:i + 500]))})", sids[i:i + 500])]
+    for r in rows_:
+        d = json.loads(r["detail_json"] or "{}")
+        ap, urls = d.get("applied") or {}, []
+        if r["status"] == "applied" and (ap.get("probe") or ap.get("url")):
+            urls.append(("the poster", ap.get("probe") or ap["url"]))
+        elif r["status"] == "custom" and d.get("current") and ":" not in str(d["current"]):
+            urls.append(("the poster", f"/api/v3/Image/{d['current']}"))
+        elif (d.get("ref") or {}).get("probe"):
+            urls.append(("the poster", d["ref"]["probe"]))
+        b = d.get("best") or {}
+        if pending and r["status"] == "candidate" and b.get("alt") and b.get("probe"):
+            urls.append(("the suggestion", b["probe"]))
+        for what, u in urls:
+            try:
+                out.setdefault(int(r["series_id"]), []).append((f"{what} of '{r['name']}'", _sig(u)))
+            except Exception:
+                pass
+    return out
 
 
-def unique_alternatives(sid, imgs, ref_w, same_art_keys):
-    """Different artwork that is provably this entry's own: textless, >= MIN_GAIN larger, from a TMDB season (not
-    Specials) whose episode count matches the entry, not among the show-wide images, not used by another entry."""
+def _repeats(sig, shown):
+    """The other entry whose poster shows the same picture as this fingerprint. -> 'the poster of ...' or ''"""
+    for entries in shown.values():
+        for what, other in entries:
+            sim, det = imgsig.compare(sig, other)
+            if sim >= REVIEW_SIM or (det.get("trim", 0) >= TRIM_SAME - 0.02 and det.get("luma", 0) >= TRIM_MIN_LUMA):
+                return what
+    return ""
+
+
+def unique_alternatives(sid, imgs, ref_w, same_art_keys, extra=()):
+    """Different, larger artwork that is this entry's own (see the module notes) and that no other entry of its series
+    shows or is being offered. extra: per-season covers from other sites ('own' says whose). -> up to 3, best first"""
+    ser = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}", timeout=20) or {}
+    eps = int(((ser.get("Sizes") or {}).get("Total") or {}).get("Episodes") or 0)
+    tmdb = (ser.get("IDs") or {}).get("TMDB") or {}
     seasons = [s for s in (http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}/TMDB/Season", timeout=20) or [])
                if int(s.get("SeasonNumber") or 0) > 0]
-    if not seasons:
-        return []
-    ser = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}", timeout=20) or {}
-    eps = ((ser.get("Sizes") or {}).get("Total") or {}).get("Episodes")
-    if not eps:
-        return []
     by_key = {i["key"]: i for i in imgs}
-    shared, used, out = set(), _used_elsewhere(sid), []
-    for show_id in {s.get("ShowID") for s in seasons if s.get("ShowID")}:
-        js = http_pool.shoko_req("GET", f"/api/v3/TMDB/Show/{int(show_id)}/Images{_remote_param['q']}", timeout=20) or {}
-        shared |= {_norm_image(p)["key"] for p in (js.get("Posters") or [])}
-    for s in seasons:
-        if abs(int(s.get("EpisodeCount") or 0) - int(eps)) > 1:
-            continue   # this TMDB season is not (only) this entry
-        js = http_pool.shoko_req("GET", f"/api/v3/TMDB/Season/{s['ID']}/Images{_remote_param['q']}", timeout=20) or {}
-        for p in (js.get("Posters") or []):
-            img = _norm_image(p)
-            k = img["key"]
-            if k in shared or k in same_art_keys or k not in by_key or has_text(img) or img.get("disabled"):
-                continue
-            if k in used or img.get("remote") in used or not img.get("w") or img["w"] < (ref_w or 400) * MIN_GAIN:
-                continue
-            out.append({"key": k, "source": "TMDB season", "season": s.get("Title"), "w": img["w"], "h": img.get("h"), "lang": None,
-                        "text": False, "alt": True, "sim": None, "gain": round(img["w"] / (ref_w or 400), 2),
-                        "url": img.get("remote") or img.get("shoko_path"), "probe": _probe_url(img),
-                        "preview": _tmdb_thumb(img, "w342") or _probe_url(img), "available": img.get("available", True), "v6": True})
-    out.sort(key=lambda a: -(a["w"] or 0))
-    return out[:3]
+    pool, min_w = [], (ref_w or 400) * MIN_GAIN
+
+    def add(img, whose):
+        if (img["key"] in same_art_keys or img["key"] not in by_key or has_text(img) or img.get("disabled")
+                or not img.get("w") or img["w"] < min_w or not _poster_shaped(img["w"], img.get("h")) or any(x["key"] == img["key"] for x in pool)):
+            return
+        pool.append({"key": img["key"], "source": img["source"], "season": whose, "w": img["w"], "h": img.get("h"), "lang": None,
+                     "text": False, "alt": True, "sim": None, "gain": round(img["w"] / (ref_w or 400), 2),
+                     "url": img.get("remote") or img.get("shoko_path"), "probe": _probe_url(img),
+                     "preview": _tmdb_thumb(img, "w342") or _probe_url(img), "available": img.get("available", True), "v6": True})
+
+    shows = {int(s["ShowID"]) for s in seasons if s.get("ShowID")}
+    if eps and shows:
+        shared, all_eps = set(), {}
+        for show_id in shows:
+            js = http_pool.shoko_req("GET", f"/api/v3/TMDB/Show/{show_id}/Images{_remote_param['q']}", timeout=20) or {}
+            shared |= {_norm_image(p)["key"] for p in (js.get("Posters") or [])}
+            sh = http_pool.shoko_req("GET", f"/api/v3/TMDB/Show/{show_id}/Season?pageSize=0", timeout=20) or []
+            sh = sh.get("List") or [] if isinstance(sh, dict) else sh
+            all_eps[show_id] = sum(int(x.get("EpisodeCount") or 0) for x in sh if int(x.get("SeasonNumber") or 0) > 0)
+        for s in seasons:
+            if abs(int(s.get("EpisodeCount") or 0) - eps) > 1:
+                continue   # this TMDB season is not (only) this entry
+            js = http_pool.shoko_req("GET", f"/api/v3/TMDB/Season/{s['ID']}/Images{_remote_param['q']}", timeout=20) or {}
+            for p in js.get("Posters") or []:
+                img = _norm_image(p)
+                if img["key"] not in shared:
+                    add(img, f"TMDB {s.get('Title') or 'season'}")
+        if len(shows) == 1 and abs(all_eps[next(iter(shows))] - eps) <= 1:
+            for img in imgs:   # the entry is the whole show: the show's posters are its own
+                if img["source"].upper() == "TMDB":
+                    add(img, "this show")
+    elif len(tmdb.get("Movie") or []) == 1 and not tmdb.get("Show"):
+        for img in imgs:
+            if img["source"].upper() == "TMDB":
+                add(img, "this film")
+    pool.sort(key=lambda a: -(a["w"] or 0))
+    late = []
+    for c in extra:
+        if c.get("own") and c["key"] not in same_art_keys and (c.get("w") or 0) >= min_w and _poster_shaped(c.get("w"), c.get("h")):
+            late.append({"key": c["key"], "source": c["source"], "season": c["own"], "w": c["w"], "h": c["h"], "lang": None, "text": None,
+                         "alt": True, "sim": None, "gain": round(c["w"] / (ref_w or 400), 2), "url": c["url"], "probe": c["probe"],
+                         "preview": c.get("preview") or c["probe"], "available": True, "v6": True, "upload": True})
+    late.sort(key=lambda a: -(a["w"] or 0))
+    if not pool and not late:
+        return []
+    shown, out, mine = _shown_by(_family_of(sid)), [], {}
+    for a in pool[:12] + late:   # clean artwork first; whether another site's cover carries a title isn't known
+        try:
+            sg = _sig(a["probe"])
+        except Exception:
+            continue
+        if _repeats(sg, shown) or _repeats(sg, mine):
+            continue
+        mine[a["key"]] = [("another suggestion", sg)]
+        out.append(a)
+        if len(out) == 3:
+            break
+    return out
 
 
 # --------------------------------------------------------------------------------------------- scan
@@ -268,8 +434,9 @@ def scan(batch=None, auto=None):
             series[int(ids["ID"])] = (s.get("Name") or f"Series #{ids['ID']}", int(ids.get("AniDB") or 0))
     now = int(time.time())
     with db.db_conn() as c:
-        seen = {r["series_id"]: dict(r) for r in c.execute("SELECT series_id, status, checked_at FROM poster_upgrades")}
+        seen = {r["series_id"]: dict(r) for r in c.execute("SELECT series_id, status, checked_at, json_extract(detail_json, '$.rules') AS rules FROM poster_upgrades")}
     due = [sid for sid in series if sid not in seen or seen[sid]["status"] == "error"
+           or (seen[sid]["status"] == "none" and int(seen[sid]["rules"] or 0) < RULES)
            or (seen[sid]["status"] not in ("applied", "dismissed") and now - (seen[sid]["checked_at"] or 0) > RECHECK_DAYS * 86400)]
     due.sort(key=lambda x: (seen.get(x, {}).get("checked_at") or 0, x))
     todo = due[:batch]
@@ -317,7 +484,7 @@ def scan(batch=None, auto=None):
         return True, summary
     summary = (f"Posters: checked {len(todo)} series: {counts['applied']} upgraded automatically, "
                + (f"{counts['cleaned']} swapped for a copy without the title logo, " if counts["cleaned"] else "") +
-               f"{counts['candidate'] - counts['applied']} to review, {counts['none']} without a larger copy of the same artwork, "
+               f"{counts['candidate'] - counts['applied']} to review, {counts['none']} with nothing better found, "
                f"{counts['custom']} already custom" + (f", {counts['no_anidb']} without an AniDB poster" if counts["no_anidb"] else "")
                + (f", {counts['error']} error(s), retried next run (first: {first_error})" if counts["error"] else "") + (f"; {left} more next run" if left else "")
                + (f". {jf}" if jf else ""))
@@ -404,11 +571,15 @@ def apply(sid, auto=False, key=None, sync=True):
     if not best:
         return False, "That poster isn't one of the suggestions"
     v6 = d.get("v6")
+    if best.get("alt"):
+        same = _repeats(_sig(best["probe"]), _shown_by(_family_of(sid), pending=False))
+        if same:
+            return False, f"Not applied: it is the same picture as {same}. Pick another one, or dismiss this suggestion"
     if best.get("upload"):
         if not v6:
-            return False, "Uploading an AniList cover needs Shoko v6"
+            return False, "Uploading a cover needs Shoko v6"
         data = _fetch(best["url"])
-        body, ctype = _multipart("file", "anilist-cover.jpg", data, "image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
+        body, ctype = _multipart("file", f"{str(best['source']).lower()}-cover.jpg", data, "image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
         http_pool.http_bytes("POST", f"{config.SHOKO_URL}/api/v3/Series/{sid}/Images/Primary/Upload?preferred=true",
                              headers={"apikey": config.SHOKO_KEY, "Content-Type": ctype}, body=body, timeout=60)
     else:
@@ -420,9 +591,9 @@ def apply(sid, auto=False, key=None, sync=True):
         c.execute("UPDATE poster_upgrades SET status='applied', undo_json=?, detail_json=?, updated_at=CURRENT_TIMESTAMP WHERE series_id=?",
                   (json.dumps(undo), json.dumps(dict(d, applied=best, auto=auto)), int(sid)))
     jf = sync_jellyfin([int(sid)]) if sync else ""
-    what = f"different artwork unique to {best.get('season') or 'this season'}" if best.get("alt") else f"same artwork, {best['sim']:.2f}"
+    what = f"different artwork, from {best.get('season') or 'this season'}" if best.get("alt") else f"same artwork, {best['sim']:.2f}"
     msg = (f"'{r['name']}': poster upgraded to {best['source']} {best.get('w') or '?'}x{best.get('h') or '?'} ({what}"
-           + (", with a title logo" if best.get("text") else ", no text") + ")" + (f"; {jf}" if jf else ""))
+           + (", with a title logo" if best.get("text") else "" if best.get("upload") else ", no text") + ")" + (f"; {jf}" if jf else ""))
     config.diag_log("POSTERS", ("Auto: " if auto else "") + msg)
     return True, msg
 

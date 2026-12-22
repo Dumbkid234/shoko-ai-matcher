@@ -206,5 +206,21 @@ for rel, title, year, want in (
         ("City Hunter the Movie Angel Dust 2023 MULTi 1080p WEB H265-FW", "City Hunter the Movie: Angel Dust", 2023, False),   # French
         ("City Hunter the Movie Angel Dust 2023 1080p BluRay Dual Audio", "City Hunter the Movie: Angel Dust", 2023, True)):
     check(rel, hunter._film_release_ok(rel, {"title": title, "year": year}, [title]), want)
+# ---- posters: one picture per season
+from matcher import posters
+check("poster shapes", [posters._poster_shaped(*x) for x in ((600, 600), (1000, 1500), (930, 1200), (1200, 600), (None, 5))], [False, True, True, False, False])
+posters._ensure_tables()
+import json
+with db.db_conn() as c:
+    for sid, st, d in ((1, "applied", {"applied": {"probe": "art-A"}}), (2, "candidate", {"ref": {"probe": "small-B"}, "best": {"alt": True, "probe": "art-C"}}), (3, "none", {"ref": {"probe": "small-D"}})):
+        c.execute("INSERT INTO poster_upgrades (series_id, name, status, detail_json) VALUES (?,?,?,?)", (sid, f"S{sid}", st, json.dumps(d)))
+posters._sig = lambda u: u
+posters.imgsig.compare = lambda a, b: (1.0 if a.split("-")[1] == b.split("-")[1] else 0.2, {"luma": 0.2, "trim": 0.3})
+sh = posters._shown_by([1, 2, 3])
+check("same picture as a season's poster", posters._repeats("new-A", sh), "the poster of 'S1'")
+check("same picture as a season's suggestion", posters._repeats("new-C", sh), "the suggestion of 'S2'")
+check("a season's small poster counts too", posters._repeats("new-D", sh), "the poster of 'S3'")
+check("own picture", posters._repeats("new-E", sh), "")
+check("suggestions don't block an apply", posters._repeats("new-C", posters._shown_by([1, 2, 3], pending=False)), "")
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))
