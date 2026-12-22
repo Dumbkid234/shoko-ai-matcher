@@ -211,6 +211,35 @@ def _check_runtime_flag(mi, ep_dur_min):
     return ""
 
 
+def _refresh_stale_anidb(arr_hint, id_verified, cache=None):
+    """Shoko keeps the AniDB page it read when the show was added: Aldnoah.Zero's 2025 special 'Fragment of Rain' was on
+    AniDB for months but not in Shoko, so its file could never match. Before the model is asked about a special, the
+    show's own entries (4 at most) are read from AniDB again, each at most once in 14 days. -> True when any was"""
+    eps = (arr_hint or {}).get("episodes") or []
+    if len(eps) != 1 or eps[0].get("season") != 0:
+        return False
+    now, did = int(time.time()), False
+    for s in id_verified[:4]:
+        aid = s.get("anidb_id")
+        if not aid:
+            continue
+        with db.db_conn() as c:
+            c.execute("CREATE TABLE IF NOT EXISTS anidb_refreshed (anidb_id INTEGER PRIMARY KEY, at INTEGER NOT NULL)")
+            r = c.execute("SELECT at FROM anidb_refreshed WHERE anidb_id=?", (int(aid),)).fetchone()
+            if r and now - r[0] < 14 * 86400:
+                continue
+            c.execute("INSERT OR REPLACE INTO anidb_refreshed VALUES (?,?)", (int(aid), now))
+        try:
+            http_pool.shoko_req("POST", f"/api/v3/Series/AniDB/{int(aid)}/Refresh?force=true&immediate=true", timeout=60)
+            did = True
+            if cache:
+                cache.invalidate_series(s["series_id"])
+                cache.invalidate_anidb(aid)
+        except Exception as ex:
+            print(f"[WARN] AniDB refresh #{aid}: {str(ex)[:120]}")
+    return did
+
+
 def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded=None, mi=None, cache=None):
     if not arr_hint or arr_hint.get("arr_warning"):
         return None, False
@@ -354,6 +383,15 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
         near = [(s, e) for s, e in all_eps if parser.parse_date(e["air_date"]) and abs((parser.parse_date(e["air_date"]) - target_dt).days) <= 1 and title_matches_ep(s["name"], e["title"], e["number"]) and ep_num_safe(e)]
         if len(near) == 1:
             return mk(*near[0], 98, "IDs+Arr ±1d", f"AirDate ±1d + Title match ({aep.get('air_date')} vs {near[0][1]['air_date']}) via {arr_hint.get('arr')} (S{aep.get('season')}E{aep.get('episode')})"), False
+
+    if is_s00 and target_dt:
+        # AniDB often leaves a special unnamed ('Episode S1' of Initial D: Legend is TVDB's 'Battle Digest', both
+        # 2022-01-07, 47 of 50 minutes): the same day, the same length and the only one of its kind. Waits for you
+        dur = float((mi or {}).get("duration_min") or 0)
+        unnamed = [(s, e) for s, e in all_eps if e["type"] == "Special" and re.fullmatch(r"(?:episode )?s?\d+", parser.norm_title(e["title"]))
+                   and parser.parse_date(e["air_date"]) == target_dt and dur and abs(dur - float(e.get("duration_min") or 0)) <= max(3, 0.1 * dur)]
+        if len(unnamed) == 1:
+            return mk(*unnamed[0], 92, "Date + length", f"AniDB's unnamed special of the same day ({aep.get('air_date')}) and length ({dur:.0f} min) as '{aep.get('title')}'"), False
 
     if not is_s00 and target_dt and aep.get("episode") is not None:
         early_hits = [
@@ -1435,6 +1473,11 @@ def run_scan(force_rescan_pending=False):
                 folder_key = parser.get_parent_folder(rel_path).lower()
                 trace_turns, match = [], None
                 if folder_key and folder_key in imported_folders:
+                    candidates, id_verified, global_unadded, anilist_hits = gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache=cache)
+                    match, _ = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
+                    if match is not None:
+                        det_count += 1
+                if match is None and _refresh_stale_anidb(arr_hint, id_verified, cache):
                     candidates, id_verified, global_unadded, anilist_hits = gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache=cache)
                     match, _ = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
                     if match is not None:

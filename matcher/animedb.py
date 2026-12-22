@@ -250,7 +250,7 @@ def tmdb_live_action(title, year):
     title = re.sub(r"\s+", " ", str(title or "")).strip()
     if not key or not title or not year:
         return False
-    ck = f"tmdb_la:{title.lower()}:{int(year)}"
+    ck = f"tmdb_la2:{title.lower()}:{int(year)}"
     with db.db_conn() as c:
         c.execute("CREATE TABLE IF NOT EXISTS web_cache (q TEXT PRIMARY KEY, results_json TEXT NOT NULL, at INTEGER NOT NULL)")
         r = c.execute("SELECT results_json, at FROM web_cache WHERE q=?", (ck,)).fetchone()
@@ -267,7 +267,7 @@ def tmdb_live_action(title, year):
             names = {parser.norm_title(m.get("title") or ""), parser.norm_title(m.get("original_title") or "")}
             if y.isdigit() and abs(int(y) - int(year)) <= 1 and any(n and (n == nt or n in nt or nt in n) for n in names):
                 g = m.get("genre_ids") or []
-                out = 16 not in g and 99 not in g   # not animated, not a documentary ('The Era of Space Battleship Yamato')
+                out = bool(g) and 16 not in g and 99 not in g   # not animated, not a documentary ('The Era of Space Battleship Yamato')
                 break
     except Exception:
         return False
