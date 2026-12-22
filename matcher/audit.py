@@ -1238,7 +1238,7 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
                 if not reasons and not title_same and s_arr == 0 and shoko_ep["type"] == "Special" and shoko_dt:
                     # specials weeks apart with the same number: One-Punch Man S00E01 'Road to Hero' held 'The Shadow That
                     # Snuck Up Too Close', which is S00E02 by title and air date, while S00E02 was being searched for
-                    own = [e for e in arr_idx.sonarr_ep_cache.get(arr_hint.get("sonarr_series_id")) or []
+                    own = [e for e in (arr_idx.sonarr_ep_cache.get(arr_hint.get("sonarr_series_id")) or {}).get("all_eps") or []
                            if int(e.get("seasonNumber") or 0) == 0 and int(e.get("episodeNumber") or 0) != e_arr
                            and evidence.meaningful_title(shoko_ep.get("title")) and evidence.meaningful_title(aep.get("title"))
                            and parser.titles_genuinely_match(e.get("title") or "", shoko_ep.get("title"))

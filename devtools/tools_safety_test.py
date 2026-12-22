@@ -153,6 +153,42 @@ except RuntimeError:
     r = "refused"
 check("no delete without its episode", (r, gone), ("refused", []))
 
+# ---- a special filed under its neighbour (One-Punch Man S00E01 held S00E02's episode)
+from matcher import clients
+EPS = [{"seasonNumber": 0, "episodeNumber": 1, "title": "Road to Hero", "airDate": "2015-12-04"},
+       {"seasonNumber": 0, "episodeNumber": 2, "title": "The Shadow That Snuck Up Too Close", "airDate": "2015-12-24"}]
+
+
+class Idx:
+    sonarr_ep_cache = {7: {"all_eps": EPS}}
+    slot = EPS[0]
+
+    def lookup(self, *a):
+        e = self.slot
+        return {"arr": "sonarr", "media_type": "tv", "title": "One-Punch Man", "arr_file_id": 9, "sonarr_series_id": 7, "tvdb_id": 1,
+                "episodes": [{"season": 0, "episode": e["episodeNumber"], "absolute": 19, "title": e["title"], "air_date": e["airDate"]}]}
+    find_matching_sonarr_slot = clients.ArrIndex.find_matching_sonarr_slot
+    _ep_lock = threading.Lock()
+
+
+class Maps:
+    def resolve_anidb_to_tvdb(self, *a, **k):
+        return []
+
+    def anidb_matches_external(self, *a, **k):
+        return True
+
+
+clients.shoko_list_episodes = lambda sid, **k: [{"episode_id": 5, "type": "Special", "number": 1, "title": EPS[1]["title"], "air_date": "2015-12-24", "duration_min": 12}]
+clients.sonarr_series_orders = lambda: {}
+SF = {"ID": 3, "SeriesIDs": [{"SeriesID": {"ID": 4, "AniDB": 11123, "TMDB": {}}, "EpisodeIDs": [{"ID": 5, "Source": "AniDB"}]}]}
+for slot, want in ((EPS[0], "blatant"), (EPS[1], None)):
+    Idx.slot = slot
+    h = audit._audit_one_shoko_loc(SF, "/x/a.mkv", [], Idx(), Maps(), clients.ScanCache(), set())
+    check("neighbouring special " + slot["title"], h and h["severity"], want)
+    if h:
+        check("belongs in S00E02", "Actually belongs in Sonarr S00E02" in h["reason"], True)
+
 # ---- the film, not the series of the same name
 TV = {"future boy conan": [("TV", 1978)], "nadia the secret of blue water": [("TV", 1990), ("MOVIE", 1991)], "sand land": [("MOVIE", 2023)],
       "slam dunk": [("TV", 1993)]}
