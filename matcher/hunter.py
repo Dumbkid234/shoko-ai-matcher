@@ -829,13 +829,14 @@ def _live_action(e, show):
         qs = (f"{show.get('title') or ''}: {t}", t)
         if any(animedb.lookup_title(q, limit=1) for q in qs):
             return False   # AniDB lists it: anime ('Lupin III: Pilot Film' has no Animation genre on TMDB)
-        return any(animedb.tmdb_live_action(q, int(y)) for q in qs) and _model_says_live(e, show)
+        return any(animedb.tmdb_live_action(q, int(y)) for q in qs) and (
+            int(y) >= 2000 or _model_says_live(e, show))   # TMDB's genres are complete for newer films
     except Exception:
         return False
 
 
 def _model_says_live(e, show):
-    """TMDB forgets the Animation genre on some films (the 1983 compilation of 'Space Battleship Yamato III'), so the
+    """TMDB forgets the Animation genre on some old films (the 1983 compilation of 'Space Battleship Yamato III'), so the
     model has to agree that it is live action. Asked once per special; no answer -> False, nothing changes."""
     k = -int(e.get("id") or 0)   # kept beside the specials judge's verdicts, under the negative id
     with db.db_conn() as c:
@@ -845,7 +846,7 @@ def _model_says_live(e, show):
         return r[0] == "live"
     prompt = ("Is this film LIVE ACTION (real actors on camera) or ANIMATED (anime, also a compilation or recap of an anime)?\n"
               "The film database lists it without the genre Animation: true for live-action adaptations, but it is also often "
-              "just forgotten for old or obscure anime films.\n"
+              "just forgotten for old anime films.\n"
               f"SERIES: {show.get('title')} ({show.get('year') or '?'})\nFILM: {e.get('title')} ({str(e.get('airDate') or '?')[:4]}, "
               f"{int(e.get('runtime') or 0)} min)\nDESCRIPTION: {' '.join(str(e.get('overview') or '').split())[:300]}\n"
               'Respond ONLY with JSON: {"kind": "live"|"animated"}')

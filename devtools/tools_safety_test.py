@@ -308,6 +308,7 @@ animedb.tmdb_live_action = lambda q, y: True
 for i, kind in ((15, "live"), (16, "animated"), (17, "?")):
     hunter.http_pool.http_json = lambda *a, _k=kind, **k: {"message": {"content": '{"kind": "%s"}' % _k}}
     check("TMDB says live action, the model says " + kind, hunter._never_wanted(sp(i, "A Film", "A war.", 96, "1983-12-28"), SHOW), kind == "live")
+check("a newer film: TMDB is enough", hunter._never_wanted(sp(18, "The Revenge of Scar", "A figure targets State Alchemists.", 125, "2022-05-20"), SHOW), True)
 hunter._radarr_names = lambda: [("Dragon Ball Z: Resurrection 'F'", ["Dragon Ball Z: Resurrection 'F'"])]
 check("film under the show's name", hunter._special_in_radarr({"title": "Resurrection 'F'"}, "Dragon Ball Z"), "Dragon Ball Z: Resurrection 'F'")
 check("another film", hunter._special_in_radarr({"title": "Battle of Gods"}, "Dragon Ball Z"), None)
