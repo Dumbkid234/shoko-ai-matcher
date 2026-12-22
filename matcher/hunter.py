@@ -21,6 +21,8 @@ import urllib.parse
 from . import audit, clients, config, db, http_pool, llm_agent, mappings, parser
 
 SEARCH_BUDGET = 60            # Prowlarr searches per run (each one queries every enabled indexer)
+MOVIE_SHARE = 0.25            # of them kept for Radarr: with 2,000 episodes missing the shows used all of them every run,
+                              # and not one of 119 missing films had ever been searched
 MIN_HOURS_BETWEEN_RUNS = 4
 PUSH_TRIES = 3                # releases offered per wanted item, best first, until one is accepted
 MAX_PUSHES = 40               # releases sent per run at most
@@ -262,7 +264,7 @@ def undo_numbered_specials(days=30):
                 continue
             if not f.get("id"):
                 f = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(ep['episodeFileId'])}", timeout=30) or {}
-            added = calendar.timegm(time.strptime(str(f.get("dateAdded"))[:19], "%Y-%m-%dT%H:%M:%S"))
+            added = _utc(f.get("dateAdded"))
             mins, want = _minutes((f.get("mediaInfo") or {}).get("runTime")), int(ep.get("runtime") or 0)
             if (not 0 <= added - int(r["pushed_at"]) <= 2 * _DAY or not mins or not want or mins >= 0.6 * want
                     or not audit.downloaded_file("sonarr", f["id"])):
@@ -1053,6 +1055,11 @@ def _norm_rel(t):
     return _re.sub(r"[\W_]+", " ", (t or "").lower()).strip()
 
 
+def _utc(stamp):
+    """Sonarr/Radarr's UTC time stamp -> epoch seconds. (Going through local time was an hour off in summer.)"""
+    return calendar.timegm(time.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S"))
+
+
 def _imported_titles(sid):
     """Release titles already imported into this show (Sonarr history, recent first). Grabbing one again for its
     'missing' episodes re-imports files that were moved where they belong: the DragsterPS 'Saint Seiya S02' pack is
@@ -1060,8 +1067,9 @@ def _imported_titles(sid):
     def _load():
         try:
             h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history/series?seriesId={int(sid)}", timeout=60) or []
-        except Exception:
-            return set()
+        except Exception:   # once more: without this list a pack used before is grabbed again
+            time.sleep(3)
+            h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history/series?seriesId={int(sid)}", timeout=120) or []
         h = h.get("records", []) if isinstance(h, dict) else h
         imported = {x.get("downloadId") for x in h if x.get("eventType") == "downloadFolderImported" and x.get("downloadId")}
         used = [x.get("sourceTitle") or "" for x in h if x.get("eventType") == "downloadFailed"
@@ -1077,7 +1085,11 @@ def _imported_titles(sid):
                   and (x.get("eventType") == "downloadFailed" or (x.get("eventType") == "grabbed" and x.get("downloadId") in imported))]
         out |= {"crc:" + m.upper() for t in broken for m in _RE_CRC.findall(t)}
         return out
-    return config.ttl_cached(f"imported_titles:{int(sid)}", 600, _load)
+    try:
+        return config.ttl_cached(f"imported_titles:{int(sid)}", 600, _load)
+    except Exception as ex:
+        print(f"[WARN] Import history of series {sid} unavailable: {str(ex)[:120]}")
+        return set()   # not cached: asked again next time
 
 
 MISNUMBERED_MIN = 3
@@ -1873,7 +1885,7 @@ def fill_missing(now, report):
                 _log(f"sonarr:ep:{e['id']}", label, now, sent[0], "covered by " + msg[:150])
             report["sent"].append(f"{label}: {msg}")
         else:
-            _log(key, label, now, None, f"deferred: usable release(s) wait for room in the next run's download budget", miss=False)
+            _log(key, label, now, None, "deferred: usable release(s) wait for room in the next run's download budget", miss=False)
 
 
 FILL_FREE_RESERVE_GB = 400   # left free on the downloads drive (SABnzbd itself pauses below 260 GB)
@@ -1968,6 +1980,40 @@ def _movie_title_ok(rel_title, m, names):
     return best
 
 
+_RE_FILM_WORD = _re.compile(r"\b(?:movie|film|gekijou?-?ban|gekij[oō]u?ban|theatrical|motion\s+picture)\b|劇場版", _re.I)
+_RE_FILM_PACK = _re.compile(r"\b(?:movies|films|collection|trilogy|movie\s*\d\s*[-~+&]\s*\d)\b", _re.I)
+
+
+def _is_the_tv_show(rel_title, m):
+    """A film is often named exactly like its series: 'Future Boy Conan [neo1024] [DVD h264]' is the 1978 show, not the
+    1979 film, and 'Nadia The secret of Blue Water (1990)' the show, not the 1991 film. When the name in front of the
+    first tag is a TV series' own title, the release has to say it is the film: by a word, or by the film's year when
+    the series is from another one. -> bool"""
+    t = _re.sub(r"[._]", " ", _re.sub(r"^\s*\[[^\]]*\]\s*", "", rel_title or ""))
+    if _RE_FILM_WORD.search(t):
+        return False
+    core = _re.split(r"\s*[\[(]|\s+(?:19|20)\d\d\b|\s+\d{3,4}p\b|\s+(?:DVD|BD|BluRay|WEB)", t, maxsplit=1, flags=_re.I)[0].strip(" -")
+    try:
+        from . import animedb
+        tv = [x for x in animedb.lookup_title(core) if str(x.get("type") or "").upper() in ("TV", "ONA")]
+    except Exception:
+        return False
+    if not tv:
+        return False
+    ry, year = parser.extract_source_year(rel_title), int(m.get("year") or 0)
+    return not (ry and year and int(ry) == year and all(int(x.get("year") or 0) != year for x in tv))
+
+
+def _film_release_ok(t, m, own_names):
+    """Checks the title words can't make: no subtitle files, trailers or releases made only for other-language viewers,
+    no pack of several films (one film is one file), and not the TV series of the same name. -> bool"""
+    if _not_a_video(t, m.get("title") or "") or _foreign_only(t):
+        return False
+    if _RE_FILM_PACK.search(_re.sub(r"[._]", " ", t)) and not _RE_FILM_PACK.search(" ".join(own_names)):
+        return False
+    return not _is_the_tv_show(t, m)
+
+
 def hunt_radarr(budget, now, report):
     queued = set()
     try:
@@ -2014,7 +2060,7 @@ def hunt_radarr(budget, now, report):
             if (ry and year and abs(int(ry) - int(year)) > 1):
                 continue
             r["_score"] = _movie_title_ok(t, m, own_names)
-            if r["_score"] <= 0:
+            if r["_score"] <= 0 or not _film_release_ok(t, m, own_names):
                 continue
             if r.get("protocol") != "usenet" and int(r.get("seeders") or 0) <= 0:
                 continue
@@ -2084,7 +2130,8 @@ def run(force=False):
     config.set_state(progress="Release Hunter: looking for missing episodes...")
     if config.ANIME_SONARR_URL:
         try:
-            budget = hunt_sonarr(budget, now, report)
+            movies = min(budget, max(1, int(budget * MOVIE_SHARE))) if config.ANIME_RADARR_URL else 0
+            budget = max(0, hunt_sonarr(budget - movies, now, report)) + movies
         except Exception as ex:
             report["errors"].append(f"Sonarr: {str(ex)[:120]}")
     if config.ANIME_SONARR_URL:
@@ -2388,7 +2435,7 @@ def clean_stale_blocked():
             removed += _remove_queue(rows[0], blocklist=False, why="the same release was already imported from another download")
             continue
         try:
-            added = time.mktime(time.strptime(str(rows[0].get("added"))[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+            added = _utc(rows[0].get("added"))
         except Exception:
             continue
         msgs = "; ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
@@ -2931,7 +2978,7 @@ def import_orphaned(days=5):
         if dl in queued or dl in tried or kinds != {"grabbed"}:
             continue   # imported, failed, ignored, or still tracked
         g = evs[0]
-        if (time.time() - time.mktime(time.strptime(str(g.get("date"))[:19], "%Y-%m-%dT%H:%M:%S")) + time.timezone) < ORPHAN_MIN_HOURS * 3600:
+        if time.time() - _utc(g.get("date")) < ORPHAN_MIN_HOURS * 3600:
             continue
         d = g.get("data") or {}
         root = roots.get(d.get("downloadClient") or "") or roots.get(d.get("downloadClientName") or "")
@@ -2971,7 +3018,7 @@ FLAGGED_BLOCKED_HOURS = 2     # ... or after this long when the grab guard also 
 
 def _age_hours(rec):
     try:
-        return (time.time() - (time.mktime(time.strptime(str(rec.get("added"))[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone)) / 3600
+        return (time.time() - _utc(rec.get("added"))) / 3600
     except Exception:
         return 0
 
@@ -3056,6 +3103,8 @@ def resolve_film_duplicates(dry=False):
             mfs = http_pool.arr_req("radarr", "GET", f"/api/v3/moviefile?movieId={int(m['id'])}", timeout=30) or []
             if not ef or not mfs:
                 continue
+            if audit.users_own_file("sonarr", int(ef["id"])):
+                continue   # one of your own files: only you delete it
             mf = mfs[0]
             s_cf, r_cf = int(ef.get("customFormatScore") or 0), int(mf.get("customFormatScore") or 0)
             s_res = int(((ef.get("quality") or {}).get("quality") or {}).get("resolution") or 0)
@@ -3096,7 +3145,7 @@ def resolve_cross_app_duplicates():
             continue
         ef = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={int(s['id'])}", timeout=60) or []
               if (e.get("path") or "").endswith(rel.rsplit("/", 1)[-1]) and int(e.get("size") or 0) == int(f.get("Size") or -1)]
-        if len(ef) != 1:
+        if len(ef) != 1 or audit.users_own_file("sonarr", int(ef[0]["id"])):
             continue
         eps = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}&seasonNumber=0", timeout=60) or []
                if e.get("episodeFileId") == ef[0]["id"]]

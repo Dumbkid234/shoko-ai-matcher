@@ -153,6 +153,39 @@ def run_health_check():
 _GUARD_LAST = 0.0
 
 
+def _watch_queues():
+    fl, bl, st = audit.scan_arr_queues()
+    telemetry.bump("queue_watch_runs")
+    telemetry.bump("queue_watch_flagged", fl)
+    telemetry.bump("queue_watch_auto_blocklisted", bl)
+    telemetry.bump("queue_watch_stuck", st)
+    if fl or bl or st:
+        config.diag_log("QUEUE_WATCH", f"2m watcher: {fl} bad grab(s), {bl} auto-blocklisted, {st} stuck")
+
+
+def _start_hunt_if_due():
+    """The Release Hunter starts when it is due, not only on the 6-hour scan tick (a restart pushed that tick back, so
+    missing episodes waited up to 12 h)."""
+    from . import hunter
+    if (db.get_setting("hunt_auto", "false").lower() == "true" and config.PROWLARR_URL
+            and time.time() - int(db.get_setting("hunt_last_run", "0") or 0) >= hunter.MIN_HOURS_BETWEEN_RUNS * 3600
+            and (jobs._running or {}).get("key") != "hunt"):
+        jobs.submit("hunt", "Release Hunter: missing episodes & movies", hunter.run)
+
+
+def _start_guard_if_due():
+    """Open Arr Guard findings get the automatic fixes within the hour, not at the next 6-hour scan (Saint Seiya's two
+    misplaced episodes waited hours for a remap the guard was sure of)."""
+    global _GUARD_LAST
+    if db.get_setting("guard_auto", "false").lower() != "true" or time.time() - _GUARD_LAST < 3600:
+        return
+    with db.db_conn() as c:
+        has_open = c.execute("SELECT 1 FROM arr_audits WHERE status='open' LIMIT 1").fetchone()
+    if has_open:
+        _GUARD_LAST = time.time()
+        jobs.submit("guard_auto", "Arr Guard: automatic safe fixes", audit.auto_guard)
+
+
 def queue_watcher_loop():
     """Lightweight 2-minute watcher for stuck Manual Import downloads & missed bad grabs."""
     time.sleep(35)
@@ -163,36 +196,17 @@ def queue_watcher_loop():
             if config.audit_lock.locked():
                 telemetry.bump("queue_watch_skipped_busy")
             else:
-                fl, bl, st = audit.scan_arr_queues()
-                telemetry.bump("queue_watch_runs")
-                telemetry.bump("queue_watch_flagged", fl)
-                telemetry.bump("queue_watch_auto_blocklisted", bl)
-                telemetry.bump("queue_watch_stuck", st)
-                if fl or bl or st:
-                    config.diag_log("QUEUE_WATCH", f"2m watcher: {fl} bad grab(s), {bl} auto-blocklisted, {st} stuck")
                 from . import hunter
-                hunter.fix_blocked_imports()
-                hunter.import_blocked_regular()
-                hunter.fix_blocked_radarr()
-                hunter.clean_stale_blocked()
-                hunter.decide_stalled_queue()
-                hunter.import_orphaned()
-                # the Release Hunter starts when it is due, not only on the 6-hour scan tick (a restart pushed that tick
-                # back, so missing episodes waited up to 12 h)
-                if (db.get_setting("hunt_auto", "false").lower() == "true" and config.PROWLARR_URL
-                        and time.time() - int(db.get_setting("hunt_last_run", "0") or 0) >= hunter.MIN_HOURS_BETWEEN_RUNS * 3600
-                        and (jobs._running or {}).get("key") != "hunt"):
-                    jobs.submit("hunt", "Release Hunter: missing episodes & movies", hunter.run)
-                engine.sweep_pending_tier1()
-                # open Arr Guard findings get the automatic fixes within the hour, not at the next 6-hour scan
-                # (Saint Seiya's two misplaced episodes waited hours for a remap the guard was sure of)
-                global _GUARD_LAST
-                if (db.get_setting("guard_auto", "false").lower() == "true" and time.time() - _GUARD_LAST >= 3600):
-                    with db.db_conn() as c:
-                        has_open = c.execute("SELECT 1 FROM arr_audits WHERE status='open' LIMIT 1").fetchone()
-                    if has_open:
-                        _GUARD_LAST = time.time()
-                        jobs.submit("guard_auto", "Arr Guard: automatic safe fixes", audit.auto_guard)
+                # each step on its own: one that keeps failing (Radarr down, one odd queue entry) used to stop every
+                # step after it, the Release Hunter and the Arr Guard included, for as long as it lasted
+                for step in (_watch_queues, hunter.fix_blocked_imports, hunter.import_blocked_regular, hunter.fix_blocked_radarr,
+                             hunter.clean_stale_blocked, hunter.decide_stalled_queue, hunter.import_orphaned, _start_hunt_if_due,
+                             engine.sweep_pending_tier1, _start_guard_if_due):
+                    try:
+                        step()
+                    except Exception as e:
+                        telemetry.record_error(f"queue_watcher:{step.__name__}", e)
+                        print(f"[WARN] Queue watcher, {step.__name__}: {telemetry.redact(e)}")
         except Exception as e:
             telemetry.record_error("queue_watcher", e)
             print(f"[WARN] Queue watcher error: {e}")
