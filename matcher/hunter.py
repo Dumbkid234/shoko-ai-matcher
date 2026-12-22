@@ -379,6 +379,10 @@ def _covers(rel_title, ep):
     if p["season"] is not None and p["episode"] is not None:
         end = p.get("ep_end") or p["episode"]
         return p["season"] == s and p["episode"] <= e <= end
+    if s == 0 and not _re.search(r"\bS00\b|\bseason\s*0\b", rel_title, _re.I):
+        # a bare number never means a special: '[sam] One Punch Man S2 - OVA - 03' is the second season's third OVA,
+        # not S00E02, whose TVDB absolute number happens to be 3. Specials are found by S00Exx or by their own title
+        return False
     if rng:
         m = _RE_SEASON_ONLY.search(rel_title)
         if m and int(m.group(1)) != s:

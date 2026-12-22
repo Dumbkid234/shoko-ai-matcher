@@ -1235,6 +1235,18 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
                 elif shoko_dt and shoko_dt < (today - datetime.timedelta(days=14)) and not arr_dt and parser.norm_title(aep.get("title")) in ("", "tba", "tbd"):
                     severity = "blatant"
                     reasons.append(f"Shoko ED2K says episode already aired {shoko_dt.isoformat()} ('{shoko_ep['title']}'), but Sonarr filed it in undated TBA slot S{s_arr:02d}E{e_arr:02d}")
+                if not reasons and not title_same and s_arr == 0 and shoko_ep["type"] == "Special" and shoko_dt:
+                    # specials weeks apart with the same number: One-Punch Man S00E01 'Road to Hero' held 'The Shadow That
+                    # Snuck Up Too Close', which is S00E02 by title and air date, while S00E02 was being searched for
+                    own = [e for e in (arr_idx.sonarr_ep_cache.get(arr_hint.get("sonarr_series_id")) or {}).get("all_eps") or []
+                           if int(e.get("seasonNumber") or 0) == 0 and int(e.get("episodeNumber") or 0) != e_arr
+                           and evidence.meaningful_title(shoko_ep.get("title")) and evidence.meaningful_title(aep.get("title"))
+                           and parser.titles_genuinely_match(e.get("title") or "", shoko_ep.get("title"))
+                           and parser.parse_date(e.get("airDate")) and abs((parser.parse_date(e.get("airDate")) - shoko_dt).days) <= 2]
+                    if len(own) == 1 and not (arr_dt and abs((arr_dt - shoko_dt).days) <= 2):
+                        severity = "blatant"
+                        reasons.append(f"Shoko ED2K says this is '{shoko_ep['title']}' ({shoko_dt.isoformat()}), the exact title and air date of another special, "
+                                       f"but Sonarr filed it as S{s_arr:02d}E{e_arr:02d} '{aep.get('title')}'")
                 if not reasons and expected_tvdb_slots and not title_same:
                     arr_nt, shoko_nt = parser.norm_title(aep.get("title")), parser.norm_title(shoko_ep.get("title"))
                     same_air_dt = bool(shoko_dt and arr_dt and abs((arr_dt - shoko_dt).days) <= 2)
