@@ -93,8 +93,10 @@ def plan(file_id, arr_idx=None):
     old_slot_title = ((old_h.get("episodes") or [{}])[0]).get("title") or ""
     title_ok = bool(ep_title and parser.norm_title(ep_title) not in ("", "complete movie")
                     and (parser.titles_genuinely_match(ep_title, new_slot_title) or parser.titles_genuinely_match(ep_title, os.path.basename(new_path))))
-    strong = title_ok and _hash_linked(old_f, eid)
     keep_new = new_rank > old_rank
+    # The slot's title says what Sonarr thinks the new file is, not what it is: enough to drop an unproven extra copy,
+    # never enough to delete on its own the copy AniDB's hash proves. A better new copy waits for a click.
+    strong = title_ok and _hash_linked(old_f, eid) and not keep_new
     drop_h, drop_path, drop_size = (old_h, old_path, old_f.get("Size")) if keep_new else (new_h, new_path, new_f.get("Size"))
     keep_path, keep_size = (new_path, new_f.get("Size")) if keep_new else (old_path, old_f.get("Size"))
     slot = lambda h: f"S{int(((h.get('episodes') or [{}])[0]).get('season') or 0):02d}E{int(((h.get('episodes') or [{}])[0]).get('episode') or 0):02d}"
@@ -116,10 +118,10 @@ def apply(pl):
     if not row:
         raise RuntimeError("proposal is gone")
     from . import engine
+    if audit.users_own_file("sonarr", pl["drop_arr_file_id"]):
+        raise RuntimeError("that copy came from one of your own folders (or can't be shown to be a download): never deleted automatically")
     if pl["keep_new"]:
         engine.approve_proposal_row(row)
-    if audit.users_own_file("sonarr", pl["drop_arr_file_id"]):
-        raise RuntimeError("that copy came from one of your own folders: never deleted automatically")
     msg = audit.delete_arr_bad_file("sonarr", pl["drop_arr_file_id"], trigger_search=False, blocklist=False, unmonitor=True)
     with db.db_conn() as c:
         c.execute("UPDATE proposals SET status=?, reason=?, updated_at=CURRENT_TIMESTAMP WHERE file_id=?",

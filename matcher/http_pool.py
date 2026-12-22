@@ -1,6 +1,7 @@
 import gzip
 import http.client
 import json
+import socket
 import ssl
 import threading
 import time
@@ -62,6 +63,16 @@ def _drop_conn(scheme, host, port):
             pass
 
 
+def _may_resend(method, err, reused):
+    """Whether a failed request may be sent a second time. A timeout never is: the server may still be working on it, so
+    a second POST would start a second search, import or AI answer (and a GET would only double the wait). A closed
+    connection is retried when nothing can have been processed: a refused connection, a kept-alive socket the server had
+    already dropped, or a plain read."""
+    if isinstance(err, TimeoutError):
+        return False
+    return method.upper() in ("GET", "HEAD") or reused or isinstance(err, (ConnectionRefusedError, socket.gaierror))
+
+
 def http_bytes(method, url, headers=None, body=None, timeout=60, max_redirects=5):
     cur_url = url
     for _ in range(max_redirects + 1):
@@ -89,6 +100,7 @@ def http_bytes(method, url, headers=None, body=None, timeout=60, max_redirects=5
         last_err = None
         for attempt in range(2):
             conn = _get_conn(scheme, host, port, timeout)
+            reused = conn.sock is not None
             t0 = time.monotonic()
             try:
                 conn.request(method.upper(), path, body=body, headers=hdrs)
@@ -108,6 +120,10 @@ def http_bytes(method, url, headers=None, body=None, timeout=60, max_redirects=5
                         pass
                 if status in (301, 302, 303, 307, 308) and resp_hdrs.get("location"):
                     cur_url = urllib.parse.urljoin(cur_url, resp_hdrs["location"])
+                    nu = urllib.parse.urlsplit(cur_url)
+                    if headers and (nu.hostname, nu.port or (443 if nu.scheme == "https" else 80)) != (host, port):
+                        # an API key is for the server it was given to, never for one that server redirects to
+                        headers = {k: v for k, v in headers.items() if k.lower() not in ("x-api-key", "apikey", "authorization", "cookie")}
                     if status == 303:
                         method, body = "GET", None
                     last_err = None
@@ -120,7 +136,7 @@ def http_bytes(method, url, headers=None, body=None, timeout=60, max_redirects=5
                     http.client.ResponseNotReady, BrokenPipeError, ConnectionResetError, OSError) as e:
                 _drop_conn(scheme, host, port)
                 last_err = e
-                if attempt == 0:
+                if attempt == 0 and _may_resend(method, e, reused):
                     telemetry.bump("http_stale_reconnects")   # harmless: retried on a fresh socket
                     continue
                 telemetry.record_http(host, port, method, path, (time.monotonic() - t0) * 1000.0, error=type(e).__name__)

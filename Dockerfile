@@ -2,7 +2,9 @@
 # come from Ollama's image (/usr/lib/ollama/cuda_v12); NCCL and libgomp are taken from the llama.cpp image.
 FROM ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:bd2da299042a1d169a7ca237a2a87b99473ee18829c44900518c62cdcde19772 AS llamacpp
 
-FROM ollama/ollama:latest
+# Pinned: llama.cpp above uses this image's CUDA 12 libraries, so an Ollama update that moves them would stop the main
+# model without a word. Raise it on purpose, then check that /tmp/llama-server.log starts cleanly.
+FROM ollama/ollama:0.40.25
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \

@@ -3,8 +3,6 @@ import json
 import os
 import re
 import threading
-import time
-import urllib.parse
 
 from . import animedb, clients, config, db, http_pool, mappings, parser
 

@@ -417,7 +417,7 @@ def upsert_arr_audit(audit_key, stage, arr_type, severity, title, target_label, 
 
 def find_queue_item_id(arr_type, download_id="", release_title=""):
     try:
-        q = http_pool.arr_req(arr_type, "GET", "/api/v3/queue?pageSize=200", timeout=15)
+        q = http_pool.arr_req(arr_type, "GET", "/api/v3/queue?pageSize=2000", timeout=30)
         recs = q.get("records", []) if isinstance(q, dict) else (q or [])
         dl_l, rt_l = (download_id or "").lower(), (release_title or "").lower()
         for r in recs:
@@ -526,8 +526,18 @@ def _find_grab_history_ids(arr_type, parent_id, arr_file_id, ep_ids=None, file_b
 def users_own_file(arr_type, arr_file_id):
     """The file was moved in from a folder in your own library (the app's 'adopt' or your own manual import), not
     downloaded. Your own files are never deleted automatically (SEED Destiny's hchcsen 480i episodes had been adopted
-    from your folder and were deleted as a 'second release'; Sonarr has no recycle bin). Unknown -> False. -> bool"""
-    return _import_origin(arr_type, arr_file_id) == "library"
+    from your folder and were deleted as a 'second release'; Sonarr has no recycle bin). Only a file proven to be a
+    download is not yours: one with no import record (dropped into the show's folder, found by a rescan), or a lookup
+    that failed, counts as your own. -> bool"""
+    if _import_origin(arr_type, arr_file_id) == "download":
+        return False
+    known = origin.get(arr_type, arr_file_id) or {}   # a file this app moved: its new record has no import of its own
+    dropped = str(known.get("dropped_path") or "")
+    try:
+        in_library = any(dropped.startswith(r) for r in _arr_roots(arr_type))
+    except Exception:
+        return True
+    return not (known.get("download_id") and dropped and not in_library)
 
 
 def downloaded_file(arr_type, arr_file_id):
@@ -535,13 +545,17 @@ def downloaded_file(arr_type, arr_file_id):
     return _import_origin(arr_type, arr_file_id) == "download"
 
 
+def _arr_roots(arr_type):
+    return [r for r in (str(x.get("path") or "").rstrip("/") + "/" for x in config.ttl_cached(
+        f"arr_roots:{arr_type}", 3600, lambda: http_pool.arr_req(arr_type, "GET", "/api/v3/rootfolder", timeout=20) or [])) if r != "/"]
+
+
 def _import_origin(arr_type, arr_file_id):
     """Where Sonarr/Radarr's import record says the file was dropped from: 'library' (inside one of their root
     folders), 'download' (anywhere else), or None when there is no record."""
     try:
         f = http_pool.arr_req(arr_type, "GET", f"/api/v3/{'episodefile' if arr_type == 'sonarr' else 'moviefile'}/{int(arr_file_id)}", timeout=15) or {}
-        roots = [str(r.get("path") or "").rstrip("/") + "/" for r in config.ttl_cached(f"arr_roots:{arr_type}", 3600,
-                 lambda: http_pool.arr_req(arr_type, "GET", "/api/v3/rootfolder", timeout=20) or [])]
+        roots = _arr_roots(arr_type)
         parent = f.get("seriesId") if arr_type == "sonarr" else f.get("movieId")
         path = f.get("path") or ""
         if not parent or not path:
@@ -564,7 +578,7 @@ def _import_origin(arr_type, arr_file_id):
                 dropped = d.get("droppedPath") or ""
                 if not dropped:
                     return None
-                return "library" if any(dropped.startswith(r) for r in roots if r != "/") else "download"
+                return "library" if any(dropped.startswith(r) for r in roots) else "download"
     except Exception:
         return None
     return None
@@ -573,7 +587,7 @@ def _import_origin(arr_type, arr_file_id):
 def _record_delete(arr_type, fid, audit_key, why=""):
     """Every file this app deletes is written down with its path and the caller, so 'who deleted this?' always has
     an answer (Gundam ZZ's two Frag specials: Sonarr only says 'Manual', and the app's own log was gone after a
-    restart). Kept 90 days."""
+    restart). Kept two years: the Hunter also reads it (groups that number a show's seasons their own way)."""
     try:
         import inspect
         caller = " < ".join(f.function for f in inspect.stack()[2:5])
@@ -591,7 +605,7 @@ def _record_delete(arr_type, fid, audit_key, why=""):
         with db.db_conn() as c:
             c.execute("CREATE TABLE IF NOT EXISTS delete_log (ts INTEGER, arr TEXT, file_id INTEGER, path TEXT, caller TEXT, reason TEXT)")
             c.execute("INSERT INTO delete_log VALUES (?,?,?,?,?,?)", (int(time.time()), arr_type, int(fid), path, caller, (reason or "")[:500]))
-            c.execute("DELETE FROM delete_log WHERE ts < ?", (int(time.time()) - 90 * 86400,))
+            c.execute("DELETE FROM delete_log WHERE ts < ?", (int(time.time()) - 730 * 86400,))
     except Exception as ex:
         print(f"[WARN] delete log: {ex}")
 
@@ -629,7 +643,8 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
                     mv = http_pool.arr_req("radarr", "GET", f"/api/v3/movie/{int(parent_id)}", timeout=15) or {}
                     was_monitored = [int(parent_id)] if mv.get("monitored") else []
         except Exception as ex:
-            print(f"[WARN] Pre-delete lookup failed ({arr_type} #{fid}): {ex}")
+            # without it the slot can't be searched, unmonitored or its release blocklisted: the file would just be gone
+            raise RuntimeError(f"{arr_type} file #{fid} not deleted: could not look up its episode first ({str(ex)[:120]})")
 
     grab_ids = _find_grab_history_ids(arr_type, parent_id, fid, ep_ids, file_bn) if (blocklist and parent_id) else []
     early_unmon = False
@@ -887,6 +902,7 @@ def scan_arr_queues():
     auto_bl = db.get_setting("auto_blocklist_arr", "false").lower() == "true"
     active_keys = set()
     flagged, blocklisted, stuck_cnt = 0, 0, 0
+    read_ok = set()   # queues read to the end: only their alerts can be called stale
 
     for arr_type in ("sonarr", "radarr"):
         if (arr_type == "sonarr" and not (config.ANIME_SONARR_URL and config.ANIME_SONARR_KEY)) or (arr_type == "radarr" and not (config.ANIME_RADARR_URL and config.ANIME_RADARR_KEY)):
@@ -968,12 +984,13 @@ def scan_arr_queues():
                     s_rsn = " | ".join(smsgs[:2]) or f"Queue state: {tstate or tstat}"
                     if upsert_arr_audit(skey, "stuck_queue", arr_type, "warn", title, tlbl, rel, f"Manual Import Required: {s_rsn}", queue_id=int(r0["id"]), download_id=dl_id, arr_file_id=parent.get("id")):
                         stuck_cnt += 1
+            read_ok.add(arr_type)
         except Exception as e:
             print(f"[WARN] {arr_type} queue scan failed: {e}")
 
     with db.db_conn() as c:
-        open_q = c.execute("SELECT audit_key FROM arr_audits WHERE stage IN ('pre_rename','stuck_queue') AND status='open' AND updated_at < datetime('now', '-60 seconds')").fetchall()
-        stale = [(r["audit_key"],) for r in open_q if r["audit_key"] not in active_keys]
+        open_q = c.execute("SELECT audit_key, arr_type FROM arr_audits WHERE stage IN ('pre_rename','stuck_queue') AND status='open' AND updated_at < datetime('now', '-60 seconds')").fetchall()
+        stale = [(r["audit_key"],) for r in open_q if r["audit_key"] not in active_keys and r["arr_type"] in read_ok]
         if stale:
             c.executemany("DELETE FROM arr_audits WHERE audit_key=?", stale)
     return flagged, blocklisted, stuck_cnt
@@ -1370,37 +1387,6 @@ def _remap_resolve_slot(audit_row, eps, tvdb_id=None):
         res = _remap_resolve_from_fields(int(m_aid.group(1)) if m_aid else None, ms.group(1), int(ms.group(2)), ms.group(3), ms.group(4), eps, tvdb_id=tvdb_id)
         if res:
             return res
-    if False:
-        s_type, s_num, s_title, s_air = "", 0, "", ""
-        s_dt = parser.parse_date(s_air)
-        is_sp = s_type.lower() != "episode"
-        best_ep, best_sc = None, 59
-        for ep in eps:
-            sc = 0
-            ep_dt = parser.parse_date(ep.get("airDate"))
-            if s_dt and ep_dt:
-                gap = abs((ep_dt - s_dt).days)
-                if gap <= 2:
-                    sc += 100
-                elif gap <= 8:
-                    sc += 55
-                elif gap <= 35:
-                    sc += 20
-                elif gap > 180:
-                    sc -= 60
-            ep_t = ep.get("title") or ""
-            if parser.norm_title(ep_t) and parser.norm_title(ep_t) == parser.norm_title(s_title):
-                sc += 60
-            elif parser.titles_genuinely_match(ep_t, s_title):
-                sc += 35
-            if s_num in (ep.get("episodeNumber"), ep.get("absoluteEpisodeNumber"), ep.get("sceneEpisodeNumber")):
-                sc += 25
-            if is_sp == (int(ep.get("seasonNumber") or 0) == 0):
-                sc += 10
-            if sc > best_sc:
-                best_sc, best_ep = sc, ep
-        if best_ep:
-            return (int(best_ep.get("seasonNumber") or 0), int(best_ep.get("episodeNumber") or 0))
     m = _RE_TARGET_SLOT.search(audit_row["reason"] or "")
     return (int(m.group(1)), int(m.group(2))) if m else None
 
@@ -1589,6 +1575,59 @@ def _slot_of(label_or_path):
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+def _move_all(moves, tmp_dir):
+    """[(src, dst)] moved through a temp folder, all or nothing. Nothing is ever overwritten: a destination that exists
+    and isn't itself being moved away stops the whole move before it starts. If any rename fails, every file goes back
+    to where it was. Raises on failure."""
+    srcs = {s for s, _ in moves}
+    dsts = [d for _, d in moves]
+    if len(set(dsts)) != len(dsts):
+        raise RuntimeError("two files would get the same name")
+    taken = [d for d in dsts if d not in srcs and os.path.lexists(d)]
+    if taken:
+        raise RuntimeError(f"destination already exists: {os.path.basename(taken[0])}")
+    _mkdirs(tmp_dir)
+    at = []   # [where the file is now, where it came from]
+    try:
+        for i, (s, d) in enumerate(moves):
+            t = os.path.join(tmp_dir, f"{i:04d}{os.path.splitext(d)[1]}")
+            os.rename(s, t)
+            at.append([t, s])
+        for i, (s, d) in enumerate(moves):
+            _mkdirs(os.path.dirname(d))
+            if os.path.lexists(d):   # appeared meanwhile (an import into the emptied slot)
+                raise RuntimeError(f"destination already exists: {os.path.basename(d)}")
+            os.rename(at[i][0], d)
+            at[i][0] = d
+    except Exception:
+        # through the temp folder again, so files that swap names never land on each other
+        lost = []
+        for i, a in enumerate(at):
+            if os.path.dirname(a[0]) != tmp_dir:
+                t = os.path.join(tmp_dir, f"{i:04d}_back")
+                try:
+                    os.rename(a[0], t)
+                    a[0] = t
+                except OSError:
+                    lost.append(a[0])
+        for cur, src in at:
+            try:
+                if cur not in lost and not os.path.lexists(src):
+                    os.rename(cur, src)
+                elif cur not in lost:
+                    lost.append(cur)
+            except OSError:
+                lost.append(cur)
+        if lost:
+            config.diag_log("ERROR", f"Move failed and {len(lost)} file(s) could not be put back, first: {lost[0]}")
+        raise
+    finally:
+        try:
+            os.rmdir(tmp_dir)
+        except OSError:
+            pass
+
+
 def _wait_sonarr_cmd(cmd_id, timeout_s=180):
     t0 = time.time()
     while time.time() - t0 < timeout_s:
@@ -1653,8 +1692,9 @@ def shoko_forget_moved(old_paths):
             locs = f.get("Locations") or []
             if not fid or fid in seen or not locs:
                 continue
-            if any(os.path.exists(l.get("AbsolutePath") or "") for l in locs) or not all(l.get("AbsolutePath") for l in locs):
-                continue   # still somewhere on disk (or paths unknown): left alone
+            if (any(os.path.exists(l.get("AbsolutePath") or "") or l.get("IsAccessible") for l in locs)
+                    or not all(l.get("AbsolutePath") for l in locs)):
+                continue   # still somewhere on disk (Shoko also sees folders this container doesn't, like Radarr's)
             seen.add(fid)
             try:
                 http_pool.shoko_req("DELETE", f"/api/v3/File/{fid}?removeFiles=false&removeFolder=false", timeout=30)
@@ -1709,33 +1749,27 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
             print(f"[WARN] Remap: could not record file origins for {series_title}: {ox}")
         _untrack_finished_downloads(sid, series_title)
         tmp_dir = os.path.join(spath, "_remap_tmp")
-        _mkdirs(tmp_dir)
         _rprog(2, f"Remapping {series_title}: moving {len(plan)} file(s) atomically...", f"Step 2/4: Atomic move ({len(plan)} files)")
-        staged, journal = [], []
-        for idx, m in enumerate(plan):
-            sc_list = _remap_find_sidecars(m["src_path"])
-            tmp_vid = os.path.join(tmp_dir, f"{idx:04d}_{m['dst_name']}")
-            os.rename(m["src_path"], tmp_vid)
-            sc_staged, sc_journal = [], []
-            for sc_src, suffix in sc_list:
-                tmp_sc = os.path.join(tmp_dir, f"{idx:04d}_sc{suffix}")
-                os.rename(sc_src, tmp_sc)
-                sc_dst = os.path.splitext(m["dst_path"])[0] + suffix
-                sc_staged.append((tmp_sc, sc_dst))
-                sc_journal.append([sc_src, sc_dst])
-            staged.append((tmp_vid, m["dst_path"], sc_staged, m["audit_key"]))
+        staged, journal, moves = [], [], []
+        for m in plan:
+            sc_journal = [[sc_src, os.path.splitext(m["dst_path"])[0] + suffix] for sc_src, suffix in _remap_find_sidecars(m["src_path"])]
+            staged.append((None, m["dst_path"], sc_journal, m["audit_key"]))
             journal.append({"src": m["src_path"], "dst": m["dst_path"], "sidecars": sc_journal, "audit_key": m["audit_key"],
                             "cur": m["cur"], "dst_slot": m["dst"], "origin": origins.get(m["audit_key"])})
-
-        for tmp_vid, dst_path, sc_staged, _ in staged:
-            _mkdirs(os.path.dirname(dst_path))
-            os.rename(tmp_vid, dst_path)
-            for tmp_sc, dst_sc in sc_staged:
-                os.rename(tmp_sc, dst_sc)
+            moves.append((m["src_path"], m["dst_path"]))
+            moves += [(a, b) for a, b in sc_journal]
+        # the journal is stored before anything moves: a crash half-way leaves a record of what belongs where
+        with db.db_conn() as c:
+            hist_id = c.execute("INSERT INTO remap_history (series_id, title, path, file_count, moves_json, status) VALUES (?, ?, ?, ?, ?, 'moving')",
+                                (sid, series_title, spath, len(journal), json.dumps(journal, ensure_ascii=False))).lastrowid
         try:
-            os.rmdir(tmp_dir)
-        except OSError:
-            pass
+            _move_all(moves, tmp_dir)
+        except Exception:
+            with db.db_conn() as c:
+                c.execute("UPDATE remap_history SET status='failed' WHERE id=?", (hist_id,))
+            raise
+        with db.db_conn() as c:
+            c.execute("UPDATE remap_history SET status='applied' WHERE id=?", (hist_id,))
 
         _rprog(3, f"Remapped {len(staged)} files in {series_title} — running Sonarr RescanSeries...", "Step 3/4: Sonarr RescanSeries")
         c1 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RescanSeries", "seriesId": sid}, timeout=20)
@@ -1765,8 +1799,6 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
 
         with db.db_conn() as c:
             c.executemany("UPDATE arr_audits SET status='remapped', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", [(x[3],) for x in staged])
-            c.execute("INSERT INTO remap_history (series_id, title, path, file_count, moves_json, status) VALUES (?, ?, ?, ?, ?, 'applied')",
-                      (sid, series_title, spath, len(journal), json.dumps(journal, ensure_ascii=False)))
         retry_slots = []
         vac_list = res.get("vacated") or []
         if vac_list:
@@ -1814,7 +1846,7 @@ def undo_sonarr_remap(history_id):
             return False, "Empty remap journal"
 
         # Verify files still exist at their post-remap destinations (note: Sonarr RenameSeries may have renamed them; match by SxxEyy in dst dir!)
-        resolved = []
+        resolved, sidecars = [], []
         for m in moves:
             dst, orig_src = m["dst"], m["src"]
             cur_actual = dst if os.path.exists(dst) else None
@@ -1830,22 +1862,17 @@ def undo_sonarr_remap(history_id):
             if not cur_actual:
                 return False, f"Cannot safely undo: file moved/deleted since remap ({os.path.basename(dst)})"
             resolved.append((cur_actual, orig_src, m.get("audit_key")))
+            stem = os.path.splitext(cur_actual)[0]
+            for sc_src, sc_dst in m.get("sidecars") or []:   # subtitles go back with their video, also after Sonarr renamed it
+                suffix = sc_dst[len(os.path.splitext(dst)[0]):]
+                now_at = next((p for p in (sc_dst, stem + suffix) if os.path.exists(p)), None)
+                if now_at:
+                    sidecars.append((now_at, sc_src))
 
         config.set_state(running=True, stage="remap", cur=1, total=3, op_started=time.time(), sub=f"Reverting {len(resolved)} files in {title}", progress=f"Undoing remap for {title} ({len(resolved)} files)...")
-        tmp_dir = os.path.join(spath, "_remap_undo_tmp")
-        _mkdirs(tmp_dir)
-        staged = []
-        for idx, (cur_p, orig_p, ak) in enumerate(resolved):
-            tmp_p = os.path.join(tmp_dir, f"{idx:04d}_{os.path.basename(orig_p)}")
-            os.rename(cur_p, tmp_p)
-            staged.append((tmp_p, orig_p, ak))
-        for tmp_p, orig_p, _ in staged:
-            _mkdirs(os.path.dirname(orig_p))
-            os.rename(tmp_p, orig_p)
-        try:
-            os.rmdir(tmp_dir)
-        except OSError:
-            pass
+        # an episode downloaded again since the remap may hold an old name now: then nothing moves, instead of replacing it
+        _move_all([(cur_p, orig_p) for cur_p, orig_p, _ in resolved] + sidecars, os.path.join(spath, "_remap_undo_tmp"))
+        staged = resolved
 
         config.set_state(stage="remap", cur=2, total=3, sub="Sonarr RescanSeries...", progress=f"Reverted {len(staged)} files in {title} — rescanning Sonarr...")
         c1 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RescanSeries", "seriesId": sid}, timeout=20)
@@ -2128,11 +2155,12 @@ def execute_cross_series_move(source_title, payload):
         src_sid = int(moves[0]["src_sid"])
         dst_sids = sorted({int(m["dst_sid"]) for m in moves})
         moved_keys, retry_eps = [], []
-        for m in moves:
+        for m in moves:   # all checked before the first file moves
             if not os.path.exists(m["src_path"]):
                 raise RuntimeError(f"Source missing on disk: {m['src_path']}")
             if os.path.exists(m["dst_path"]):
                 raise RuntimeError(f"Destination already exists: {m['dst_path']}")
+        for m in moves:
             _mkdirs(os.path.dirname(m["dst_path"]))
             sidecars = _remap_find_sidecars(m["src_path"])
             os.rename(m["src_path"], m["dst_path"])
@@ -2660,14 +2688,23 @@ def _drop_stale_duplicate_targets(atype, targets):
     before the delete: Sword Art Online's 'Alicization 18.5: Recollection' lost both copies in one minute (the
     release pass removed the S00E24 copy as the worse one, then this task removed the new S00E23 copy as a duplicate of
     the S00E24 copy planned an hour earlier). -> (targets to delete, targets kept)"""
+    keep, stale = [], []
     if atype != "sonarr":
         return targets, []
-    keep, stale = [], []
     for tg in targets:
         try:
             with db.db_conn() as c:
                 r = c.execute("SELECT reason FROM arr_audits WHERE audit_key=?", (tg.get("audit_key"),)).fetchone()
             m = re.search(r"Valid copy already exists at S(\d{1,2})E(\d{1,4})", (r["reason"] if r else "") or "")
+            k = re.search(r"kept copy: Shoko file #(\d+)", (r["reason"] if r else "") or "")
+            if k and not m:
+                # 'Two different slots hold ...': the copy that stays must still be on disk, by Shoko's own look
+                kf = http_pool.shoko_req("GET", f"/api/v3/File/{int(k.group(1))}?include=AbsolutePaths", timeout=20) or {}
+                alive = any(l.get("IsAccessible", True) for l in kf.get("Locations") or [])
+                (keep if alive else stale).append(tg)
+                if not alive:
+                    print(f"[ARR-GUARD] kept file {tg['arr_file_id']}: the other copy (Shoko file #{k.group(1)}) is gone")
+                continue
             if not m:
                 keep.append(tg)
                 continue
@@ -2792,6 +2829,9 @@ def execute_approved_ai_task(task_key):
         targets = payload.get("targets") or []
         if not targets or len(targets) > 3:
             raise RuntimeError("Task exceeds safe delete limit (max 3 files)")
+        targets, stale = _drop_stale_duplicate_targets(atype, targets)
+        if not targets:
+            raise RuntimeError(f"kept {len(stale)} file(s): the copy they duplicate is gone or could not be checked")
         # unmonitored: the episode has its file in another slot, and Sonarr re-downloads a monitored empty slot
         msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=False, blocklist=False,
                                     unmonitor=(atype == "sonarr")) for tg in targets]
@@ -2945,7 +2985,8 @@ def auto_guard():
         if t["action"] == "sort_duplicates":
             # both copies are that episode by AniDB's hash; at most 3 files, and only the worse copy of each goes
             pl = json.loads(t["payload_json"] or "{}")
-            if 1 <= len(pl.get("upgrades") or []) + len(pl.get("drops") or []) <= 3:
+            ids = [x.get("occupant_ef_id") for x in pl.get("upgrades") or []] + [x.get("arr_file_id") for x in pl.get("drops") or []]
+            if 1 <= len(ids) <= 3 and not any(users_own_file("sonarr", i) for i in ids if i):
                 try:
                     execute_approved_ai_task(t["task_key"])
                     done.append(t["title"])
@@ -3329,7 +3370,7 @@ def run_arr_audit(full_library=False, arr_idx=None, cache=None):
                 try:
                     if (atype == "sonarr" and not config.ANIME_SONARR_URL) or (atype == "radarr" and not config.ANIME_RADARR_URL):
                         continue
-                    hraw = http_pool.arr_req(atype, "GET", f"/api/v3/history?page=1&pageSize={limit}&sortKey=date&sortDirection=descending", timeout=20)
+                    hraw = http_pool.arr_req(atype, "GET", f"/api/v3/history?page=1&pageSize={limit}&eventType=3&sortKey=date&sortDirection=descending", timeout=30)
                     recs = hraw.get("records", []) if isinstance(hraw, dict) else (hraw or [])
                     for r in recs:
                         if str(r.get("eventType") or "").lower() not in ("downloadfolderimported", "3"):
