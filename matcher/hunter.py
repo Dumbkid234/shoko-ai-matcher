@@ -18,7 +18,7 @@ import re as _re
 import time
 import urllib.parse
 
-from . import audit, clients, config, db, http_pool, llm_agent, mappings, parser
+from . import audit, clients, config, db, http_pool, llm_agent, mappings, parser, telemetry
 
 SEARCH_BUDGET = 60            # Prowlarr searches per run (each one queries every enabled indexer)
 MOVIE_SHARE = 0.25            # of them kept for Radarr: with 2,000 episodes missing the shows used all of them every run,
@@ -164,7 +164,15 @@ def _push(arr, release, extra):
             "protocol": release.get("protocol"), "publishDate": release.get("publishDate"), "size": release.get("size"),
             "seeders": release.get("seeders"), "leechers": release.get("leechers"), "infoHash": release.get("infoHash"),
             "guid": release.get("guid"), "indexer": iname, "indexerId": iid, **extra}
-    res = http_pool.arr_req(arr, "POST", "/api/v3/release/push", payload={k: v for k, v in body.items() if v is not None}, timeout=60)
+    if body.get("imdbId") is not None:
+        # Radarr's release takes the IMDb id as a number: 'tt1234567' made it answer HTTP 400 to every single film
+        digits = _re.sub(r"\D", "", str(body["imdbId"]))
+        body["imdbId"] = int(digits) if digits else None
+    try:
+        res = http_pool.arr_req(arr, "POST", "/api/v3/release/push", payload={k: v for k, v in body.items() if v is not None}, timeout=60)
+    except Exception as ex:   # one refused release must not end the run for every title after it
+        print(f"[WARN] {arr} did not take '{str(release.get('title'))[:80]}': {telemetry.redact(ex)[:200]}")
+        return False, [f"{arr} error: {telemetry.redact(ex)[:120]}"], {}
     res = res[0] if isinstance(res, list) and res else (res or {})
     rej = res.get("rejections") or []
     rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in rej]
@@ -406,6 +414,20 @@ def _special_words(ep, show_title=""):
     return audit._title_tokens(ep.get("title") or "") - audit._title_tokens(show_title or "")
 
 
+def _named_like_an_arc(ep):
+    """A film-length special whose title is exactly a TV season's: Demon Slayer S00E15 'Kimetsu no Yaiba: Hashira
+    Geiko-hen' is a 103-min compilation film, and also the name of the 8-episode Hashira Training arc. Every release
+    of the arc 'named' it (three grabs in a day), so there the release has to say it is the film. -> bool"""
+    if int(ep.get("runtime") or 0) < 60:
+        return False
+    try:
+        from . import animedb
+        return any(str(h.get("type") or "").upper() in ("TV", "ONA") and int(h.get("episodes") or 0) > 1
+                   for h in animedb.lookup_title(ep.get("title") or ""))
+    except Exception:
+        return False
+
+
 def _special_match(rel_title, ep, named, show_title=""):
     """A special (S00) is released under its own title, not S00Exx: the release must contain that title (2+ words
     beyond the show's name when it also names the show, 3+ and nearly all of them when it doesn't) and not be a
@@ -416,6 +438,8 @@ def _special_match(rel_title, ep, named, show_title=""):
     p = parser.parse_anime_filename(rel_title)
     if p.get("episode") is not None and p.get("season") not in (None, 0):
         return False   # 'Cat's Eye S1 - 11' is a regular episode
+    if _named_like_an_arc(ep) and not _RE_FILM_WORD.search(_re.sub(r"[._]", " ", rel_title)) and not _RE_S00.search(rel_title):
+        return False
     rel = audit._title_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
     hit = len(words & rel) / len(words)
     return hit >= 0.75 if named else (len(words) >= 3 and hit >= 0.9)
@@ -1519,7 +1543,7 @@ def _too_heavy(r, ser, season_size, whole=False):
 _RE_UNKNOWN_SERIES = _re.compile(r"^unknown series", _re.I)
 # made for viewers of another language, with no English: '[Leg: Shin Seiki Animes]' (Portuguese subtitles),
 # 'Goldorak.S01E70.MULTi.1080p.WEBRip' (French scene: MULTi = French + Japanese audio, French subtitles only)
-_RE_FOREIGN_ONLY = _re.compile(r"\b(?:leg|legendad[oa]s?|legendas|dublad[oa]|vostfr|vosta|vosi|sub[\s._-]?(?:esp|ita|fra?|ptbr|pt)|"
+_RE_FOREIGN_ONLY = _re.compile(r"\b(?:leg|legendad[oa]s?|legendas|dublad[oa]|vostfr|vosta|vosi|sub[\s._-]?(?:esp|ita|french|fra?|ptbr|pt)|"
                                r"castellano|latino|pt[\s._-]?br|vff|vfq|vfi|vf2|truefrench|french|german|multi(?![\s._-]?(?:audio|subs?|lang)))\b|"
                                r"\bsub\b.*-fw$", _re.I)   # group FW: French web releases, 'SUB' = French subtitles
 _RE_ENGLISH = _re.compile(r"\b(?:eng(?:lish)?|en|dual[\s._-]?audio|multi[\s._-]?subs?|multisub)\b", _re.I)
@@ -1614,10 +1638,34 @@ def _names_exactly(rel_title, tgt):
     return bool(nt) and nt in want - {""}
 
 
+def _bracket_names_another(rel_title, ser, season_years=()):
+    """The full name in brackets is another anime's own main title: 'Saint Seiya - S03E01 - 1080p CR WEB-DL ... (Saint
+    Seiya: Knights of the Zodiac, Dual-Audio, Multi-Subs)' is the 2019-2024 remake, not the 1986 show. -> bool"""
+    years = {int(ser.get("year") or 0)} | {int(y) for y in season_years if y}
+    years.discard(0)
+    mine = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]}
+    if not years:
+        return False
+    try:
+        from . import animedb
+        for inner in _re.findall(r"\(([^()]{8,})\)", rel_title or ""):
+            nt = parser.norm_title(inner.split(",")[0])
+            if len(nt.split()) < 2 or nt in mine:
+                continue
+            own = [int(h["year"]) for h in animedb.lookup_title(nt, limit=12) if h.get("year") and parser.norm_title(h.get("title") or "") == nt]
+            if own and not any(abs(a - y) <= 1 for a in own for y in years):
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def _named_for_another(rel_title, ser, season_years=()):
     """The release's show name is the main title of another anime from another year, and of none from this show's:
     'SAINT SEIYA - Knights of the Zodiac S02' is the 2019 Netflix series, though the 1986 Saint Seiya was also sold
     as 'Knights of the Zodiac'. An alias alone can't tie a release to this show. -> bool"""
+    if _bracket_names_another(rel_title, ser, season_years):
+        return True
     try:
         from . import animedb
         nt = _show_name(rel_title)
@@ -1975,6 +2023,10 @@ def _movie_title_ok(rel_title, m, names):
             return 0.0
         if k not in got and not any(str(x) in _re.findall(r"\d+", rel_title) for x in nums if x):
             return 0.0
+    known = {x for n in names for k, nums in _instalments(n).items() if k in ("movi", "film") for x in nums}
+    said = got.get("movi", set()) | got.get("film", set())
+    if known and said and not (known & said):
+        return 0.0   # 'Tenchi Muyo! In Love Movie 1' for Tenchi Forever!, also known as 'The Movie 3 - In Love 2'
     for k, nums in got.items():
         if k in ("act", "chap", "part", "vol") and k not in want:
             return 0.0
@@ -2009,12 +2061,39 @@ def _is_the_tv_show(rel_title, m):
     return not (ry and year and int(ry) == year and all(int(x.get("year") or 0) != year for x in tv))
 
 
+_RE_CAM = _re.compile(r"\b(?:hd-?)?cam(?:-?rip)?\b|\bhd-?ts\b|\btele-?sync\b", _re.I)
+_RE_MANY = _re.compile(r"\b(?:shorts|specials|ovas|oads|all\s+special)\b", _re.I)
+
+
+def _mostly_other_words(rel_title, own_names):
+    """The film's words are in the name, but the name is mostly another title: 'The.Tunnel.to.Summer.the.Exit.of.
+    Goodbyes.2022' for 'The Summer' (2023). Any alias part ('A / B', 'A | B') that is this film is enough. -> bool"""
+    t = _re.sub(r"[._]", " ", _re.sub(r"^\s*\[[^\]]*\]\s*", "", rel_title or ""))
+    df, own = audit._title_df(), set()
+    for n in own_names:
+        own |= audit._title_tokens(n)
+    worst = False
+    for seg in _re.split(r"\s+[/|]\s+", t):
+        core = _re.split(r"\s*[\[(]|\s+(?:19|20)\d\d\b|\s+\d{3,4}p\b|\s+(?:DVD|BD|BluRay|Blu-ray|WEB)", seg, maxsplit=1, flags=_re.I)[0]
+        tok = audit._title_tokens(core)
+        if not tok:
+            continue
+        w = {x: audit._word_weight(x, df) for x in tok}
+        if sum(w[x] for x in tok & own) / sum(w.values()) >= 0.5:
+            return False
+        worst = True
+    return worst
+
+
 def _film_release_ok(t, m, own_names):
     """Checks the title words can't make: no subtitle files, trailers or releases made only for other-language viewers,
     no pack of several films (one film is one file), and not the TV series of the same name. -> bool"""
     if _not_a_video(t, m.get("title") or "") or _foreign_only(t):
         return False
-    if _RE_FILM_PACK.search(_re.sub(r"[._]", " ", t)) and not _RE_FILM_PACK.search(" ".join(own_names)):
+    names, spaced = " ".join(own_names), _re.sub(r"[._]", " ", t)
+    if _RE_CAM.search(spaced) or (_RE_MANY.search(spaced) and not _RE_MANY.search(names)) or _mostly_other_words(t, own_names):
+        return False   # filmed in a cinema; the show's shorts, specials or OVAs together; another title
+    if _RE_FILM_PACK.search(spaced) and not _RE_FILM_PACK.search(names):
         return False
     return not _is_the_tv_show(t, m)
 
