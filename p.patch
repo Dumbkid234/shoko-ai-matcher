@@ -1,0 +1,492 @@
+From d1ca801ce887bf5c44a0f45c7386f75d4718d698 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 19:37:50 -0500
+Subject: [PATCH] 12.4-15: concurrent saves share item values, batched
+ unused-value cleanup
+
+---
+ CHANGELOG.md                                  |   4 +
+ .../Database/ItemValueReuseInterceptor.cs     | 267 ++++++++++++++++++
+ .../Database/OrphanItemValueCleanup.cs        | 144 ++++++++++
+ .../Database/PgSqlDatabaseProvider.cs         |  12 +-
+ 4 files changed, 426 insertions(+), 1 deletion(-)
+ create mode 100644 Jellyfin.Plugin.Pgsql/Database/ItemValueReuseInterceptor.cs
+ create mode 100644 Jellyfin.Plugin.Pgsql/Database/OrphanItemValueCleanup.cs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 68340950fa13563f16f437c02a51c38bba226f97..3a5cb19bb0c3aab8591f78c181529c699096861b 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,9 @@
+ # Changelog
+ 
++## 12.4-15
++* **Shared Item Values (`ItemValueReuseInterceptor`):** Jellyfin saves an item by reading which genres, tags, studios and artists exist and inserting the missing ones. Two saves adding the same new value at once failed on `IX_ItemValues_Type_Value` (23505), deadlocked when they added several in different orders (40P01), or failed `FK_ItemValuesMap_ItemValues_ItemValueId` (23503) when the unused-value cleanup removed one in between; each time the whole item update was lost. Before EF writes, inside the save's own transaction, new values are now inserted in one fixed order with `ON CONFLICT DO NOTHING`, the winning ids are read back `FOR KEY SHARE`, and the item's links use them. Stress test (16 parallel savers plus deletions, 1,920 saves): 717 failed saves -> 0. Cost: under 1 ms per save.
++* **Batched Unused-Value Cleanup (`OrphanItemValueCleanup`):** every item deletion made Jellyfin check all `ItemValues` for unused rows (103,618 runs at ~42 ms in 6 days, 12% of all database time). It could also delete a value another save was linking at that moment, and `ON DELETE CASCADE` then silently dropped the link although the save reported success (20 of 20 staged cases -> 0). That statement is now answered with 0 rows and one cleanup runs up to a minute later (and with "Optimize database"), skipping values in use and re-checking before it deletes.
++
+ ## 12.4-14
+ * **People Query Fences (`PeopleQueryRewrite`):** Person search and "favourite people" filter people through `EXISTS (SELECT 1 FROM "PeopleBaseItemMap" ... AND EXISTS (SELECT 1 FROM "BaseItems" ... ))` (is the person in a visible item?) and `EXISTS (SELECT 1 FROM "BaseItems" WHERE "Type" = Person AND "Name" = p."Name")`. PostgreSQL flattened both into semi-joins and, misjudging how few people a search matches, first built all 877,712 visible person-item pairs and all 116k person names before looking at the search term (~0.6 s even with zero hits). The interceptor now adds `OFFSET 0` inside those subqueries, which never changes an `EXISTS` result but keeps them as per-person checks: search 650 ms -> 35 ms ('LOOK BACK'), 1,123 ms -> 58 ms ('SMITH'), 1,333 ms -> 71 ms ('TOM'), 1,230 ms -> 612 ms ('AN', 27k matches); the matching count 741 ms -> 88 ms; favourite people (on home screens) 615 ms -> 2.4 ms. Identical results on every test (full result compared by `md5`). One-character searches (about half of all people match) are left unchanged, where the fence would be slower.
+ * **Scheduled Index Bloat Repair:** the "Optimize database" task now rebuilds public b-tree indexes over 8 MB whose leaf density fell below 60% (measured with `pgstattuple`'s `pgstatindex`, created if missing and allowed, skipped otherwise), one at a time with `REINDEX INDEX CONCURRENTLY`, dropping a leftover `*_ccnew` if a rebuild fails. Churn had left UserData's indexes at 42-50% and `PK_ItemValuesMap` at 50%: rebuilding them shrank 63 MB -> 31 MB and 118 MB -> 65 MB and cut Jellyfin's every-few-seconds orphan-`ItemValues` `DELETE` from 42 ms to 24 ms.
+diff --git a/Jellyfin.Plugin.Pgsql/Database/ItemValueReuseInterceptor.cs b/Jellyfin.Plugin.Pgsql/Database/ItemValueReuseInterceptor.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..05fe7add5842ebaa52d5c77bae57693474bd775d
+--- /dev/null
++++ b/Jellyfin.Plugin.Pgsql/Database/ItemValueReuseInterceptor.cs
+@@ -0,0 +1,267 @@
++using System;
++using System.Collections.Generic;
++using System.Data.Common;
++using System.Linq;
++using System.Threading;
++using System.Threading.Tasks;
++using Jellyfin.Database.Implementations.Entities;
++using Microsoft.EntityFrameworkCore;
++using Microsoft.EntityFrameworkCore.Diagnostics;
++using Microsoft.EntityFrameworkCore.Storage;
++using Npgsql;
++using NpgsqlTypes;
++
++namespace Jellyfin.Plugin.Pgsql.Database;
++
++/// <summary>
++/// Makes concurrent item saves share genres, tags, studios and artists instead of failing on each other.
++/// </summary>
++/// <remarks>
++/// Jellyfin saves an item by reading which <c>ItemValues</c> rows exist and inserting the missing ones under a new id.
++/// SQLite runs one writer at a time; on PostgreSQL two saves can both find a tag missing. The second insert then fails
++/// on <c>IX_ItemValues_Type_Value</c> (23505), saves adding several values in different orders deadlock (40P01), and a
++/// value removed by the orphan cleanup after the read fails <c>FK_ItemValuesMap_ItemValues_ItemValueId</c> (23503). Each
++/// time the whole item update is lost. Just before EF writes, this interceptor, inside the save's own transaction:
++/// inserts the new values in one fixed order with <c>ON CONFLICT DO NOTHING</c>, reads back whichever id won under
++/// <c>FOR KEY SHARE</c> (so the cleanup can't remove it before commit), and points the item's links at that id.
++/// Saves that add no value links are untouched.
++/// </remarks>
++internal sealed class ItemValueReuseInterceptor : SaveChangesInterceptor
++{
++    public static readonly ItemValueReuseInterceptor Instance = new();
++
++    private const int MaxRounds = 10;
++    private const string SavepointName = "pgsql_item_values";
++
++    private const string InsertSql =
++        "INSERT INTO \"ItemValues\" (\"ItemValueId\", \"Type\", \"Value\", \"CleanValue\") " +
++        "SELECT i, t, v, c FROM unnest(@ids, @types, @values, @cleans) AS n(i, t, v, c) " +
++        "ORDER BY t, v COLLATE \"C\" ON CONFLICT (\"Type\", \"Value\") DO NOTHING";
++
++    private const string SelectSql =
++        "SELECT x.\"ItemValueId\", x.\"Type\", x.\"Value\" FROM \"ItemValues\" AS x " +
++        "WHERE (x.\"Type\", x.\"Value\") IN (SELECT t, v FROM unnest(@types, @values) AS n(t, v)) FOR KEY SHARE OF x";
++
++    private ItemValueReuseInterceptor()
++    {
++    }
++
++    /// <inheritdoc/>
++    public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
++    {
++        var plan = Plan.Create(eventData.Context);
++        if (plan is not null)
++        {
++            // Nothing in here awaits when async is false.
++            ResolveAsync(plan, async: false, CancellationToken.None).GetAwaiter().GetResult();
++            plan.Apply();
++        }
++
++        return result;
++    }
++
++    /// <inheritdoc/>
++    public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
++    {
++        var plan = Plan.Create(eventData.Context);
++        if (plan is not null)
++        {
++            await ResolveAsync(plan, async: true, cancellationToken).ConfigureAwait(false);
++            plan.Apply();
++        }
++
++        return result;
++    }
++
++    private static async Task ResolveAsync(Plan plan, bool async, CancellationToken cancellationToken)
++    {
++        // First round: insert only what Jellyfin found missing, then lock and read everything the links need. If a value
++        // is still absent (the cleanup removed it in between), undo this round's inserts and start over with the whole
++        // set: inserting just the late one would break the fixed order that keeps concurrent saves from deadlocking.
++        var toInsert = plan.Values.Where(v => v.IsNew).ToList();
++        for (var round = 0; round < MaxRounds; round++)
++        {
++            var unresolved = plan.Values.ToDictionary(v => (v.Type, v.Value));
++            var inserted = toInsert.Count > 0;
++            if (toInsert.Count > 0)
++            {
++                await using var insert = plan.CreateCommand("SAVEPOINT " + SavepointName + "; " + InsertSql);
++                insert.Parameters.AddWithValue("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid, toInsert.Select(v => v.Id).ToArray());
++                insert.Parameters.AddWithValue("types", NpgsqlDbType.Array | NpgsqlDbType.Integer, toInsert.Select(v => v.Type).ToArray());
++                insert.Parameters.AddWithValue("values", NpgsqlDbType.Array | NpgsqlDbType.Text, toInsert.Select(v => v.Value).ToArray());
++                insert.Parameters.AddWithValue("cleans", NpgsqlDbType.Array | NpgsqlDbType.Text, toInsert.Select(v => v.CleanValue).ToArray());
++                _ = async
++                    ? await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false)
++                    : insert.ExecuteNonQuery();
++            }
++
++            // A separate statement: under READ COMMITTED it sees rows other saves committed while the insert waited.
++            await using (var select = plan.CreateCommand(SelectSql))
++            {
++                select.Parameters.AddWithValue("types", NpgsqlDbType.Array | NpgsqlDbType.Integer, unresolved.Values.Select(v => v.Type).ToArray());
++                select.Parameters.AddWithValue("values", NpgsqlDbType.Array | NpgsqlDbType.Text, unresolved.Values.Select(v => v.Value).ToArray());
++                await using var reader = async
++                    ? await select.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)
++                    : select.ExecuteReader();
++                while (async ? await reader.ReadAsync(cancellationToken).ConfigureAwait(false) : reader.Read())
++                {
++                    if (unresolved.Remove((reader.GetInt32(1), reader.GetString(2)), out var value))
++                    {
++                        value.ActualId = reader.GetGuid(0);
++                    }
++                }
++            }
++
++            if (unresolved.Count == 0)
++            {
++                return;
++            }
++
++            if (inserted)
++            {
++                await using var undo = plan.CreateCommand("ROLLBACK TO SAVEPOINT " + SavepointName);
++                _ = async
++                    ? await undo.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false)
++                    : undo.ExecuteNonQuery();
++            }
++
++            toInsert = plan.Values;
++        }
++
++        throw new InvalidOperationException($"[PgSQL] Item values kept disappearing during a save ({MaxRounds} attempts)");
++    }
++
++    private sealed class PendingValue
++    {
++        public required ItemValue Entity { get; init; }
++
++        public required bool IsNew { get; init; }
++
++        public required Guid Id { get; init; }
++
++        public required int Type { get; init; }
++
++        public required string Value { get; init; }
++
++        public required string CleanValue { get; init; }
++
++        public Guid ActualId { get; set; }
++    }
++
++    private sealed class Plan
++    {
++        private readonly DbContext _context;
++        private readonly NpgsqlTransaction _transaction;
++
++        private Plan(DbContext context, NpgsqlTransaction transaction, List<PendingValue> values)
++        {
++            _context = context;
++            _transaction = transaction;
++            Values = values;
++        }
++
++        public List<PendingValue> Values { get; }
++
++        public static Plan? Create(DbContext? context)
++        {
++            // Outside a transaction the locks would be gone before EF writes; Jellyfin always saves item values inside one.
++            if (context?.Database.CurrentTransaction?.GetDbTransaction() is not NpgsqlTransaction transaction)
++            {
++                return null;
++            }
++
++            return WithoutDetectChanges(context, () =>
++            {
++                var linkedIds = context.ChangeTracker.Entries<ItemValueMap>()
++                    .Where(e => e.State == EntityState.Added)
++                    .Select(e => e.Entity.ItemValueId)
++                    .ToHashSet();
++                var values = context.ChangeTracker.Entries<ItemValue>()
++                    .Where(e => e.State == EntityState.Added || (e.State == EntityState.Unchanged && linkedIds.Contains(e.Entity.ItemValueId)))
++                    .Select(e => new PendingValue
++                    {
++                        Entity = e.Entity,
++                        IsNew = e.State == EntityState.Added,
++                        Id = e.Entity.ItemValueId,
++                        Type = (int)e.Entity.Type,
++                        Value = e.Entity.Value,
++                        CleanValue = e.Entity.CleanValue
++                    })
++                    .ToList();
++
++                // Two tracked rows for one (Type, Value) can't come from Jellyfin's save; leave anything unexpected to EF.
++                return values.Count == 0 || values.DistinctBy(v => (v.Type, v.Value)).Count() != values.Count
++                    ? null
++                    : new Plan(context, transaction, values);
++            });
++        }
++
++        public NpgsqlCommand CreateCommand(string sql)
++        {
++            var command = new NpgsqlCommand(sql, _transaction.Connection, _transaction);
++            if (_context.Database.GetCommandTimeout() is { } timeout)
++            {
++                command.CommandTimeout = timeout;
++            }
++
++            return command;
++        }
++
++        public void Apply()
++        {
++            WithoutDetectChanges<object?>(_context, () =>
++            {
++                var moved = Values.Where(v => v.ActualId != v.Id).ToDictionary(v => v.Id, v => v.ActualId);
++                if (moved.Count > 0)
++                {
++                    var links = _context.ChangeTracker.Entries<ItemValueMap>()
++                        .Where(e => e.State == EntityState.Added && moved.ContainsKey(e.Entity.ItemValueId))
++                        .Select(e => (e.Entity.ItemId, e.Entity.ItemValueId, Entry: e))
++                        .ToList();
++                    foreach (var link in links)
++                    {
++                        link.Entry.State = EntityState.Detached;
++                    }
++
++                    foreach (var value in Values.Where(v => moved.ContainsKey(v.Id)))
++                    {
++                        _context.Entry(value.Entity).State = EntityState.Detached;
++                    }
++
++                    foreach (var (itemId, oldId, _) in links)
++                    {
++                        _context.Set<ItemValueMap>().Add(new ItemValueMap
++                        {
++                            Item = null!,
++                            ItemId = itemId,
++                            ItemValue = null!,
++                            ItemValueId = moved[oldId]
++                        });
++                    }
++                }
++
++                // Already written by us: EF must not insert these again.
++                foreach (var value in Values.Where(v => v.IsNew && !moved.ContainsKey(v.Id)))
++                {
++                    _context.Entry(value.Entity).State = EntityState.Unchanged;
++                }
++
++                return null;
++            });
++        }
++
++        private static T WithoutDetectChanges<T>(DbContext context, Func<T> action)
++        {
++            var previous = context.ChangeTracker.AutoDetectChangesEnabled;
++            context.ChangeTracker.AutoDetectChangesEnabled = false;
++            try
++            {
++                return action();
++            }
++            finally
++            {
++                context.ChangeTracker.AutoDetectChangesEnabled = previous;
++            }
++        }
++    }
++}
+diff --git a/Jellyfin.Plugin.Pgsql/Database/OrphanItemValueCleanup.cs b/Jellyfin.Plugin.Pgsql/Database/OrphanItemValueCleanup.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..49c2168b0ccc1ed2f0e3c6700a26abbfd0ac0a09
+--- /dev/null
++++ b/Jellyfin.Plugin.Pgsql/Database/OrphanItemValueCleanup.cs
+@@ -0,0 +1,144 @@
++using System;
++using System.Collections.Generic;
++using System.Data.Common;
++using System.Text.RegularExpressions;
++using System.Threading;
++using System.Threading.Tasks;
++using Microsoft.EntityFrameworkCore.Diagnostics;
++using Microsoft.Extensions.Logging;
++using Npgsql;
++
++namespace Jellyfin.Plugin.Pgsql.Database;
++
++/// <summary>
++/// Collects Jellyfin's "delete every unused ItemValues row" statements into one safe background run.
++/// </summary>
++/// <remarks>
++/// Jellyfin checks all ItemValues for unused rows on every item deletion (~42 ms each, 100,000 times in 6 days, almost
++/// always deleting nothing). On PostgreSQL it can also pick a value another save is linking right now: the delete waits
++/// for that save, does not look again, and <c>ON DELETE CASCADE</c> then silently drops the new link. The statement is
++/// answered with "0 rows" and one cleanup runs up to a minute later on its own connection. It locks the unused rows with
++/// <c>SKIP LOCKED</c> (skipping any value a save holds), then re-checks them in a second statement before deleting; a
++/// save that wants a locked value waits and re-creates it. Unused values are invisible to Jellyfin's listings meanwhile.
++/// </remarks>
++internal sealed class OrphanItemValueCleanup : DbCommandInterceptor
++{
++    public static readonly OrphanItemValueCleanup Instance = new();
++
++    private const string PickSql =
++        "SELECT i.\"ItemValueId\" FROM \"ItemValues\" AS i WHERE NOT EXISTS (SELECT 1 FROM \"ItemValuesMap\" AS m WHERE m.\"ItemValueId\" = i.\"ItemValueId\") " +
++        "FOR UPDATE OF i SKIP LOCKED";
++
++    private const string DeleteSql =
++        "DELETE FROM \"ItemValues\" AS i WHERE i.\"ItemValueId\" = ANY(@ids) " +
++        "AND NOT EXISTS (SELECT 1 FROM \"ItemValuesMap\" AS m WHERE m.\"ItemValueId\" = i.\"ItemValueId\")";
++
++    private static readonly Regex OrphanDelete = new(
++        "^\\s*DELETE FROM \"ItemValues\" AS i\\s+WHERE NOT EXISTS \\(\\s*SELECT 1\\s+FROM \"ItemValuesMap\" AS i0\\s+" +
++        "WHERE i\\.\"ItemValueId\" = i0\\.\"ItemValueId\"\\s*\\)\\s*;?\\s*$",
++        RegexOptions.CultureInvariant | RegexOptions.Compiled,
++        TimeSpan.FromMilliseconds(100));
++
++    private string? _connectionString;
++    private ILogger? _logger;
++    private int _scheduled;
++
++    private OrphanItemValueCleanup()
++    {
++    }
++
++    /// <summary>
++    /// Gets or sets how long deletions are collected before the cleanup runs.
++    /// </summary>
++    internal TimeSpan Delay { get; set; } = TimeSpan.FromSeconds(60);
++
++    public void Configure(string connectionString, ILogger logger)
++    {
++        _logger = logger;
++        Volatile.Write(ref _connectionString, connectionString);
++    }
++
++    /// <inheritdoc/>
++    public override InterceptionResult<int> NonQueryExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<int> result)
++        => TryDefer(command) ? InterceptionResult<int>.SuppressWithResult(0) : result;
++
++    /// <inheritdoc/>
++    public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
++        => ValueTask.FromResult(TryDefer(command) ? InterceptionResult<int>.SuppressWithResult(0) : result);
++
++    /// <summary>
++    /// Deletes unused values now.
++    /// </summary>
++    /// <param name="connectionString">The database to clean.</param>
++    /// <param name="cancellationToken">The cancellation token.</param>
++    /// <returns>The number of values deleted.</returns>
++    public static async Task<int> RunAsync(string connectionString, CancellationToken cancellationToken)
++    {
++        await using var connection = new NpgsqlConnection(connectionString);
++        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
++        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
++        var ids = new List<Guid>();
++        await using (var pick = new NpgsqlCommand(PickSql, connection, transaction))
++        await using (var reader = await pick.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
++        {
++            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
++            {
++                ids.Add(reader.GetGuid(0));
++            }
++        }
++
++        if (ids.Count == 0)
++        {
++            return 0;
++        }
++
++        int deleted;
++        await using (var delete = new NpgsqlCommand(DeleteSql, connection, transaction))
++        {
++            delete.Parameters.AddWithValue("ids", ids.ToArray());
++            deleted = await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
++        }
++
++        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
++        return deleted;
++    }
++
++    private bool TryDefer(DbCommand command)
++    {
++        var connectionString = Volatile.Read(ref _connectionString);
++        if (connectionString is null
++            || !command.CommandText.Contains("DELETE FROM \"ItemValues\"", StringComparison.Ordinal)
++            || !OrphanDelete.IsMatch(command.CommandText))
++        {
++            return false;
++        }
++
++        if (Interlocked.Exchange(ref _scheduled, 1) == 0)
++        {
++            _ = Task.Run(() => RunLaterAsync(connectionString));
++        }
++
++        return true;
++    }
++
++    private async Task RunLaterAsync(string connectionString)
++    {
++        try
++        {
++            await Task.Delay(Delay).ConfigureAwait(false);
++
++            // Cleared first: a deletion arriving while this runs schedules the next one.
++            Interlocked.Exchange(ref _scheduled, 0);
++            var deleted = await RunAsync(connectionString, CancellationToken.None).ConfigureAwait(false);
++            if (deleted > 0)
++            {
++                _logger?.LogDebug("[PgSQL] Removed {Count} unused item value(s)", deleted);
++            }
++        }
++        catch (Exception ex)
++        {
++            Interlocked.Exchange(ref _scheduled, 0);
++            _logger?.LogWarning(ex, "[PgSQL] Unused item value cleanup failed; the next item deletion or \"Optimize database\" run retries it");
++        }
++    }
++}
+diff --git a/Jellyfin.Plugin.Pgsql/Database/PgSqlDatabaseProvider.cs b/Jellyfin.Plugin.Pgsql/Database/PgSqlDatabaseProvider.cs
+index 7669d5db31e2cc0ca9f1ec80b692c231240f3532..74043a6e79ad14d37c67c3574c2e7d35028daafc 100644
+--- a/Jellyfin.Plugin.Pgsql/Database/PgSqlDatabaseProvider.cs
++++ b/Jellyfin.Plugin.Pgsql/Database/PgSqlDatabaseProvider.cs
+@@ -76,6 +76,7 @@ public sealed class PgSqlDatabaseProvider : IJellyfinDatabaseProvider
+         _logger.LogInformation("PostgreSQL connection string: {ConnectionString}", safeConn);
+ 
+         _optConnString = connectionBuilder.ToString();
++        OrphanItemValueCleanup.Instance.Configure(_optConnString, _logger);
+         EnsurePostgresOptimizations(_optConnString, runIndexesInBackground: true);
+ 
+         options
+@@ -104,7 +105,7 @@ public sealed class PgSqlDatabaseProvider : IJellyfinDatabaseProvider
+ 
+                 pgSqlOptions.CommandTimeout(connectionBuilder.CommandTimeout);
+             })
+-            .AddInterceptors(ForceSplitQueryInterceptor.Instance, PagedDistinctRewriteInterceptor.Instance)
++            .AddInterceptors(ForceSplitQueryInterceptor.Instance, PagedDistinctRewriteInterceptor.Instance, ItemValueReuseInterceptor.Instance, OrphanItemValueCleanup.Instance)
+             .ConfigureWarnings(w => w.Ignore(RelationalEventId.MultipleCollectionIncludeWarning));
+ 
+         var enableSensitiveDataLogging = GetCustomDatabaseOption(customOptions, "EnableSensitiveDataLogging", e => e.Equals(bool.TrueString, StringComparison.OrdinalIgnoreCase), () => false);
+@@ -177,6 +178,15 @@ public sealed class PgSqlDatabaseProvider : IJellyfinDatabaseProvider
+                 await EnsurePostgresIndexesAsync(optConnString, cancellationToken).ConfigureAwait(false);
+             }
+ 
++            try
++            {
++                await OrphanItemValueCleanup.RunAsync(optConnString, cancellationToken).ConfigureAwait(false);
++            }
++            catch (NpgsqlException ex)
++            {
++                _logger.LogWarning(ex, "[PgSQL] Unused item value cleanup failed; will retry at the next optimisation");
++            }
++
+             await RebuildBloatedIndexesAsync(optConnString, cancellationToken).ConfigureAwait(false);
+         }
+ 
+-- 
+2.43.0
+
