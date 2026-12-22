@@ -16,6 +16,7 @@ import collections
 import os
 import re
 import shutil
+import unicodedata
 import urllib.parse
 
 from . import config, http_pool, mappings, parser
@@ -75,8 +76,12 @@ _RE_SLOT = re.compile(r"(?<![A-Za-z0-9])S(\d{1,2})E(\d{1,3})(?!\d|-?E\d)", re.I)
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6}
 
 
+def _norm(t):
+    return parser.norm_title("".join(c for c in unicodedata.normalize("NFKD", str(t or "")) if not unicodedata.combining(c)))   # Pokémon = Pokemon
+
+
 def _clean_name(name):
-    return parser.norm_title(re.sub(r"\[[^\]]*\]|\(\d{4}\)|\.[A-Za-z0-9]{2,4}$", " ", name))
+    return _norm(re.sub(r"\[[^\]]*\]|\(\d{4}\)|\.[A-Za-z0-9]{2,4}$", " ", name))
 
 
 def _part_numbers(t):
@@ -101,7 +106,7 @@ def _slot_by_evidence(name, metas, minutes, show_title, eps):
       - every AniDB episode in it has one TVDB episode of the same title;
       - one special of the same day and length; or one special whose words and part number the file name carries.
     -> [Sonarr episodes] or None"""
-    norm = parser.norm_title
+    norm = _norm
     text, show_w = _clean_name(name), set(norm(show_title).split())
     dates = {m[3] for m in metas if m[3]}
 
@@ -139,6 +144,10 @@ def _slot_by_evidence(name, metas, minutes, show_title, eps):
         found.append(c[0])
     if len(found) == len(metas) and len({e["id"] for e in found}) == len(metas):
         return found
+    own = norm(re.sub(r"\.[A-Za-z0-9]{2,4}$", "", name).rsplit(" - ", 1)[-1]) if " - " in name else ""
+    said = [e for e in eps if len(own) >= 10 and len(own.split()) >= 2 and norm(e.get("title")) == own]
+    if len(said) == 1:
+        return said   # the file's own title: AniDB calls Pokemon Chronicles' 'Of Meowth and Pokemon' 'Episodes 8a and 6b'
     if len(metas) == 1:
         sp = [e for e in eps if int(e["seasonNumber"]) == 0]
         day = [e for e in sp if str(e.get("airDate") or "") in dates]

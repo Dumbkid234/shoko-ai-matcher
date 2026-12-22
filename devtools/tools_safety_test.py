@@ -358,6 +358,7 @@ SD = "Mobile Suit Gundam SEED Destiny"
 check("special edition by date and words", slot(f"[h] {SD} Special Edition I - The Broken World (2006) [BD].mkv", [("Episode", 1, "TV Special", "2006-05-02")], 92, SD, *SE), [1])
 check("special edition by words and number", slot(f"[h] {SD} Special Edition II - Respective Swords (2006) [BD].mkv", [("Episode", 1, "TV Special", "2006-07-27")], 92, SD, *SE), [2])
 check("another edition", slot(f"[h] {SD} Special Edition IV - The Cost of Freedom [BD].mkv", [("Episode", 1, "TV Special", "2007-01-08")], 92, SD, *SE), None)
+check("file's own title", slot("[AT] Pokemon Chronicles - 019 - Of Meowth And Pokemon.mkv", [("Other", 1, "Episodes 8a and 6b", "2005-09-14")], 20, "Pokémon Chronicles", (1, 19, "Of Meowth and Pokémon", "2005-09-14", 25)), [1])
 check("opening", slot("[smol] Show - NCED 01 (BD).mkv", [("Credits", 1, "Chapter L", "2005-12-23")], 1.5, "Show", *HC), None)
 check("same day, another length", slot("[X] Show - Extra.mkv", [("Special", 3, "Extra", "2005-12-23")], 3, "Show", *HC), None)
 SHOWS = [{"title": "Mobile Suit Gundam", "tmdbId": 1}, {"title": "Mobile Suit Gundam ZZ", "tmdbId": 0}, {"title": "Mobile Suit Zeta Gundam", "tmdbId": 13674}]
