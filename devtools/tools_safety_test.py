@@ -351,6 +351,7 @@ SG = [(0, 24, "C.E. 73: Stargazer - Stage 1", "2006-07-14", 50), (0, 25, "C.E. 7
 check("three in one file", slot("[h] Mobile Suit Gundam SEED C.E. 73 Stargazer S01E01-E03 [BD].mkv", [("Episode", i, f"STAGE-{i}", "2006-07-14") for i in (1, 2, 3)], 50, "Mobile Suit Gundam SEED", *SG), [1, 2, 3])
 ZZ = [(0, 1, "Gundam Frag - Gundam Team", "2009-09-25", 4), (0, 2, "Gundam Frag - ZZ G", "2009-11-25", 5)]
 check("own number and date", slot("[h] Mobile Suit Gundam ZZ S00E02 [BD].mkv", [("Special", 2, "Gundam Frag 2", "2009-11-25")], 5.2, "Mobile Suit Gundam ZZ", *ZZ), [2])
+check("own number, similar title", slot("[h] Mobile Suit Gundam-san S00E01 [BD].mkv", [("Special", 14, "Solomon Holiday (Part 1)", "2014-12-17")], 4.5, "Mobile Suit Gundam-san", (0, 1, "Solomon's Holiday (Prequel)", "2016-04-20", 2)), [1])
 check("own number, nothing agrees", slot("[h] Show S00E02 [BD].mkv", [("Special", 9, "Something", "2001-01-01")], 90, "Show", *ZZ), None)
 SE = [(0, 3, "Special Edition I: The Shattered World", "2006-05-02", 25), (0, 4, "Special Edition II: Their Respective Swords", "2006-08-25", 25)]
 SD = "Mobile Suit Gundam SEED Destiny"

@@ -124,7 +124,7 @@ def _slot_by_evidence(name, metas, minutes, show_title, eps):
     hit = _RE_SLOT.search(name)
     if hit and int(hit.group(1)) == 0:
         e = by.get((0, int(hit.group(2))))
-        ok = e and (any(same_title(m, e) for m in metas) or str(e.get("airDate") or "") in dates or same_len(e)
+        ok = e and (any(same_title(m, e) or parser.titles_genuinely_match(m[2], e.get("title")) for m in metas) or str(e.get("airDate") or "") in dates or same_len(e)
                     or (len(norm(e.get("title"))) >= 8 and norm(e.get("title")) in text) or words_in_name(e))
         return [e] if ok else None
     if not metas or any(m[0] not in ("Episode", "Special", "Other") for m in metas):
