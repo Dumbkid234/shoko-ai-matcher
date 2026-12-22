@@ -2117,7 +2117,7 @@ def _certain_film(rel_title, m, own_names, size):
     names = " ".join(own_names)
     if _re.search(r"\b(?:extras|bonus|trailers?|nc(?:op|ed)|soundtrack|ost)\b", core, _re.I) or (_re.search(r"\w\W*\s\+\s*[A-Z]\w{2,}", core) and "+" not in names):
         return False
-    if _re.search(r"\bE\d{2}", core):
+    if _re.search(r"\bE\d{2}", core) or _re.search(r"\s-\s*\d{2,3}(?:v\d)?\s*(?:[\[(]|$)", core.strip()):
         return False   # an episode ('...Seiran.Three.2019.E041080p...' for the film 'Seiran 1')
     last = _re.search(r"\b(\d{1,2}|ii|iii|iv|v|vi)\s*$", str(m.get("title") or ""), _re.I)
     if last:
@@ -2140,7 +2140,7 @@ def _film_override(m, titles, dry=False):
     """Any version of a film that is missing: Radarr's own search, then 'download anyway' for the first of the releases
     checked above (_certain_film, best first) that Radarr refused only for the minimum score, a quality it can't read
     or a name it can't place. -> release title or None"""
-    norm = lambda t: parser.norm_title(t)
+    norm = lambda t: " ".join(parser.norm_title(_re.sub(rf"\b{int(m.get('year') or 0)}\b", " ", t or "")).split())   # some indexers put the year into names
     res = {}
     for r in http_pool.arr_req("radarr", "GET", f"/api/v3/release?movieId={int(m['id'])}", timeout=240) or []:
         res.setdefault(norm(r.get("title")), r)
@@ -2384,7 +2384,10 @@ def hunt_radarr(budget, now, report):
             fs = _fallback_score(rej, res)
             if fs is not None:
                 fallback.append((fs, _rank(r, seadex), send, r, res))
-        added_old = str(m.get("added") or "9") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
+        # out long enough for a better release to have come: by the film's own release dates, as for episodes (a 1991 film
+        # added yesterday has nothing to wait for)
+        dates = [str(m[k]) for k in ("digitalRelease", "physicalRelease") if m.get(k)] or [f"{int(year or 9998) + 1}"]
+        added_old = min(dates) < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
         if (not pushed and kind == "missing" and added_old and report["fallback_left"] > 0 and not config.HUNT_DRY_RUN
                 and db.get_setting("hunt_fallback", "true").lower() == "true"
                 and not _language_gated("radarr", m.get("qualityProfileId"))):
