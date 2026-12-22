@@ -374,5 +374,37 @@ adopt.http_pool.arr_req = lambda *a, **k: MZ
 check("OVA film", adopt._film_by_name("Megazone 23 PART I", ("Episode", 1, "OVA", "1985-03-09"), 80.8), 1)
 check("OVA film, part by title", adopt._film_by_name("Megazone 23 PART III", ("Episode", 2, "Day of Liberation", "1989-12-22"), 50.7), 3)
 check("OVA film, not certain", adopt._film_by_name("Megazone 23 PART III", ("Episode", 2, "OVA", "1989-12-22"), 51), None)
+
+# ---- films under a name Radarr reads
+FC = hunter._film_clean_title
+check("clean film name", FC("[Doki] Shakugan no Shana - The Movie [1920x1080 Hi10P BD FLAC]", "Shakugan no Shana: The Movie", 2007), "Shakugan no Shana: The Movie (2007) 1080p BluRay Hi10P FLAC-Doki")
+check("clean film name, remux", FC("[M] Film BDRemux 1080p", "Film", 1985), "Film (1985) 1080p BluRay Remux")
+check("clean film name, web", FC("Film.2020.720p.WEB-DL.AAC", "Film", 2020), "Film (2020) 720p WEB-DL AAC")
+hunter.audit._title_df = lambda: {}
+hunter.audit._word_weight = lambda w, df: 0.1 if w in ("the", "movie", "secret", "water", "blue") else 1.0
+NAD = {"title": "Nadia: The Secret of Blue Water - The Motion Picture", "runtime": 86}
+NN = [NAD["title"], "Nadia: The Secret of Blue Water"]
+for rel, m, own, size, want in (
+        ("[KAIXE] Nadia: The Secret of Blue Water - Nautilus Story [1080p HEVC Opus]", NAD, NN, 14e9, False),
+        ("Nadia - The Secret of Blue Water - Movie 720p HDTV", NAD, NN, 2.3e9, True),
+        ("Silent Mobius / Silent Moebius [Tipota][h264 10b]", {"title": "Silent Mobius 2", "runtime": 58}, ["Silent Mobius 2", "Silent Moebius"], 9e9, False),
+        ("Silent Mobius Movie 2 [1080p]", {"title": "Silent Mobius 2", "runtime": 58}, ["Silent Mobius 2"], 3e9, True),
+        ("Macross Delta The Movie-Absolute Live! OCR'd subs", {"title": "Macross Delta Absolute Live", "runtime": 110}, ["Macross Delta The Movie Absolute Live"], 1e5, False),
+        ("[R] Shakugan no Shana Movie Extras (BD 720p)", {"title": "Shakugan no Shana", "runtime": 96}, ["Shakugan no Shana"], 9e8, False),
+        ("Revival of Evangelion Death (True)^2 + End Of Evangelion DVD", {"title": "Evangelion Death True", "runtime": 73}, ["Revival of Evangelion Death True"], 4e9, False)):
+    check("certain film: " + rel[:45], hunter._certain_film(rel, m, own, size), want)
+check("instalment between dots", hunter._small_numbers("Tenchi.the.Movie.2.The.Daughter.of.Darkness.1997.BluRay.1080p.TrueHD.5.1.AVC.HYBRID"), {2})
+MDZ = ({"title": "Mo Dao Zu Shi Q (The Founder of Diabolism Q)"}, ["The Founder of Diabolism", "Mo Dao Zu Shi"])
+check("the show, not its Q special", [hunter._only_the_show(r, *MDZ) for r in ("[Erai-raws] Mo Dao Zu Shi 2 - 01 ~ 08 [1080p]", "[X] Mo Dao Zu Shi Q [1080p]")], [True, False])
+check("a special with a title of its own", hunter._only_the_show("[X] Show - Beach Trip", {"title": "Show: Beach Trip"}, ["Show"]), False)
+RO = [{"id": i, "seasonNumber": 0, "title": t, "hasFile": False} for i, t in ((1, "Thus Spoke Kishibe Rohan #5: Millionaire Village"), (2, "Thus Spoke Kishibe Rohan #2: Mutsukabe Hill"), (6, "Thus Spoke Kishibe Rohan #9: The Run"))]
+hunter.http_pool.arr_req = lambda *a, **k: RO
+FI = [{"path": f"/d/[h] Thus Spoke Kishibe Rohan - {t} (1080p).mkv"} for t in ("05 - Millionaire Village", "02 - Mutsukabe Hill", "16 - At a Confessional", "09 - The Run")]
+check("specials file by file", [i for _, i in hunter._specials_file_by_file(FI, 1, RO[2])], [1, 2, 6])
+check("not among them", hunter._specials_file_by_file(FI[:2], 1, RO[2]), [])
+GR = {"title": "Grisaia: Phantom Trigger - 03. Stargazer"}
+hunter.config.ttl_cached = lambda k, ttl, f: [{"id": 9, "title": "Grisaia: Phantom Trigger"}] if k == "sonarr_series_list" else [{"title": "Stargazer", "hasFile": True}]
+check("episode of its own series", hunter._special_in_other_series(GR, 1, "The Fruit of Grisaia"), "Grisaia: Phantom Trigger")
+check("another title", hunter._special_in_other_series({"title": "Grisaia: Phantom Trigger - 04. Sunrise"}, 1, "The Fruit of Grisaia"), None)
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))
