@@ -10,6 +10,7 @@ and pushes the best ones (SeaDex picks first) to Sonarr/Radarr's release push. S
 own quality profile and custom formats (Recyclarr / TRaSH): a pushed release that doesn't fit is simply rejected.
 Indexer API limits are respected with a search budget per run and a growing cooldown per item.
 """
+import calendar
 import difflib
 import json
 import os
@@ -223,6 +224,57 @@ _RE_OVERRIDABLE = _re.compile(r"unable to identify|unknown series|not in the ser
                               r"is smaller than minimum|episode wasn't|not wanted in season|unknown episode", _re.I)
 
 
+def _numbered_arc_episode(t, ep):
+    """'... Hashira Geiko Hen - 02' for the special 'Hashira Geiko-hen': a numbered episode, not the special. -> bool"""
+    return bool(_RE_EP_DASH.search(t or "")) and not _RE_S00.search(t or "") and not _re.search(r"\d", ep.get("title") or "")
+
+
+def _minutes(run_time):
+    """Sonarr's mediaInfo runTime '1:43:20' / '23:40' -> minutes, 0 when unknown"""
+    try:
+        n = [int(float(x)) for x in str(run_time or "").split(":")]
+        return sum(v * m for v, m in zip(reversed(n), (1 / 60, 1, 60))) if len(n) >= 2 else 0
+    except ValueError:
+        return 0
+
+
+def undo_numbered_specials(days=30):
+    """The Hunter's own mistake to undo: a TV arc's numbered episode it once grabbed for the film-length special named
+    like the arc ('Hashira Geiko Hen - 02', 24 min, in Demon Slayer S00E15, the 103-min compilation). Shoko may not
+    know the file's hash (a 4K release AniDB has no entry for), so the hash audit never sees it. Both must say so: the
+    release's own name, and a file under 60% of the special's length. Removed, blocklisted, the slot searched again;
+    never one of your own files. -> number removed"""
+    if not config.ANIME_SONARR_URL:
+        return 0
+    _ensure_table()
+    with db.db_conn() as c:
+        rows = [dict(r) for r in c.execute("SELECT item_key, pushed_title, pushed_at FROM hunt_log WHERE item_key LIKE 'sonarr:ep:%' AND pushed_at > ? "
+                                           "AND result LIKE 'a special Sonarr couldn%'", (int(time.time()) - days * _DAY,))]
+    done = 0
+    for r in rows:
+        t = r["pushed_title"] or ""
+        if not _RE_EP_DASH.search(t):
+            continue
+        try:
+            ep = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode/{int(r['item_key'].rsplit(':', 1)[1])}", timeout=30) or {}
+            f = ep.get("episodeFile") or {}
+            if int(ep.get("seasonNumber") or 0) != 0 or not ep.get("hasFile") or not _numbered_arc_episode(t, ep):
+                continue
+            if not f.get("id"):
+                f = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(ep['episodeFileId'])}", timeout=30) or {}
+            added = calendar.timegm(time.strptime(str(f.get("dateAdded"))[:19], "%Y-%m-%dT%H:%M:%S"))
+            mins, want = _minutes((f.get("mediaInfo") or {}).get("runTime")), int(ep.get("runtime") or 0)
+            if (not 0 <= added - int(r["pushed_at"]) <= 2 * _DAY or not mins or not want or mins >= 0.6 * want
+                    or not audit.downloaded_file("sonarr", f["id"])):
+                continue
+            audit.delete_arr_bad_file("sonarr", f["id"], trigger_search=True, blocklist=True)
+            config.diag_log("HUNT", f"Undid '{t[:90]}': episode of a TV arc ({mins:.0f} min), not the {want}-min special '{ep.get('title')}'; slot searched again")
+            done += 1
+        except Exception as ex:
+            print(f"[WARN] Numbered special check: {str(ex)[:120]}")
+    return done
+
+
 def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id=None):
     """Sonarr's own search for one special (S00), then a grab onto that episode of the one release named for it:
     its title matches this special and no other special of the show, it is alive, not foreign-only, not a bundle,
@@ -245,7 +297,7 @@ def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id
         named = parser.norm_title(show_title) and parser.norm_title(show_title) in parser.norm_title(t)
         if not _special_match(t, ep, bool(named), show_title):
             continue
-        if _RE_EP_DASH.search(t) and not _RE_S00.search(t) and not _re.search(r"\d", ep.get("title") or ""):
+        if _numbered_arc_episode(t, ep):
             # 'Kimetsu no Yaiba Hashira Geiko Hen - 02' is episode 2 of the Hashira Training TV arc, not the
             # compilation film called 'Hashira Geiko-hen' (S00E15): a numbered episode of the arc the special is named for
             continue
@@ -1028,6 +1080,49 @@ def _imported_titles(sid):
     return config.ttl_cached(f"imported_titles:{int(sid)}", 600, _load)
 
 
+MISNUMBERED_MIN = 3
+
+
+def _misnumbered(t, series, sn):
+    """A group whose season numbers aren't TVDB's for this show: the DragsterPS 'Saint Seiya S02' files are 1986
+    episodes 16-41 and its 'S03E01' is episode 32, so 16 of them were removed from the Asgard season as second copies
+    of S01, and the Hunter then took S03E01 and S03E02 from it. Once MISNUMBERED_MIN of a group's files were removed
+    from one season of a show as copies of other episodes, that season and every later one is skipped for the group
+    (earlier seasons still count: the numbering drifts from there on). -> bool"""
+    sid = int(series.get("id") or 0)
+    if not sid or not sn or int(sn) < 1:
+        return False
+    def _load():
+        path = series.get("path") or (http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or {}).get("path") or ""
+        folder = os.path.basename(path.rstrip("/"))
+        if not folder:
+            return {}
+        with db.db_conn() as c:
+            rows = [r[0] for r in c.execute("SELECT DISTINCT path FROM delete_log WHERE arr='sonarr' AND ts > ? AND path LIKE ? "
+                                            "AND (caller LIKE '%shoko_release_pass%' OR caller LIKE '%auto_guard%')",
+                                            (int(time.time()) - 365 * _DAY, "%/" + folder.replace("%", "").replace("_", "%") + "/%"))]
+        return _misnumbered_groups(rows)
+    try:
+        bad = config.ttl_cached(f"misnumbered:{sid}", 600, _load)
+    except Exception:
+        return False
+    return any(int(sn) >= first and _re.search(rf"(?<![A-Za-z0-9]){_re.escape(g)}(?![A-Za-z0-9])", t or "", _re.I) for g, first in bad.items())
+
+
+def _misnumbered_groups(paths):
+    """Removed files' paths -> {group: first season MISNUMBERED_MIN or more of its files were removed from}"""
+    n = {}
+    for p in paths:
+        m = _re.search(r" - S(\d{2})E(\d{2,4})\b.*-([^\s\]\-]{3,})\.\w{2,4}$", os.path.basename(p or ""))
+        if m and int(m.group(1)) > 0:
+            n.setdefault((m.group(3), int(m.group(1))), set()).add(m.group(2))
+    out = {}
+    for (g, sn), eps in sorted(n.items(), key=lambda x: x[0][1]):
+        if len(eps) >= MISNUMBERED_MIN:
+            out.setdefault(g, sn)
+    return out
+
+
 _RE_S00 = _re.compile(r"\bS00E\d{1,3}\b|\b(?:special|OVA|OAD|ONA|movie|film|recap|picture\s+drama)\b", _re.I)
 
 
@@ -1527,7 +1622,10 @@ def _named_for_another(rel_title, ser, season_years=()):
 def _other_anime(rel_title, ser, season=None):
     """The release's show name is another anime in the offline database: '[F-R] Souten no Ken Re-Genesis / Fist of the
     Blue Sky Re-Genesis S01' is AniDB 13540 (2018), not Fist of the Blue Sky (2006, AniDB 4750), though Sonarr mapped
-    it there. Unknown names say nothing. -> bool"""
+    it there. Unknown names say nothing. A group that numbers this show's seasons its own way counts as
+    wrong too. -> bool"""
+    if season is not None and _misnumbered(rel_title, ser, season):
+        return True
     try:
         from . import animedb
     except Exception:
@@ -2038,7 +2136,7 @@ def recent(limit=50):
 # opening/ending videos, previews, menus, commercials: never an episode or a special
 _RE_EXTRA_FILE = _re.compile(r"(?:\bNC(?:OP|ED)\d*[a-z]?\b|(?<![A-Za-z])(?:OP|ED)\s?\d{1,2}[a-z]?(?![A-Za-z0-9])|"
                             r"(?i:\bcreditless\b|\bclean\s(?:opening|ending)\b|\bpreview\b|\byokoku\b|\bmenu\b|\btrailer\b|"
-                            r"\bteaser\b)|\bPV\s?\d*\b|\bCM\s?\d+\b|\bBD\s?Box\s(?:CM|PV)\b)")
+                            r"\bteaser\b|\b(?:nc)?(?:op|ed|opening|ending|cm|pv)s?\s(?:&\s(?:ed|endings?)\s)?collection\b)|\bPV\s?\d*\b|\bCM\s?\d+\b|\bBD\s?Box\s(?:CM|PV)\b)")
 _VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm")
 
 
@@ -2424,6 +2522,49 @@ def _number_unread_files(vids, eps):
         v["episodes"] = [{"id": i, "seasonNumber": e.get("seasonNumber"), "episodeNumber": n, "hasFile": e.get("hasFile"), "monitored": e.get("monitored", True)}]
 
 
+_RE_BARE_NO = _re.compile(r"^\s*(?:Episode|Ep|E)?[\s._#-]*(\d{1,3})(?:v\d)?\s*$", _re.I)
+
+
+def _names_show_and_season(rel, names, sn):
+    """The release carries a whole title of the show (4+ words, one typo allowed: 'Gina' for 'Ginga Eiyuu Densetsu -
+    Die Neue These') and says it is this very season ('- Seiran (Season 2)'). The leftover word is then the season's
+    own subtitle. -> bool"""
+    tags = {int(a or b) for a, b in _re.findall(r"\bSeason\s*(\d{1,2})\b|\bS(\d{1,2})\b", rel or "", _re.I)}
+    if tags != {int(sn or 0)}:
+        return False
+    have = _stem_tokens(rel)
+    for n in names:
+        want = {w for w in _stem_tokens(_re.sub(r"\(\d{4}\)", " ", n or "")) if not w.isdigit()}
+        gone = want - have
+        if len(want) >= 4 and (not gone or (len(gone) == 1 and max((difflib.SequenceMatcher(None, next(iter(gone)), h).ratio() for h in have), default=0) >= 0.85)):
+            return True
+    return False
+
+
+def _number_bare_season(vids, eps):
+    """A season pack whose files are only numbered ('Episode 1.mkv' ... 'Episode 12.mkv', Die Neue These: Seiran):
+    Sonarr reads 'Episode 4' as the whole season and 'Episode 12' as season 1. When the download was grabbed for one
+    whole season and the files are exactly that season's episode numbers, one each, the number is the episode; this
+    replaces Sonarr's reading. Any other file, a gap or a different count leaves everything as it was. -> bool"""
+    seasons = {int(e.get("seasonNumber") or 0) for e in eps.values()}
+    if len(vids) < 3 or len(seasons) != 1 or 0 in seasons:
+        return False
+    by_no = {int(e.get("episodeNumber") or 0): (i, e) for i, e in eps.items()}
+    nums = []
+    for v in vids:
+        m = _RE_BARE_NO.match(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])
+        if not m:
+            return False
+        nums.append(int(m.group(1)))
+    if sorted(nums) != list(range(1, len(eps) + 1)) or set(nums) != set(by_no):
+        return False
+    for v, n in zip(vids, nums):
+        i, e = by_no[n]
+        v["episodes"] = [{"id": i, "seasonNumber": e.get("seasonNumber"), "episodeNumber": n, "hasFile": e.get("hasFile"),
+                          "monitored": e.get("monitored", True)}]
+    return True
+
+
 _RE_LEAD_NO = _re.compile(r"^\s*(?:E|EP|Episode\s*)?(\d{1,3})(\.\d)?\s*[-._ ]+\s*(\S.*)$", _re.I)
 
 
@@ -2595,8 +2736,14 @@ def import_blocked_regular():
                     http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": missing}, timeout=60)
                 done += 1
             continue
+        by_files = False
         if verdict != "same":
-            continue
+            sns = {int(e.get("seasonNumber") or 0) for e in eps.values()}
+            ser = series_cache.get(int(r0["seriesId"])) or {}
+            names = [ser.get("title") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []] + list(ser.get("_anidb") or [])
+            if len(sns) != 1 or not _names_show_and_season(r0.get("title") or "", names, next(iter(sns))):
+                continue
+            by_files = True   # only when the files are exactly that season's episodes too (below)
         filled = {i for i, e in eps.items() if e.get("hasFile")}
         try:
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(r0['seriesId'])}"
@@ -2609,9 +2756,13 @@ def import_blocked_regular():
         # openings, endings and promos in a pack never go in, and never block the episodes (Macross II's NCOP, NCED,
         # 'BD Box CM' kept episodes 01 and 06 out)
         vids = [v for v in vids if not _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])]
-        vids = _number_by_title(vids, int(r0["seriesId"]), eps)
-        _number_unread_files(vids, eps)
-        _number_some_unread(vids, eps)
+        bare = _number_bare_season(vids, eps)
+        if by_files and not bare:
+            continue
+        if not bare:
+            vids = _number_by_title(vids, int(r0["seriesId"]), eps)
+            _number_unread_files(vids, eps)
+            _number_some_unread(vids, eps)
         plan, used, ok = [], set(), bool(vids)
         for v in vids:
             ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}
