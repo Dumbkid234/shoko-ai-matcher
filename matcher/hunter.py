@@ -574,7 +574,7 @@ _RE_SPECIAL_JUNK = _re.compile(
 # a description that hints at one: only a hint (stories mention interviews and voice actors too), so the judge reads it
 _RE_OVERVIEW_HINT = _re.compile(
     r"live[- ]action|interview|commentar|behind[- ]the[- ]scenes|making[- ]of|voice (?:cast|act)|main cast|seiyuu?|"
-    r"documentary|promotional|variety show|(?:highlight|bonus|music) video|staff and cast|cast and staff|talk show", _re.I)
+    r"documentary|promotional|variety show|(?:highlight|bonus) video|staff and cast|cast and staff|talk show", _re.I)
 _RE_SPECIAL_KEEP = _re.compile(r"\b(ova|oad|ona|movie|film|finale|gaiden|special episode|episode \d+)\b", _re.I)
 SPECIAL_SEARCHES = 20         # newly monitored specials Sonarr searches per run (each search hits every indexer)
 
@@ -829,9 +829,42 @@ def _live_action(e, show):
         qs = (f"{show.get('title') or ''}: {t}", t)
         if any(animedb.lookup_title(q, limit=1) for q in qs):
             return False   # AniDB lists it: anime ('Lupin III: Pilot Film' has no Animation genre on TMDB)
-        return any(animedb.tmdb_live_action(q, int(y)) for q in qs)
+        return any(animedb.tmdb_live_action(q, int(y)) for q in qs) and _model_says_live(e, show)
     except Exception:
         return False
+
+
+def _model_says_live(e, show):
+    """TMDB forgets the Animation genre on some films (the 1983 compilation of 'Space Battleship Yamato III'), so the
+    model has to agree that it is live action. Asked once per special; no answer -> False, nothing changes."""
+    k = -int(e.get("id") or 0)   # kept beside the specials judge's verdicts, under the negative id
+    with db.db_conn() as c:
+        _judged_table(c)
+        r = c.execute("SELECT verdict FROM specials_judged WHERE episode_id=?", (k,)).fetchone()
+    if r:
+        return r[0] == "live"
+    prompt = ("Is this film LIVE ACTION (real actors on camera) or ANIMATED (anime, also a compilation or recap of an anime)?\n"
+              "The film database lists it without the genre Animation: true for live-action adaptations, but it is also often "
+              "just forgotten for old or obscure anime films.\n"
+              f"SERIES: {show.get('title')} ({show.get('year') or '?'})\nFILM: {e.get('title')} ({str(e.get('airDate') or '?')[:4]}, "
+              f"{int(e.get('runtime') or 0)} min)\nDESCRIPTION: {' '.join(str(e.get('overview') or '').split())[:300]}\n"
+              'Respond ONLY with JSON: {"kind": "live"|"animated"}')
+    try:
+        resp = http_pool.http_json("POST", f"{config.OLLAMA_URL}/api/chat", payload={
+            "model": config.OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "2m",
+            "options": {"temperature": 0, "num_ctx": config.LLM_NUM_CTX, "num_predict": 60},
+            "messages": [{"role": "user", "content": prompt}]}, timeout=120)
+        txt = ((resp.get("message") or {}).get("content") or "").strip()
+        kind = str(json.JSONDecoder().raw_decode(txt, txt.find("{"))[0].get("kind") or "").lower()
+    except Exception as ex:
+        print(f"[WARN] Live action check: {show.get('title')}: {str(ex)[:120]}")
+        return False
+    if kind not in ("live", "animated"):
+        return False
+    with db.db_conn() as c:
+        c.execute("INSERT OR REPLACE INTO specials_judged (episode_id, series_id, label, verdict, ts, described) VALUES (?,?,?,?,?,1)",
+                  (k, int(show.get("id") or 0), str(e.get("title") or "")[:80], kind, int(time.time())))
+    return kind == "live"
 
 
 def _judge_candidates(eps, today, show):

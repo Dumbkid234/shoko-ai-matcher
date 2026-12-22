@@ -303,6 +303,11 @@ hunter._real_short_ova = lambda e, s: True
 check("not even with its own AniDB entry", hunter._special_wanted(CAST, "2026-01-01", SHOW), False)
 check("a story stays", hunter._never_wanted(STORY, SHOW), False)
 check("live action by description", hunter._never_wanted(sp(12, "Fullmetal Alchemist", "(Live Action) Two brothers go on a quest", 135, "2017-12-01"), SHOW), True)
+animedb.lookup_title = lambda q, limit=1: []
+animedb.tmdb_live_action = lambda q, y: True
+for i, kind in ((15, "live"), (16, "animated"), (17, "?")):
+    hunter.http_pool.http_json = lambda *a, _k=kind, **k: {"message": {"content": '{"kind": "%s"}' % _k}}
+    check("TMDB says live action, the model says " + kind, hunter._never_wanted(sp(i, "A Film", "A war.", 96, "1983-12-28"), SHOW), kind == "live")
 hunter._radarr_names = lambda: [("Dragon Ball Z: Resurrection 'F'", ["Dragon Ball Z: Resurrection 'F'"])]
 check("film under the show's name", hunter._special_in_radarr({"title": "Resurrection 'F'"}, "Dragon Ball Z"), "Dragon Ball Z: Resurrection 'F'")
 check("another film", hunter._special_in_radarr({"title": "Battle of Gods"}, "Dragon Ball Z"), None)
