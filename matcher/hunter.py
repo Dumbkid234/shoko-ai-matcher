@@ -2084,9 +2084,9 @@ def _last_hunt(key):
 
 
 # ------------------------------------------------------------------------------------------------ Radarr
-_FILM_TAGS = (r"\b(?:UHD|BD[ ._-]?Remux|Blu-?Ray|BD(?:[ ._-]?Rip)?|WEB-?DL|WEB-?Rip|WEB|HDTV|DVD-?Rip|DVD)\b", r"\bRemux\b",
+_FILM_TAGS = (r"\b(?:UHD|BD[ ._-]?Remux|Blu-?Ray|BD(?:[ ._-]?Rip)?|WEB-?DL|WEB-?Rip|WEB|HDTV|DVD-?Rip|DVD)(?=\b|\d{3})", r"\bRemux\b",
               r"\b(?:HEVC|AVC|AV1|XviD|DivX|[xh][ .]?26[45])\b", r"\bHi10P?\b|\b(?:10|8)[ -]?bits?\b", r"\bHDR(?:10)?\b",
-              r"\b(?:FLAC|TrueHD|DTS(?:-HD(?:[ .]MA)?)?|E?AC-?3|DDP?[ .]?[257]\.1|DDP?|AAC|Opus)\b", r"\bDual[ ._-]?Audio\b|\bMulti\b")
+              r"\b(?:FLAC|TrueHD|DTS(?:-HD(?:[ .]MA)?)?|E?AC-?3|DDP?[ .]?[257]\.1|DDP?|AAC|Opus)\b", r"\bDual[ ._-]?Audio\b")
 
 
 def _film_clean_title(rel_title, title, year):
@@ -2098,6 +2098,8 @@ def _film_clean_title(rel_title, title, year):
     h = int(m.group(1) or m.group(2)) if m else 0
     res = "" if not h else f"{next(r for r in (2160, 1080, 720, 576, 480) if h > {2160: 1080, 1080: 720, 720: 576, 576: 480, 480: 0}[r])}p"
     tags = [x.group(0) for x in (_re.search(p, t, _re.I) for p in _FILM_TAGS) if x]
+    remux = any("remux" in x.lower() for x in tags)
+    tags = ["x264" if x.upper() == "AVC" and not remux else "Dual Audio" if x.lower().startswith("dual") else x for x in tags]   # 'BluRay AVC' reads as a raw disc
     tags = ["BluRay" if _re.fullmatch(r"(?i)BD(?:[ ._-]?Rip)?|Blu-?Ray", x) else "BluRay Remux" if _re.fullmatch(r"(?i)BD[ ._-]?Remux", x) else x for x in tags]
     grp = parser.parse_anime_filename(rel_title or "").get("group") or ""
     if not _re.fullmatch(r"[A-Za-z][\w.&]{1,24}", grp) or _re.fullmatch(r"(?i)DL|Rip|HD|MA|Audio|[xh]?26[45]|[0-9A-F]{8}", grp):
@@ -2115,16 +2117,49 @@ def _certain_film(rel_title, m, own_names, size):
     names = " ".join(own_names)
     if _re.search(r"\b(?:extras|bonus|trailers?|nc(?:op|ed)|soundtrack|ost)\b", core, _re.I) or (_re.search(r"\w\W*\s\+\s*[A-Z]\w{2,}", core) and "+" not in names):
         return False
+    if _re.search(r"\bE\d{2}", core):
+        return False   # an episode ('...Seiran.Three.2019.E041080p...' for the film 'Seiran 1')
     last = _re.search(r"\b(\d{1,2}|ii|iii|iv|v|vi)\s*$", str(m.get("title") or ""), _re.I)
     if last:
         n = _ROMAN.get(last.group(1).lower()) or int(last.group(1))
         said = {_ROMAN.get(x) or int(x) for x in _re.findall(r"\b(\d{1,2}|ii|iii|iv|v|vi)\b", _re.split(r"(?i)\b(?:\d{3,4}p|bd|dvd|web|blu)", core)[0].lower()) if x in _ROMAN or x.isdigit()}
-        if n > 1 and n not in said:
+        words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+        said |= {words[w] for w in core.lower().split() if w in words}
+        if n not in said and (n > 1 or said):
             return False
     df = audit._title_df()
     own = set().union(*[audit._title_tokens(n) for n in own_names if n]) if own_names else set()
     head = _re.split(r"\s*[\[(]|\s+(?:19|20)\d\d\b|\s+\d{3,4}p\b|\s+(?:DVD|BD|BluRay|Blu-ray|WEB)", core.strip(), maxsplit=1, flags=_re.I)[0]
     return not any(audit._word_weight(w, df) >= 1.0 and len(w) > 3 and not _RE_FILM_WORD.fullmatch(w) for w in audit._title_tokens(head) - own)
+
+
+_RE_FILM_OVERRIDABLE = _re.compile(r"unknown is not wanted|unknown movie|unable to (?:identify|parse|find)|movie wasn't requested|wrong movie", _re.I)
+
+
+def _film_override(m, titles, dry=False):
+    """Any version of a film that is missing: Radarr's own search, then 'download anyway' for the first of the releases
+    checked above (_certain_film, best first) that Radarr refused only for the minimum score, a quality it can't read
+    or a name it can't place. -> release title or None"""
+    norm = lambda t: parser.norm_title(t)
+    res = {}
+    for r in http_pool.arr_req("radarr", "GET", f"/api/v3/release?movieId={int(m['id'])}", timeout=240) or []:
+        res.setdefault(norm(r.get("title")), r)
+    for t in titles:
+        r = res.get(norm(t))
+        if not r or not _alive(r) or int(r.get("customFormatScore") or 0) < 0:
+            continue
+        rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+        if any(not (_RE_FILM_OVERRIDABLE.search(x or "") or _RE_CF_MIN.search(x or "")) for x in rej):
+            continue
+        if not dry:
+            q = r.get("quality") or {}
+            if not (q.get("quality") or {}).get("id"):   # no quality in the name: DVD until Radarr reads the file itself
+                q = {"quality": {"id": 2, "name": "DVD"}, "revision": {"version": 1, "real": 0, "isRepack": False}}
+            http_pool.arr_req("radarr", "POST", "/api/v3/release", payload={
+                "guid": r.get("guid"), "indexerId": r.get("indexerId") or 0, "shouldOverride": True, "movieId": int(m["id"]),
+                "quality": q, "languages": r.get("languages") or []}, timeout=60)
+        return r.get("title")
+    return None
 
 
 def _main_words(title):
@@ -2210,8 +2245,8 @@ def _is_the_tv_show(rel_title, m):
         return False
     core = _re.split(r"\s*[\[(]|\s+(?:19|20)\d\d\b|\s+\d{3,4}p\b|\s+(?:DVD|BD|BluRay|WEB)", t, maxsplit=1, flags=_re.I)[0].strip(" -")
     try:
-        from . import animedb
-        tv = [x for x in animedb.lookup_title(core) if str(x.get("type") or "").upper() in ("TV", "ONA")]
+        from . import animedb   # each of its names: '[DB] Mirai Shounen Conan | Future Boy Conan [Dual Audio 10bit BD1080p]'
+        tv = [x for c in _re.split(r"\s+[|/]\s+", core) for x in animedb.lookup_title(c.strip(" -")) if str(x.get("type") or "").upper() in ("TV", "ONA")]
     except Exception:
         return False
     if not tv:
@@ -2320,7 +2355,8 @@ def hunt_radarr(budget, now, report):
         # releases carry every word of the film's own title, the others are left out
         full = [r for r in cands if _main_words(title) and _main_words(title) <= set(parser.norm_title(_re.sub(r"[._]", " ", r["title"])).split())]
         cands = full or cands
-        cands.sort(key=lambda r: _rank(r, seadex), reverse=True)
+        cands.sort(key=lambda r: (not _re.search(r"\bAV1\b", r["title"], _re.I),) + _rank(r, seadex), reverse=True)   # AV1 only when nothing else
+        certain = [r["title"] for r in cands if r.get("_score", 0) >= 0.9 and _certain_film(r["title"], m, own_names, r.get("size"))]
         pushed, why, tries, fallback = None, "nothing found on your indexers", 0, []
         for r in cands:
             if tries >= PUSH_TRIES + (4 if fallback and len(fallback) == tries else 0):
@@ -2358,6 +2394,12 @@ def hunt_radarr(budget, now, report):
                                  and _own_search_ok(r.get("title") or "", m, own_names))
             except Exception as ex:
                 got, why = None, why + f" | next-best search failed: {str(ex)[:80]}"
+            if not got and certain:
+                try:
+                    t = _film_override(m, certain)
+                    got = (t, 0) if t else None
+                except Exception as ex:
+                    why += f" | override failed: {telemetry.redact(ex)[:80]}"
             if got:
                 pushed = got[0]
                 why = f"next best: nothing reaches your minimum score; this release scores {got[1]}. Radarr upgrades it when a better one appears"

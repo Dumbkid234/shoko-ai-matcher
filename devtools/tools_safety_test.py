@@ -393,6 +393,11 @@ for rel, m, own, size, want in (
         ("[R] Shakugan no Shana Movie Extras (BD 720p)", {"title": "Shakugan no Shana", "runtime": 96}, ["Shakugan no Shana"], 9e8, False),
         ("Revival of Evangelion Death (True)^2 + End Of Evangelion DVD", {"title": "Evangelion Death True", "runtime": 73}, ["Revival of Evangelion Death True"], 4e9, False)):
     check("certain film: " + rel[:45], hunter._certain_film(rel, m, own, size), want)
+check("clean film name, AVC", FC("Film.[BDRip.1080p.AVC.FLAC]", "Film", 2019), "Film (2019) 1080p BluRay x264 FLAC")
+check("certain film: an episode", hunter._certain_film("Legend.Of.The.Galactic.Heroes.Seiran.Three.2019.E041080p.WEB.x264.1-U", {"title": "Legend Galactic Heroes Seiran 1", "runtime": 95}, ["Legend of the Galactic Heroes Seiran 1"], 3e9), False)
+hunter.http_pool.arr_req = lambda *a, **k: [{"title": "Film A [720p]", "protocol": "usenet", "rejections": ["Unknown Movie"]}, {"title": "Film B", "protocol": "usenet", "rejections": ["Unknown is not wanted in profile", "Custom Formats  have score 0 below Movie's profile minimum 100"]},
+                                                    {"title": "Film C", "protocol": "usenet", "rejections": ["Release is blocklisted"]}]
+check("film override order", hunter._film_override({"id": 1}, ["Film C", "Film B", "Film A [720p]"], dry=True), "Film B")
 check("instalment between dots", hunter._small_numbers("Tenchi.the.Movie.2.The.Daughter.of.Darkness.1997.BluRay.1080p.TrueHD.5.1.AVC.HYBRID"), {2})
 MDZ = ({"title": "Mo Dao Zu Shi Q (The Founder of Diabolism Q)"}, ["The Founder of Diabolism", "Mo Dao Zu Shi"])
 check("the show, not its Q special", [hunter._only_the_show(r, *MDZ) for r in ("[Erai-raws] Mo Dao Zu Shi 2 - 01 ~ 08 [1080p]", "[X] Mo Dao Zu Shi Q [1080p]")], [True, False])
