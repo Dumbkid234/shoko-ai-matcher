@@ -461,5 +461,57 @@ kn = lambda t: (lambda g: g and (g[0]["id"], g[1]["id"]))(hunter._episode_slot_o
 check("a 'film' that is one OVA episode", [kn("Rurouni.Kenshin.Trust.and.Betrayal.S01E04.The.Cross-Shaped.Wound.1080p.DTS-HD.MA.5.1.AVC.REMUX-FraMeSToR.mkv"), kn("Rurouni.Kenshin.S01E04.Another.Title.1080p.mkv"), kn("Rurouni Kenshin 1080p.mkv")], [(1, 5), None, None])
 check("file minutes", [round(hunter._file_minutes({"mediaInfo": {"runTime": t}})) for t in ("29:02", "1:57:00", "")], [29, 117, 0])
 check("quality from the size", [((hunter._quality_by_size(x) or {}).get("quality") or {}).get("name") for x in ("[D].PV05.[1280x720].mkv", "x 1080p", "x")], ["HDTV-720p", "HDTV-1080p", None])
+# ---- v10.143: code review
+from matcher import adopt
+_sp = [{"id": i, "seasonNumber": 0, "episodeNumber": i, "title": t, "airDate": f"2015-0{i}-01", "runtime": 24} for i, t in ((1, "Beach Trip"), (2, "School Festival"))]
+_sl = lambda d: [e["id"] for e in adopt._slot_by_evidence("[G] Show - S00E02 [BD].mkv", [("Special", 9, "Snow Night Special", d)], 24.2, "Show", _sp) or []]
+check("a special's length needs a date that agrees", [_sl("2019-01-01"), _sl("2015-02-20"), _sl("")], [[], [2], [2]])
+_fr = lambda mid: [{"title": "Film X 1080p", "protocol": "usenet", "mappedMovieId": mid, "rejections": ["Unknown movie"]}]
+_ov = []
+for _mid in (75, 0, 106):
+    hunter._SEARCHED.clear()
+    hunter.http_pool.arr_req = lambda *a, _r=_fr(_mid), **k: _r
+    _ov.append(hunter._film_override({"id": 106, "year": 2019}, ["Film X 1080p"], dry=True))
+check("no override of another film's release", _ov, [None, "Film X 1080p", "Film X 1080p"])
+_root = tempfile.mkdtemp()
+for _d, _age in (("New show", 0), ("Old pack", 3 * 86400)):
+    os.mkdir(os.path.join(_root, _d)); os.utime(os.path.join(_root, _d), (time.time() - _age,) * 2)
+_um = adopt.unmanaged_folders
+adopt.unmanaged_folders = lambda r: [os.path.join(_root, d) for d in os.listdir(_root)] if r == "/anime" else []
+check("a new empty folder stays", (adopt.remove_emptied(), os.listdir(_root)), (1, ["New show"]))
+adopt.unmanaged_folders = _um
+def _boom(*a, **k): raise RuntimeError("timeout")
+_h, _ids = {"episodes": [{"season": 0, "episode": 1, "air_date": "2020-01-01"}]}, [{"series_id": 1, "anidb_id": 7777}]
+engine.http_pool.shoko_req = _boom; engine._refresh_stale_anidb(_h, _ids)
+engine.http_pool.shoko_req = lambda *a, **k: {}
+_r1 = engine._refresh_stale_anidb(_h, _ids)
+with db.db_conn() as c: c.execute("UPDATE anidb_refreshed SET at=at-3700 WHERE anidb_id=7777")
+check("a failed AniDB refresh is tried again after an hour", (_r1, engine._refresh_stale_anidb(_h, _ids), engine._refresh_stale_anidb(_h, _ids)), (False, True, False))
+_fs, hunter._failed_since = hunter._failed_since, lambda k, s: True
+for _t in ("Rel A", "Rel B"):
+    hunter._log("sonarr:ep:4242", "x", int(time.time()), _t, "sent"); _got = hunter._sent_and_failed("sonarr:ep:4242")
+hunter._failed_since = _fs
+check("every failed release is remembered", (_got, hunter._sent_and_failed("sonarr:ep:4243")), ({"Rel A", "Rel B"}, set()))
+# short films: writes recorded, nothing real touched
+db.set_setting("guard_auto", "true"); config.ANIME_RADARR_URL = config.ANIME_RADARR_URL or "http://r"
+_w, _own = [], audit.users_own_file
+audit.users_own_file = lambda *a: False
+def _short(name):
+    _w.clear()
+    hunter._log("radarr:movie:9001", "F", int(time.time()), "F", "sent")
+    def req(app, method, path, **k):
+        if method != "GET":
+            _w.append(method + " " + path); return {}
+        if path == "/api/v3/movie":
+            return [{"id": 9001, "title": "Some Film", "runtime": 100, "movieFile": {"id": 5, "path": "/x", "mediaInfo": {"runTime": "50:00"}}}]
+        if "history/movie" in path:
+            return [{"id": 1, "eventType": "grabbed", "downloadId": "D"}, {"id": 2, "eventType": "downloadFolderImported", "downloadId": "D", "data": {"droppedPath": "/d/" + name}}]
+        return []
+    hunter.http_pool.arr_req = req
+    v = hunter.resolve_short_films()
+    return v[0][1].split(":")[0], [x for x in _w if "moviefile" in x or "failed" in x]
+check("a short film goes only when its name says so", [_short("Some Film (1999) 1080p BluRay.mkv"), _short("Some.Film.S01E04.1080p.mkv")],
+      [("kept", []), ("deleted", ["DELETE /api/v3/moviefile/5", "POST /api/v3/history/failed/1"])])
+audit.users_own_file = _own
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))
