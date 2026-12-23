@@ -347,11 +347,24 @@ def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id
     return r.get("title")
 
 
+_SEARCHED = {}
+
+
+def _interactive(arr, query):
+    """Sonarr/Radarr's own search, kept for 10 minutes: a film's next-best and override look at the same results, and one
+    search asks every indexer (up to 4 minutes)."""
+    k, now = (arr, query), time.time()
+    if k not in _SEARCHED or now - _SEARCHED[k][0] > 600:
+        _SEARCHED.clear()   # only the last one is worth its memory
+        _SEARCHED[k] = (now, http_pool.arr_req(arr, "GET", f"/api/v3/release?{query}", timeout=240) or [])
+    return _SEARCHED[k][1]
+
+
 def _next_best(arr, query, want, season=None):
     """Sonarr/Radarr's own interactive search, then 'download anyway' for the best release refused ONLY for the
     minimum custom-format score (score >= 0). want(r) says whether a result is for the wanted item.
     -> (title, score) or None"""
-    res = http_pool.arr_req(arr, "GET", f"/api/v3/release?{query}", timeout=240) or []
+    res = _interactive(arr, query)
     best = None
     for r in res:
         rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
@@ -2148,7 +2161,7 @@ def _film_override(m, titles, dry=False):
     or a name it can't place. -> release title or None"""
     norm = lambda t: " ".join(parser.norm_title(_re.sub(rf"\b{int(m.get('year') or 0)}\b", " ", t or "")).split())   # some indexers put the year into names
     res = {}
-    for r in http_pool.arr_req("radarr", "GET", f"/api/v3/release?movieId={int(m['id'])}", timeout=240) or []:
+    for r in _interactive("radarr", f"movieId={int(m['id'])}"):
         res.setdefault(norm(r.get("title")), r)
     for t in titles:
         r = res.get(norm(t))
@@ -3846,6 +3859,25 @@ def radarr_grab_movie(download_id):
         return None
 
 
+def _hunter_sent_for(m, rec):
+    """The Hunter sent this very download for this film: its release name was checked then ('Ranma 1/2 Big Trouble in
+    Nekonron, China (1991)'), only the torrent inside is called 'Ranma 1/2 Movie 1 (1991)'. Radarr's grab record has to
+    carry the name the Hunter sent, and the download's own name no other year. -> bool"""
+    try:
+        with db.db_conn() as c:
+            r = c.execute("SELECT pushed_title FROM hunt_log WHERE item_key=? AND pushed_at > ?", (f"radarr:movie:{int(m['id'])}", int(time.time()) - 30 * _DAY)).fetchone()
+        if not r or not r["pushed_title"]:
+            return False
+        sent = parser.norm_title(r["pushed_title"].split("  (released as:")[0])
+        h = http_pool.arr_req("radarr", "GET", f"/api/v3/history/movie?movieId={int(m['id'])}", timeout=30) or []
+        if not any(e.get("eventType") == "grabbed" and e.get("downloadId") == rec.get("downloadId") and parser.norm_title(e.get("sourceTitle") or "") == sent for e in h):
+            return False
+        y = parser.extract_source_year(rec.get("title") or "")
+        return not (y and m.get("year") and abs(int(y) - int(m["year"])) > 1)
+    except Exception:
+        return False
+
+
 def fix_blocked_radarr():
     """Radarr grabs a film by its own search and then refuses it: 'matched to movie by ID, manual import required',
     'unable to parse file'. The movie it was grabbed for is known, so its main video file is imported to it when the
@@ -3892,7 +3924,7 @@ def fix_blocked_radarr():
             if m.get("hasFile"):
                 print(f"[IMPORT] Left for review (Radarr): '{m.get('title')}' already has a file; '{x.get('title')}' is only worth importing if it is an upgrade (Arr Guard lists it)")
                 continue
-            if not (_radarr_file_fits(os.path.basename(v["path"]), m) or _radarr_file_fits(x.get("title") or "", m)):
+            if not (_radarr_file_fits(os.path.basename(v["path"]), m) or _radarr_file_fits(x.get("title") or "", m) or _hunter_sent_for(m, x)):
                 print(f"[IMPORT] Left for review (Radarr): '{x.get('title')}' doesn't clearly name '{m.get('title')}'")
                 continue
             plan.append((v, m))

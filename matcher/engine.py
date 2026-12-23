@@ -216,9 +216,15 @@ def _refresh_stale_anidb(arr_hint, id_verified, cache=None):
     AniDB for months but not in Shoko, so its file could never match. Before the model is asked about a special, the
     show's own entries (4 at most) are read from AniDB again, each at most once in 14 days. -> True when any was"""
     eps = (arr_hint or {}).get("episodes") or []
-    if len(eps) != 1 or eps[0].get("season") != 0:
+    if not eps:
         return False
-    now, did = int(time.time()), False
+    now, did, every = int(time.time()), False, 14 * 86400
+    if eps[0].get("season") != 0 or len(eps) != 1:
+        # a weekly episode is on AniDB a day or two before Shoko looks again ('Dark Machine' 11 of a show Shoko knew 10 of)
+        d = parser.parse_date(eps[0].get("air_date"))
+        if not d or not -3 <= (time.time() - time.mktime(d.timetuple())) / 86400 <= 30:
+            return False
+        every = 20 * 3600
     for s in id_verified[:4]:
         aid = s.get("anidb_id")
         if not aid:
@@ -226,7 +232,7 @@ def _refresh_stale_anidb(arr_hint, id_verified, cache=None):
         with db.db_conn() as c:
             c.execute("CREATE TABLE IF NOT EXISTS anidb_refreshed (anidb_id INTEGER PRIMARY KEY, at INTEGER NOT NULL)")
             r = c.execute("SELECT at FROM anidb_refreshed WHERE anidb_id=?", (int(aid),)).fetchone()
-            if r and now - r[0] < 14 * 86400:
+            if r and now - r[0] < every:
                 continue
             c.execute("INSERT OR REPLACE INTO anidb_refreshed VALUES (?,?)", (int(aid), now))
         try:

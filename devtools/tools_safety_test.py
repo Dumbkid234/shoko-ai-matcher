@@ -433,6 +433,17 @@ rep = {"fallback_left": 0, "sent": [], "missed": [], "searched": [], "errors": [
 hunter._radarr_wanted = lambda: []
 hunter.hunt_radarr(5, 0, rep)
 check("films keep next-best searches", rep["fallback_left"], hunter.FILM_FALLBACKS)
+RA = {"id": 517, "title": "Ranma 1/2 the Movie: Big Trouble in Nekonron, China", "year": 1991}
+hunter._ensure_table()
+hunter._log("radarr:movie:517", "Ranma", int(__import__("time").time()), "Ranma Big Trouble (1991) 1080p  (released as: x)", "sent to Radarr")
+hunter.http_pool.arr_req = lambda *a, **k: [{"eventType": "grabbed", "downloadId": "D1", "sourceTitle": "Ranma Big Trouble (1991) 1080p"}]
+check("the Hunter's own download", [hunter._hunter_sent_for(RA, {"downloadId": d, "title": t}) for d, t in (("D1", "Ranma Movie 1 (1991)"), ("D2", "Ranma Movie 1 (1991)"), ("D1", "Ranma Movie 2 (1994)"))], [True, False, False])
+import datetime as _dt
+calls = []
+engine.http_pool.shoko_req = lambda m, p, **k: calls.append(p)
+_ep = lambda s, days: {"episodes": [{"season": s, "episode": 11, "air_date": (_dt.date.today() - _dt.timedelta(days=days)).isoformat()}]}
+check("new weekly episode refreshes AniDB", (engine._refresh_stale_anidb(_ep(1, 0), [{"series_id": 1, "anidb_id": 18777}]), engine._refresh_stale_anidb(_ep(1, 0), [{"series_id": 1, "anidb_id": 18777}]),
+                                             engine._refresh_stale_anidb(_ep(1, 400), [{"series_id": 1, "anidb_id": 5}])), (True, False, False))
 check("quality from the size", [((hunter._quality_by_size(x) or {}).get("quality") or {}).get("name") for x in ("[D].PV05.[1280x720].mkv", "x 1080p", "x")], ["HDTV-720p", "HDTV-1080p", None])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))
