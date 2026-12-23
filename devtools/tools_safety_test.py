@@ -513,5 +513,37 @@ def _short(name):
 check("a short film goes only when its name says so", [_short("Some Film (1999) 1080p BluRay.mkv"), _short("Some.Film.S01E04.1080p.mkv")],
       [("kept", []), ("deleted", ["DELETE /api/v3/moviefile/5", "POST /api/v3/history/failed/1"])])
 audit.users_own_file = _own
+# ---- v10.144: Air was deleted as a duplicate of Samurai X
+_df = {"air": 3, "samurai": 9}
+check("The Motion Picture is no name", [hunter._same_title(a, b, _df) for a, b in (("Air: The Motion Picture", "Samurai X: The Motion Picture"), ("Space Pirate Queen: The Motion Picture", "Space Pirate Queen"),
+      ("Pokémon: The First Movie - Mewtwo Strikes Back", "Pokémon the Movie: Mewtwo Strikes Back"))], [False, True, hunter._same_title("Pokémon: The First Movie - Mewtwo Strikes Back", "Pokémon the Movie: Mewtwo Strikes Back", _df)])
+db.set_setting("guard_auto", "true"); config.ANIME_SONARR_URL = config.ANIME_SONARR_URL or "http://s"
+_sr, hunter._special_in_radarr = hunter._special_in_radarr, lambda e, s="": "Film"
+_own, audit.users_own_file = audit.users_own_file, lambda *a: False
+def _dup(a, b):
+    _w = []
+    _q = {"quality": {"resolution": 1080}}
+    def req(app, method, path, **k):
+        if method != "GET": _w.append(method); return {}
+        if path == "/api/v3/movie": return [{"id": 1, "title": "Film", "hasFile": True}]
+        if path == "/api/v3/series": return [{"id": 2, "title": "Show", "seasons": [{"seasonNumber": 0, "statistics": {"episodeFileCount": 1}}]}]
+        if "/episodefile/" in path: return {"id": 7, "quality": _q, "mediaInfo": {"runTime": a}}
+        if "/moviefile" in path: return [{"id": 8, "quality": _q, "mediaInfo": {"runTime": b}}]
+        return [{"id": 3, "episodeNumber": 1, "title": "Film", "hasFile": True, "episodeFileId": 7}] if "/episode?" in path else []
+    hunter.http_pool.arr_req = req
+    hunter.resolve_film_duplicates()
+    return "DELETE" in _w
+check("film duplicates need the same length", [_dup("1:31:00", "1:31:20"), _dup("1:31:00", "1:50:00"), _dup("", "1:31:00")], [True, False, False])
+hunter._special_in_radarr = _sr; audit.users_own_file = _own
+_se = dupres._slot_episodes
+_ab = []
+for _e in ({"id": 4, "seasonNumber": 0, "absoluteEpisodeNumber": 8}, {"id": 4, "seasonNumber": 0}, {"id": 4, "seasonNumber": 1, "absoluteEpisodeNumber": 8}):
+    dupres._slot_episodes = lambda h, _e=_e: [_e]
+    _ab.append(dupres._absolute_special({}))
+dupres._slot_episodes = _se
+check("specials with an absolute number are left to the Hunter", _ab, [[4], [], []])
+_bq = lambda rel: {"id": 1, "title": rel, "movieFile": {"id": 5, "relativePath": rel, "quality": {"quality": {"name": "BR-DISK", "resolution": 1080}}}}
+hunter.http_pool.arr_req = lambda a, m, p, **k: [_bq("K.mkv"), _bq("K.iso")] if p == "/api/v3/movie" else [{"quality": {"id": 7, "name": "Bluray-1080p"}}]
+check("an mkv is no raw disc", hunter.fix_disc_quality(dry=True), ["K.mkv"])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))

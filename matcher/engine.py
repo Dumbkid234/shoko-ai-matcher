@@ -1584,7 +1584,8 @@ def scheduler_loop():
                         lambda: (True, f"Removed {_h3.resolve_cross_app_duplicates()} identical and "
                                        f"{sum(1 for _, v in _h3.resolve_film_duplicates() if v.startswith('Radarr keeps'))} lesser Sonarr copies of films Radarr has, "
                                        f"{sum(1 for _, v in _h3.resolve_series_duplicates() if v.endswith('keeps it'))} specials that their own series has, "
-                                       f"{sum(1 for _, v in _h3.resolve_short_films() if v.startswith(('moves', 'deleted')))} films that were only an episode"))
+                                       f"{sum(1 for _, v in _h3.resolve_short_films() if v.startswith(('moves', 'deleted')))} films that were only an episode, "
+                                       f"{len(_h3.fix_disc_quality())} film qualities corrected"))
             from . import adopt as _adopt
             jobs.submit("adopt_auto", "Adopt hand-added folders into Sonarr/Radarr (weekly)", _adopt.auto_adopt)
             from . import maintenance as _maint
