@@ -211,6 +211,17 @@ def _in_wrong_slot(shoko_ep_id, h):
         return False
 
 
+def _absolute_special(h):
+    """The slot is a special that TVDB gives an absolute number (One-Punch Man S00E04 is number 8). Sonarr's own search then
+    takes every 'One Punch Man - 08' for it, so searching it again or marking the release failed (which searches too)
+    fetched regular episode 8 three times in two hours. The Hunter looks for it by its title. -> [episode ids] or []"""
+    try:
+        eps = _slot_episodes(h)
+    except Exception:
+        return []
+    return [int(e["id"]) for e in eps] if len(eps) == 1 and int(eps[0].get("seasonNumber") or 0) == 0 and eps[0].get("absoluteEpisodeNumber") else []
+
+
 def _slot_refilled(rel):
     """This Sonarr slot (same folder, same SxxEyy) already had a file deleted twice in the last 7 days. -> bool"""
     m = re.search(r"\bS(\d{2})E(\d{2,4})\b", os.path.basename(rel or ""))
@@ -304,11 +315,16 @@ def shoko_release_pass(dry=False):
                         # searching again only repeats it, so the slot goes off and stays for you to decide
                         wrong = False
                         lines.append(f"{s['SeriesTitle']}: Sonarr filed the same wrong episode into this slot again; slot unmonitored, not searched")
-                    if not dry:
+                    by_hunter = _absolute_special(h) if wrong else []
+                    if not dry and by_hunter:
+                        audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False)
+                        http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": by_hunter, "monitored": True}, timeout=15)
+                    elif not dry:
                         audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=wrong, blocklist=wrong, unmonitor=not wrong)
                     removed += 1
                     lines.append(f"{s['SeriesTitle']}: removed the second copy {name[:80]} in Sonarr (kept {os.path.basename(k.get('AbsolutePath') or '')[:60]}); "
-                                 + ("it sat in another episode's slot: blocklisted, slot searched again" if wrong else "slot unmonitored"))
+                                 + ("it sat in a special's slot by its number: the Hunter looks for the special by title" if by_hunter else
+                                    "it sat in another episode's slot: blocklisted, slot searched again" if wrong else "slot unmonitored"))
                 else:
                     left += 1
                     lines.append(f"{s['SeriesTitle']}: left for you: {name[:80]}")

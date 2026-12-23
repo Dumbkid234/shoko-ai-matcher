@@ -531,7 +531,9 @@ def _numbers(t):
 def _same_title(a, b, df):
     """Two titles name the same work: their distinctive words agree (no rare word on only one side) and so do their
     numbers ('Part 1' is not 'Part 3', 'Konoha Who Leapt' is not 'The Girl Who Leapt')."""
-    wa, wb = audit._title_tokens(a), audit._title_tokens(b)
+    # 'motion' and 'picture' are in no series title, so they counted as rare words: 'Air: The Motion Picture' was taken
+    # for 'Samurai X: The Motion Picture' and deleted as its duplicate
+    wa, wb = audit._title_tokens(a) - _GENERIC_TITLE, audit._title_tokens(b) - _GENERIC_TITLE
     if len(wa) < 2 or len(wb) < 2 or _numbers(a) != _numbers(b):
         return False
     if any(audit._word_weight(t, df) >= 1.0 for t in wa ^ wb):
@@ -540,7 +542,8 @@ def _same_title(a, b, df):
     return shared / max(sum(audit._word_weight(t, df) for t in wa), sum(audit._word_weight(t, df) for t in wb)) >= 0.8
 
 
-_GENERIC_FILM = {"the", "movie", "film", "gekijouban", "gekijoban", "theatrical", "version", "and"}
+_GENERIC_FILM = {"the", "movie", "film", "gekijouban", "gekijoban", "theatrical", "version", "and", "motion", "picture", "feature"}
+_GENERIC_TITLE = {"motion", "picture", "film", "films", "theatrical", "version", "gekijouban", "gekijoban", "feature"}
 
 
 def _franchise_same(ep_title, show_title, radarr_title):
@@ -553,6 +556,9 @@ def _franchise_same(ep_title, show_title, radarr_title):
     rw = _stem_tokens(radarr_title)
     if not (rw & show):
         return False
+    if (all(_re.search(r"motion picture", t or "", _re.I) for t in (ep_title, radarr_title)) and _stem_tokens(ep_title) & show - _GENERIC_FILM
+            and not (_stem_tokens(ep_title) | rw) - show - _GENERIC_FILM and rw & show - _GENERIC_FILM and _numbers(ep_title) == _numbers(radarr_title)):
+        return True   # 'Nadia: The Motion Picture' of the show 'Nadia: The Secret of Blue Water', nothing else named on either side
     ew = _stem_tokens(ep_title) - show - _GENERIC_FILM
     rw = rw - show - _GENERIC_FILM
     if len(ew) < 2 or ew != rw:
@@ -3461,6 +3467,10 @@ def resolve_film_duplicates(dry=False):
             s_res = int(((ef.get("quality") or {}).get("quality") or {}).get("resolution") or 0)
             r_res = int(((mf.get("quality") or {}).get("quality") or {}).get("resolution") or 0)
             label = f"{s.get('title')} S00E{int(e['episodeNumber']):02d} '{e.get('title')}' vs Radarr '{t}'"
+            s_min, r_min = _file_minutes(ef), _file_minutes(mf)
+            if not s_min or not r_min or abs(s_min - r_min) > max(3, 0.05 * r_min):
+                out.append((label, f"both kept: not the same length ({s_min:.0f} and {r_min:.0f} min), so perhaps not the same film"))
+                continue   # a name alone never deletes a file
             if r_cf >= s_cf and r_res >= s_res:
                 out.append((label, f"Radarr keeps it (score {r_cf} vs {s_cf}, {r_res}p vs {s_res}p)"))
                 if not dry:
@@ -3598,6 +3608,28 @@ def resolve_short_films(dry=False):
             config.diag_log("FILMS", f"{label}: {out[-1][1]}")
         except Exception as ex:
             print(f"[WARN] Short film {m.get('title')}: {str(ex)[:140]}")
+    return out
+
+
+def fix_disc_quality(dry=False):
+    """Radarr reads '(BD 1080p HEVC FLAC)' as a raw disc (BR-DISK: Kinmoza! Pretty Days, a 1 GB mkv), a quality of its own
+    that upgrades never replace. A single video file is never a disc: it becomes Bluray of its size. -> [title]"""
+    if not config.ANIME_RADARR_URL:
+        return []
+    out, defs = [], None
+    for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or []:
+        f = m.get("movieFile") or {}
+        q = (f.get("quality") or {}).get("quality") or {}
+        if q.get("name") != "BR-DISK" or not str(f.get("relativePath") or "").lower().endswith((".mkv", ".mp4", ".avi")):
+            continue
+        want = f"Bluray-{int(q.get('resolution') or 1080)}p"
+        defs = defs or {(d.get("quality") or {}).get("name"): d["quality"] for d in http_pool.arr_req("radarr", "GET", "/api/v3/qualitydefinition", timeout=30) or []}
+        if want not in defs:
+            continue
+        out.append(m.get("title"))
+        if not dry:
+            http_pool.arr_req("radarr", "PUT", "/api/v3/moviefile/editor", payload={"movieFileIds": [int(f["id"])], "quality": dict(f["quality"], quality=defs[want])}, timeout=60)
+            config.diag_log("FILMS", f"{m.get('title')}: quality BR-DISK corrected to {want}")
     return out
 
 
@@ -4031,7 +4063,12 @@ def fix_blocked_radarr():
                     done += 1
             continue
         mains = [v for v in vids if int(v.get("size") or 0) > 0.3 * int(vids[0].get("size") or 1)]
-        quality = lambda v: v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
+        def quality(v):
+            for c in (v.get("quality"), x.get("quality")):
+                if ((c or {}).get("quality") or {}).get("id"):
+                    return c
+            # no quality anywhere in the names ('[To-Y_RC]_BB_Fish_[221e2bc5].mp4'): by its size, else DVD, as when it was sent
+            return _quality_by_size(os.path.basename(str(v.get("path") or ""))) or {"quality": {"id": 2, "name": "DVD"}, "revision": {"version": 1, "real": 0, "isRepack": False}}
         plan = []
         if len(mains) == 1:
             v = mains[0]
