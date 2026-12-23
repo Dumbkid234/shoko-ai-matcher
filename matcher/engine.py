@@ -211,6 +211,14 @@ def _check_runtime_flag(mi, ep_dur_min):
     return ""
 
 
+def _unmatched_to_retry(hours=20):
+    """Pending files nothing was found for, decided 20+ hours ago: tried again once a day, because AniDB gets a new weekly
+    episode a day or two after it aired ('Dark Machine' 11 waited for a click). -> {file_id}"""
+    with db.db_conn() as c:
+        return {int(r[0]) for r in c.execute("SELECT file_id FROM proposals WHERE status='pending' AND COALESCE(episode_ids_json,'[]') IN ('','[]') "
+                                             "AND episode_id IS NULL AND updated_at < datetime('now', ?) ORDER BY updated_at LIMIT 10", (f"-{int(hours)} hours",))}
+
+
 def _refresh_stale_anidb(arr_hint, id_verified, cache=None):
     """Shoko keeps the AniDB page it read when the show was added: Aldnoah.Zero's 2025 special 'Fragment of Rain' was on
     AniDB for months but not in Shoko, so its file could never match. Before the model is asked about a special, the
@@ -1392,7 +1400,7 @@ def run_scan(force_rescan_pending=False):
             existing = {r["file_id"]: r["status"] for r in c.execute("SELECT file_id, status FROM proposals")}
             dumped_ids = {r["file_id"] for r in c.execute("SELECT file_id FROM avdump_log")}
 
-        stale_dups = _stale_duplicate_proposals()
+        stale_dups = set(_stale_duplicate_proposals()) | _unmatched_to_retry()
         # New matching logic: pending proposals were decided by an older version and nobody has reviewed them yet,
         # so decide them again once (v10.37 found 8 files still waiting on v10.34 proposals the new rules settle).
         logic_ver = db.get_setting("pending_logic_version", "")

@@ -450,6 +450,11 @@ engine.http_pool.shoko_req = lambda m, p, **k: calls.append(p)
 _ep = lambda s, days: {"episodes": [{"season": s, "episode": 11, "air_date": (_dt.date.today() - _dt.timedelta(days=days)).isoformat()}]}
 check("new weekly episode refreshes AniDB", (engine._refresh_stale_anidb(_ep(1, 0), [{"series_id": 1, "anidb_id": 18777}]), engine._refresh_stale_anidb(_ep(1, 0), [{"series_id": 1, "anidb_id": 18777}]),
                                              engine._refresh_stale_anidb(_ep(1, 400), [{"series_id": 1, "anidb_id": 5}])), (True, False, False))
+db.init_db() if hasattr(db, "init_db") else None
+with db.db_conn() as c:
+    for i, ids, ep, age in ((901, "[]", None, "-30 hours"), (902, "[]", None, "-2 hours"), (903, "[5]", 5, "-30 hours")):
+        c.execute("INSERT INTO proposals (file_id, rel_path, filename, status, episode_ids_json, episode_id, updated_at) VALUES (?,?,?,'pending',?,?,datetime('now',?))", (i, "a", "a", ids, ep, age))
+check("unmatched files are tried again daily", engine._unmatched_to_retry(), {901})
 check("quality from the size", [((hunter._quality_by_size(x) or {}).get("quality") or {}).get("name") for x in ("[D].PV05.[1280x720].mkv", "x 1080p", "x")], ["HDTV-720p", "HDTV-1080p", None])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))
