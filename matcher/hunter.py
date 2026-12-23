@@ -3633,6 +3633,15 @@ def fix_disc_quality(dry=False):
     return out
 
 
+def _radarr_quality(q):
+    """Sonarr's quality in Radarr's terms: the names differ for remuxes and the source for web ('web' is Radarr's 'webdl'),
+    and Radarr refuses the whole import otherwise (Air: The Motion Picture, HTTP 500)."""
+    name = str(((q or {}).get("quality") or {}).get("name") or "")
+    want = {"Bluray-1080p Remux": "Remux-1080p", "Bluray-2160p Remux": "Remux-2160p"}.get(name, name)
+    d = next((x["quality"] for x in http_pool.arr_req("radarr", "GET", "/api/v3/qualitydefinition", timeout=30) or [] if (x.get("quality") or {}).get("name") == want), None)
+    return {"quality": d or {"id": 2, "name": "DVD"}, "revision": (q or {}).get("revision") or {"version": 1, "real": 0, "isRepack": False}}
+
+
 def _sonarr_quality(f):
     """Radarr's quality of a file in Sonarr's terms (their ids differ: Radarr's Remux-1080p is Sonarr's Bluray-1080p Remux)."""
     name = str((((f or {}).get("quality") or {}).get("quality") or {}).get("name") or "")
@@ -3734,6 +3743,7 @@ def _film_download_to_radarr(x, dl, ep, title):
         v = vids[0]
         torrent = str(x.get("protocol") or "").lower() == "torrent"
         qual = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
+        qual = _radarr_quality(qual)
         http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={
             "name": "ManualImport", "importMode": "copy" if torrent else "move",
             "files": [{"path": v["path"], "movieId": int(mv["id"]), "quality": qual, "languages": v.get("languages") or x.get("languages") or [],
