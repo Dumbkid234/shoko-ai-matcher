@@ -547,5 +547,7 @@ hunter.http_pool.arr_req = lambda a, m, p, **k: [_bq("K.mkv"), _bq("K.iso")] if 
 check("an mkv is no raw disc", hunter.fix_disc_quality(dry=True), ["K.mkv"])
 check("the show's own Motion Picture", [hunter._franchise_same(a, b, c) for a, b, c in (("Nadia: The Motion Picture", "Nadia: The Secret of Blue Water", "Nadia: The Secret of Blue Water - The Motion Picture"),
       ("Air: The Motion Picture", "Air", "Samurai X: The Motion Picture"), ("Air: The Motion Picture", "Air", "Air Gear: The Motion Picture"))], [True, False, False])
+hunter.http_pool.arr_req = lambda *a, **k: [{"quality": {"id": 3, "name": "WEBDL-1080p", "source": "webdl"}}, {"quality": {"id": 30, "name": "Remux-1080p", "source": "bluray"}}]
+check("Sonarr's quality for Radarr", [hunter._radarr_quality({"quality": {"name": n, "source": "web"}})["quality"]["id"] for n in ("WEBDL-1080p", "Bluray-1080p Remux", "?")], [3, 30, 2])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))
