@@ -3714,7 +3714,7 @@ def fix_blocked_imports():
                     done += 1
             continue   # several main files: a pack, not one episode
         v = mains[0]
-        if _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]):
+        if _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]) and not _numbered_pv_special(v.get("path"), ep):
             continue   # an opening/ending video or preview is never the special
         # an unparsable name gives no quality, and Sonarr's renamer crashes without one: use the grabbed release's
         quality = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
@@ -3729,6 +3729,14 @@ def fix_blocked_imports():
         config.diag_log("IMPORT", f"Imported {os.path.basename(v['path'])} to the episode it was grabbed for ({title})")
         done += 1
     return done
+
+
+def _numbered_pv_special(path, ep):
+    """'[Doremi].Love.Live!.PV05.Wonderful.Rush' is the special 'Wonderful Rush' itself, not a trailer: a numbered PV whose
+    name carries the special's whole title (2+ words). -> bool"""
+    norm = lambda t: parser.norm_title(_re.sub(r"[._]", " ", str(t or ""))).split()
+    name, want = norm(os.path.basename(str(path or ""))), norm(ep.get("title"))
+    return len(want) >= 2 and any(_re.fullmatch(r"pv\d+", w) for w in name) and " ".join(want) in " ".join(name)
 
 
 def _quality_by_size(name):
