@@ -46,13 +46,19 @@ def _prowlarr_search(query, movie=False):
 
 def _sent_and_failed(key):
     """The release sent last for this item, under its own name, when its download failed: Sonarr's blocklist knows only
-    the clean name it was sent under and takes it again ('Repair failed, 957 blocks short', twice in 4 hours). -> set"""
+    the clean name it was sent under and takes it again ('Repair failed, 957 blocks short', twice in 4 hours). All of
+    the last 60 days are remembered: with only the last one, two broken releases took turns. -> set"""
+    now = int(time.time())
     with db.db_conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS hunt_failed (item_key TEXT, title TEXT, at INTEGER NOT NULL, PRIMARY KEY (item_key, title))")
         r = c.execute("SELECT pushed_title, pushed_at FROM hunt_log WHERE item_key=?", (key,)).fetchone()
-    if not r or not r["pushed_title"] or not r["pushed_at"] or not _failed_since(key, int(r["pushed_at"])):
-        return set()
-    m = _re.search(r"\(released as: (.*)\)$", r["pushed_title"])
-    return {r["pushed_title"].split("  (released as:")[0]} | ({m.group(1)} if m else set())
+    if r and r["pushed_title"] and r["pushed_at"] and _failed_since(key, int(r["pushed_at"])):
+        m = _re.search(r"\(released as: (.*)\)$", r["pushed_title"])
+        names = {r["pushed_title"].split("  (released as:")[0]} | ({m.group(1)} if m else set())
+        with db.db_conn() as c:
+            c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,?)", [(key, t, now) for t in names])
+    with db.db_conn() as c:
+        return {x[0] for x in c.execute("SELECT title FROM hunt_failed WHERE item_key=? AND at > ?", (key, now - 60 * _DAY))}
 
 
 def _failed_since(key, since):
@@ -2180,6 +2186,8 @@ def _film_override(m, titles, dry=False):
         r = res.get(norm(t))
         if not r or not _alive(r) or int(r.get("customFormatScore") or 0) < 0:
             continue
+        if int(r.get("mappedMovieId") or 0) not in (0, int(m["id"])):
+            continue   # Radarr knows the name, as another film of yours
         rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
         if any(not (_RE_FILM_OVERRIDABLE.search(x or "") or _RE_CF_MIN.search(x or "")) for x in rej):
             continue
@@ -3560,24 +3568,33 @@ def resolve_short_films(dry=False):
             slot = _episode_slot_of(name, sonarr_all, lambda x: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(x['id'])}", timeout=60) or [])
             where = f"{slot[0]['title']} S00E{int(slot[1]['episodeNumber']):02d} '{slot[1].get('title')}'" if slot else None
             label = f"{m.get('title')} ({mins:.0f} of {rt} min): {name[:90]}"
+            if not slot and not _re.search(r"S\d{1,2}[ ._]?E\d{1,3}|\b(?:E|EP|Episode|Act|Part|OVA)[ ._-]?\d{1,2}\b|\s-\s\d{1,2}(?:v\d)?\b|\b(?:sample|trailer|extras?|bonus)\b", name, _re.I):
+                out.append((label, "kept: only its length says it isn't the film, and TMDB's length can be wrong"))
+                continue
             out.append((label, f"moves to {where}" if where else "deleted"))
             if dry:
                 continue
-            audit._record_delete("radarr", int(f["id"]), None, f"{label}: not the film" + (f", moved to {where}" if where else ""))
-            http_pool.arr_req("radarr", "POST", f"/api/v3/history/failed/{int(grab['id'])}", payload={}, timeout=60)   # blocklisted
+            gone = lambda: audit._record_delete("radarr", int(f["id"]), None, f"{label}: not the film" + (f", moved to {where}" if where else ""))
             if slot:
+                from . import adopt
                 stage = os.path.join("/anime", "_adopt")
                 os.makedirs(stage, exist_ok=True)
                 dst = os.path.join(stage, name if name.lower().endswith(_VIDEO) else name + ".mkv")
                 if os.path.exists(dst):
+                    out[-1] = (label, "waits: a file of that name is still in /anime/_adopt")
                     continue
+                gone()
                 shutil.move(f["path"], dst)
+                adopt._media_owner(stage, dst)   # Sonarr moves it out as the media user
                 http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "move", "files": [{
                     "path": dst, "seriesId": int(slot[0]["id"]), "episodeIds": [int(slot[1]["id"])], "quality": _sonarr_quality(f),
                     "languages": f.get("languages") or [], "releaseGroup": f.get("releaseGroup") or "", "indexerFlags": 0}]}, timeout=60)
                 http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "RefreshMovie", "movieIds": [int(m["id"])]}, timeout=60)
             else:
+                gone()
                 http_pool.arr_req("radarr", "DELETE", f"/api/v3/moviefile/{int(f['id'])}", timeout=120)
+            # blocklisted last: a move or delete that failed is tried again without marking the release over and over
+            http_pool.arr_req("radarr", "POST", f"/api/v3/history/failed/{int(grab['id'])}", payload={}, timeout=60)
             config.diag_log("FILMS", f"{label}: {out[-1][1]}")
         except Exception as ex:
             print(f"[WARN] Short film {m.get('title')}: {str(ex)[:140]}")

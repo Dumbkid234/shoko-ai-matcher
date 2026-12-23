@@ -16,6 +16,7 @@ import collections
 import os
 import re
 import shutil
+import time
 import unicodedata
 import urllib.parse
 
@@ -114,6 +115,12 @@ def _slot_by_evidence(name, metas, minutes, show_title, eps):
         rt = float(e.get("runtime") or 0)
         return bool(rt and minutes and abs(rt - minutes) <= max(1.5, 0.25 * minutes))
 
+    def near(e):
+        # length alone says little (every special of a show runs 24 minutes): the dates may not contradict it
+        d = parser.parse_date(e.get("airDate"))
+        ds = [x for x in (parser.parse_date(y) for y in dates) if x]
+        return not d or not ds or any(abs((d - x).days) <= 60 for x in ds)
+
     def same_title(m, e):
         a, b = norm(m[2]), norm(e.get("title"))
         if not a or not b or re.fullmatch(r"\d*|ova|movie|tv special|special|web|complete movie|episode s?\d+", a):
@@ -129,7 +136,7 @@ def _slot_by_evidence(name, metas, minutes, show_title, eps):
     hit = _RE_SLOT.search(name)
     if hit and int(hit.group(1)) == 0:
         e = by.get((0, int(hit.group(2))))
-        ok = e and (any(same_title(m, e) or parser.titles_genuinely_match(m[2], e.get("title")) for m in metas) or str(e.get("airDate") or "") in dates or same_len(e)
+        ok = e and (any(same_title(m, e) or parser.titles_genuinely_match(m[2], e.get("title")) for m in metas) or str(e.get("airDate") or "") in dates or (same_len(e) and near(e))
                     or (len(norm(e.get("title"))) >= 8 and norm(e.get("title")) in text) or words_in_name(e))
         return [e] if ok else None
     if not metas or any(m[0] not in ("Episode", "Special", "Other") for m in metas):
@@ -187,12 +194,15 @@ def _true_quality(app, name, quality):
 
 
 def remove_emptied():
-    """Folders of hand-added packs whose files were all moved out: rmdir only takes truly empty ones."""
+    """Folders of hand-added packs whose files were all moved out: rmdir only takes truly empty ones, and only those
+    untouched for a day (a folder you just made is waiting for its files)."""
     n = 0
     for root in ("/anime", "/Anime Movies"):
         for d in unmanaged_folders(root):
             for p, _, _ in os.walk(os.path.join(root, d), topdown=False):
                 try:
+                    if time.time() - os.path.getmtime(p) < 86400:
+                        continue
                     os.rmdir(p)
                     n += 1
                 except OSError:

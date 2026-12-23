@@ -251,6 +251,8 @@ def _refresh_stale_anidb(arr_hint, id_verified, cache=None):
                 cache.invalidate_anidb(aid)
         except Exception as ex:
             print(f"[WARN] AniDB refresh #{aid}: {str(ex)[:120]}")
+            with db.db_conn() as c:   # it wasn't read: again in an hour, not in 14 days
+                c.execute("UPDATE anidb_refreshed SET at=? WHERE anidb_id=?", (now - every + 3600, int(aid)))
     return did
 
 
@@ -1582,7 +1584,7 @@ def scheduler_loop():
                         lambda: (True, f"Removed {_h3.resolve_cross_app_duplicates()} identical and "
                                        f"{sum(1 for _, v in _h3.resolve_film_duplicates() if v.startswith('Radarr keeps'))} lesser Sonarr copies of films Radarr has, "
                                        f"{sum(1 for _, v in _h3.resolve_series_duplicates() if v.endswith('keeps it'))} specials that their own series has, "
-                                       f"{len(_h3.resolve_short_films())} films that were only an episode"))
+                                       f"{sum(1 for _, v in _h3.resolve_short_films() if v.startswith(('moves', 'deleted')))} films that were only an episode"))
             from . import adopt as _adopt
             jobs.submit("adopt_auto", "Adopt hand-added folders into Sonarr/Radarr (weekly)", _adopt.auto_adopt)
             from . import maintenance as _maint
