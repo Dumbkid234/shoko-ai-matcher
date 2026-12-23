@@ -347,6 +347,18 @@ def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id
     return r.get("title")
 
 
+def _radarr_result_fits(r, m, own_names):
+    """A result of Radarr's own search is for this film: Radarr maps it to it ('mappedMovieId'; 'movieId' is always empty
+    there, so 'My Hero Academia: Heroes Rising' was taken for the 3-minute 'All Might Rising'), its words do, and no
+    release far too big for the length (1 GB + 0.8 GB a minute). -> bool"""
+    t = r.get("title") or ""
+    if int(r.get("mappedMovieId") or 0) != int(m["id"]) or _movie_title_ok(t, m, own_names) <= 0:
+        return False
+    if int(m.get("runtime") or 0) and int(r.get("size") or 0) > 1e9 + 0.8e9 * int(m["runtime"]):
+        return False
+    return _own_search_ok(t, m, own_names)
+
+
 _SEARCHED = {}
 
 
@@ -2422,8 +2434,7 @@ def hunt_radarr(budget, now, report):
                 and not _language_gated("radarr", m.get("qualityProfileId"))):
             report["fallback_left"] -= 1
             try:
-                got = _next_best("radarr", f"movieId={m['id']}", lambda r: int(r.get("movieId") or m["id"]) == int(m["id"])
-                                 and _own_search_ok(r.get("title") or "", m, own_names))
+                got = _next_best("radarr", f"movieId={m['id']}", lambda r: _radarr_result_fits(r, m, own_names))
             except Exception as ex:
                 got, why = None, why + f" | next-best search failed: {str(ex)[:80]}"
             if not got and certain:
