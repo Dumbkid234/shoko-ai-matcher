@@ -429,6 +429,10 @@ hunter.config.ttl_cached = lambda k, ttl, f: [{"id": 9, "title": "Aria: The Avve
 check("film that is an OVA series", hunter._film_is_a_series({"title": "Aria the Avvenire", "runtime": 63}), "Aria: The Avvenire")
 check("film named like its TV show", hunter._film_is_a_series({"title": "Future Boy Conan", "runtime": 123}), None)
 check("numbered PV that is the special", [hunter._numbered_pv_special("/d/[Doremi].Love.Live!.PV05.Wonderful.Rush.[1280x720].mkv", {"title": t}) for t in ("Wonderful Rush", "Snow Halation")], [True, False])
+rep = {"fallback_left": 0, "sent": [], "missed": [], "searched": [], "errors": []}
+hunter._radarr_wanted = lambda: []
+hunter.hunt_radarr(5, 0, rep)
+check("films keep next-best searches", rep["fallback_left"], hunter.FILM_FALLBACKS)
 check("quality from the size", [((hunter._quality_by_size(x) or {}).get("quality") or {}).get("name") for x in ("[D].PV05.[1280x720].mkv", "x 1080p", "x")], ["HDTV-720p", "HDTV-1080p", None])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))

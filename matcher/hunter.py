@@ -2306,7 +2306,11 @@ def _own_search_ok(t, m, own_names):
     return not _RE_SERIES_MARK.search(_re.sub(r"\b(19|20)\d\d\b", " ", bare)) and _film_release_ok(bare, m, own_names)
 
 
+FILM_FALLBACKS = 10           # next-best searches kept for films: the shows go first and used up all 24 of a run
+
+
 def hunt_radarr(budget, now, report):
+    report["fallback_left"] = max(int(report.get("fallback_left") or 0), FILM_FALLBACKS)
     queued = set()
     try:
         q = http_pool.arr_req("radarr", "GET", "/api/v3/queue?pageSize=1000", timeout=60) or {}
