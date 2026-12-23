@@ -433,6 +433,12 @@ rep = {"fallback_left": 0, "sent": [], "missed": [], "searched": [], "errors": [
 hunter._radarr_wanted = lambda: []
 hunter.hunt_radarr(5, 0, rep)
 check("films keep next-best searches", rep["fallback_left"], hunter.FILM_FALLBACKS)
+hunter._own_search_ok = lambda *a: True
+hunter._movie_title_ok = lambda t, m, o: 0.0 if "Heroes" in t else 1.0
+MR = {"id": 106, "title": "My Hero Academia: All Might Rising", "runtime": 3}
+check("Radarr's result for another film", [hunter._radarr_result_fits(x, MR, []) for x in (
+    {"title": "All Might Rising", "mappedMovieId": 75, "size": 1e8}, {"title": "My.Hero.Academia.Heroes.Rising.2019", "mappedMovieId": 106, "size": 1e8},
+    {"title": "All Might Rising", "mappedMovieId": 106, "size": 17e9}, {"title": "All Might Rising", "mappedMovieId": 106, "size": 4e8})], [False, False, False, True])
 RA = {"id": 517, "title": "Ranma 1/2 the Movie: Big Trouble in Nekonron, China", "year": 1991}
 hunter._ensure_table()
 hunter._log("radarr:movie:517", "Ranma", int(__import__("time").time()), "Ranma Big Trouble (1991) 1080p  (released as: x)", "sent to Radarr")
