@@ -1566,7 +1566,8 @@ def scheduler_loop():
             jobs.submit("tmdb_links", "Link series missing a TMDB link", _tl.run)
             jobs.submit("dupes_xapp", "Remove Sonarr copies of Radarr films (same file)",
                         lambda: (True, f"Removed {_h3.resolve_cross_app_duplicates()} identical and "
-                                       f"{sum(1 for _, v in _h3.resolve_film_duplicates() if v.startswith('Radarr keeps'))} lesser Sonarr copies of films Radarr has"))
+                                       f"{sum(1 for _, v in _h3.resolve_film_duplicates() if v.startswith('Radarr keeps'))} lesser Sonarr copies of films Radarr has, "
+                                       f"{sum(1 for _, v in _h3.resolve_series_duplicates() if v.endswith('keeps it'))} specials that their own series has"))
             from . import adopt as _adopt
             jobs.submit("adopt_auto", "Adopt hand-added folders into Sonarr/Radarr (weekly)", _adopt.auto_adopt)
             from . import maintenance as _maint

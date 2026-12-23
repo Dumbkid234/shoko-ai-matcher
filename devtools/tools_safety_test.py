@@ -413,5 +413,21 @@ GR = {"title": "Grisaia: Phantom Trigger - 03. Stargazer"}
 hunter.config.ttl_cached = lambda k, ttl, f: [{"id": 9, "title": "Grisaia: Phantom Trigger"}] if k == "sonarr_series_list" else [{"title": "Stargazer", "hasFile": True}]
 check("episode of its own series", hunter._special_in_other_series(GR, 1, "The Fruit of Grisaia"), "Grisaia: Phantom Trigger")
 check("another title", hunter._special_in_other_series({"title": "Grisaia: Phantom Trigger - 04. Sunrise"}, 1, "The Fruit of Grisaia"), None)
+RU = {"title": "Thus Spoke Kishibe Rohan #9: The Run"}
+hunter.config.ttl_cached = lambda k, ttl, f: [{"id": 9, "title": "Thus Spoke Kishibe Rohan"}] if k == "sonarr_series_list" else [{"title": "Episode 9: The Run", "hasFile": True}]
+check("'Episode 9: The Run'", hunter._special_in_other_series(RU, 1, "JoJo's Bizarre Adventure (2012)"), "Thus Spoke Kishibe Rohan")
+body = {}
+hunter._arr_indexer = lambda a, b: ("P", 1)
+hunter.http_pool.arr_req = lambda *a, payload=None, **k: body.update(payload or {}) or {}
+hunter._push("radarr", {"title": "F", "magnetUrl": "http://prowlarr:9696/6/download?x"}, {})
+check("http link is no magnet", (body.get("downloadUrl"), body.get("magnetUrl")), ("http://prowlarr:9696/6/download?x", None))
+body.clear()
+hunter._push("radarr", {"title": "F", "magnetUrl": "magnet:?xt=1"}, {})
+check("a real magnet stays", body.get("magnetUrl"), "magnet:?xt=1")
+AV = [{"seasonNumber": 1, "runtime": r, "hasFile": True} for r in (17, 20, 28)]
+hunter.config.ttl_cached = lambda k, ttl, f: [{"id": 9, "title": "Aria: The Avvenire"}, {"id": 8, "title": "Future Boy Conan"}] if k == "sonarr_series_list" else AV if k.endswith(":9") else AV * 9
+check("film that is an OVA series", hunter._film_is_a_series({"title": "Aria the Avvenire", "runtime": 63}), "Aria: The Avvenire")
+check("film named like its TV show", hunter._film_is_a_series({"title": "Future Boy Conan", "runtime": 123}), None)
+check("quality from the size", [((hunter._quality_by_size(x) or {}).get("quality") or {}).get("name") for x in ("[D].PV05.[1280x720].mkv", "x 1080p", "x")], ["HDTV-720p", "HDTV-1080p", None])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))

@@ -178,6 +178,11 @@ def _push(arr, release, extra):
             "protocol": release.get("protocol"), "publishDate": release.get("publishDate"), "size": release.get("size"),
             "seeders": release.get("seeders"), "leechers": release.get("leechers"), "infoHash": release.get("infoHash"),
             "guid": release.get("guid"), "indexer": iname, "indexerId": iid, **extra}
+    if body.get("magnetUrl") and not str(body["magnetUrl"]).startswith("magnet:"):
+        # Prowlarr's own http link in the magnet field: Sonarr/Radarr accept the release and then fail with 'Failed to
+        # parse magnetlink', so it was logged as sent and never downloaded. As a download link the same address works
+        body["downloadUrl"] = body.get("downloadUrl") or body["magnetUrl"]
+        body["magnetUrl"] = None
     if body.get("imdbId") is not None:
         # Radarr's release takes the IMDb id as a number: 'tt1234567' made it answer HTTP 400 to every single film
         digits = _re.sub(r"\D", "", str(body["imdbId"]))
@@ -549,6 +554,7 @@ def _special_in_other_series(ep, sid, show_title):
     again into Magi's specials. Only series that share the show's first word are compared, and only titles of 10+
     letters. -> that series' title or None"""
     norm = lambda x: _re.sub(r"[^a-z0-9]", "", str(x or "").lower())
+    bare = lambda x: _re.sub(r"(?i)^\s*(?:episode|ep\.?|part)\s*#?\d+\s*[:.\-]\s*", "", str(x or ""))   # 'Episode 9: The Run'
     t = norm(ep.get("title"))
     first = (parser.norm_title(show_title).split() or [""])[0]
     if len(t) < 5 or len(first) < 3:
@@ -581,10 +587,10 @@ def _special_in_other_series(ep, sid, show_title):
             # Fujiko Mine', which you have
             xt = norm(x.get("title"))
             for e in eps:
-                et = norm(e.get("title"))
+                et = norm(bare(e.get("title")))
                 if e.get("hasFile") and len(et) >= 6 and t.endswith(et) and len(t) > len(et):
                     head = _re.sub(r"\d+$", "", t[:-len(et)])
-                    if len(head) >= 6 and head in xt:
+                    if (len(head) >= 6 and head in xt) or (len(xt) >= 10 and head == xt):
                         return x.get("title")
     except Exception:
         return None
@@ -2314,6 +2320,12 @@ def hunt_radarr(budget, now, report):
             break
         key, title, year = f"radarr:movie:{m['id']}", m.get("title") or "", m.get("year")
         label = f"{title} ({year})" + (" (upgrade)" if kind == "cutoff" else "")
+        ser = _film_is_a_series(m) if kind == "missing" else None
+        if ser:
+            _log(key, label, now, None, f"already complete in Sonarr as the series '{ser}'")
+            if not (config.HUNT_DRY_RUN or report.get("dry")):   # or Radarr's own feed keeps grabbing it
+                http_pool.arr_req("radarr", "PUT", "/api/v3/movie/editor", payload={"movieIds": [int(m["id"])], "monitored": False}, timeout=60)
+            continue
         names = _queries([title] + _main_titles(tmdb_id=m.get("tmdbId"), movie=True))
         own_names = [title] + [a.get("title") for a in m.get("alternateTitles") or [] if a.get("title")] + \
                     ([m["originalTitle"]] if m.get("originalTitle") else [])
@@ -3424,6 +3436,70 @@ def resolve_film_duplicates(dry=False):
     return out
 
 
+def resolve_series_duplicates(dry=False):
+    """A downloaded special that is an episode of its own Sonarr series, which has it ('Grisaia: Phantom Trigger - 03.
+    Stargazer' as The Fruit of Grisaia S00E16): Shoko says both files are the same episode (an open 'dup_same' finding)
+    and the special's title names that series. The special's copy goes when the other isn't a lower resolution, and the
+    special is unmonitored. Never one of your own files. Part of Auto-Guard. -> [(label, verdict)]"""
+    if not config.ANIME_SONARR_URL or (not dry and db.get_setting("guard_auto", "false").lower() != "true"):
+        return []
+    with db.db_conn() as c:
+        rows = [dict(r) for r in c.execute("SELECT audit_key, arr_file_id, actual_label FROM arr_audits WHERE stage='dup_same' AND status='open' AND arr_type='sonarr'")]
+    out = []
+    height = lambda t: max([int(x) for x in _re.findall(r"(2160|1080|720|576|480)p", t or "")] or [0])
+    for r in rows:
+        try:
+            fid = int(r["arr_file_id"])
+            f = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{fid}", timeout=30) or {}
+            if not f or int(f.get("seasonNumber") or 0) != 0 or audit.users_own_file("sonarr", fid):
+                continue
+            eps = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(f['seriesId'])}&seasonNumber=0", timeout=60) or [] if int(e.get("episodeFileId") or 0) == fid]
+            if len(eps) != 1:
+                continue
+            show = (http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(f['seriesId'])}", timeout=30) or {}).get("title") or ""
+            other = _special_in_other_series(eps[0], int(f["seriesId"]), show)
+            kept = str(r["actual_label"] or "").split("||")[0]
+            if not other or _re.sub(r"[^a-z0-9]", "", other.lower()) not in _re.sub(r"[^a-z0-9]", "", kept.lower()):
+                continue   # the copy that stays has to be that series' own file
+            label = f"{show} S00E{int(eps[0]['episodeNumber']):02d} '{eps[0].get('title')}' vs '{other}'"
+            if height(kept) < height(f.get("relativePath")) or not height(kept):
+                out.append((label, "both kept: the special's copy has the higher resolution"))
+                continue
+            out.append((label, f"{other} keeps it"))
+            if not dry:
+                http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(eps[0]["id"])], "monitored": False}, timeout=30)
+                audit._record_delete("sonarr", fid, None, f"{label}: the same episode of its own series")
+                http_pool.arr_req("sonarr", "DELETE", f"/api/v3/episodefile/{fid}", timeout=120)
+                with db.db_conn() as c:
+                    c.execute("UPDATE arr_audits SET status='deleted', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (r["audit_key"],))
+                config.diag_log("SPECIALS", f"{label}: removed the special's copy")
+        except Exception as ex:
+            print(f"[WARN] Series duplicates: {str(ex)[:120]}")
+    return out
+
+
+def _film_is_a_series(m):
+    """TMDB lists a short OVA as one film ('Aria the Avvenire', 63 min) that TVDB has as a series of its own, complete in
+    Sonarr (3 episodes): its releases are several files Radarr never imports. Same name and the same total length; a film
+    named like its long TV show (Future Boy Conan) isn't one. -> that series' title or None"""
+    key = lambda t: _re.sub(r"[^a-z0-9]", "", str(t or "").lower())
+    rt = int(m.get("runtime") or 0)
+    if not rt or len(key(m.get("title"))) < 6:
+        return None
+    try:
+        for x in config.ttl_cached("sonarr_series_list", 600, lambda: http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []):
+            if key(x.get("title")) != key(m.get("title")):
+                continue
+            eps = [e for e in config.ttl_cached(f"sonarr_eps:{x['id']}", 3600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(x['id'])}", timeout=60) or [])
+                   if int(e.get("seasonNumber") or 0) > 0]
+            total = sum(int(e.get("runtime") or 0) for e in eps)
+            if 2 <= len(eps) <= 8 and all(e.get("hasFile") for e in eps) and abs(total - rt) <= 0.35 * rt:
+                return x.get("title")
+    except Exception:
+        return None
+    return None
+
+
 def resolve_cross_app_duplicates():
     """The same file (same hash) in Radarr's movie folder and as a Sonarr special: Sonarr's copy is removed and its
     special unmonitored, so the film lives once, in Radarr. Byte-identical, so nothing is lost. -> removed"""
@@ -3643,6 +3719,8 @@ def fix_blocked_imports():
         # an unparsable name gives no quality, and Sonarr's renamer crashes without one: use the grabbed release's
         quality = v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
         if not ((quality or {}).get("quality") or {}).get("id"):
+            quality = _quality_by_size(f"{v.get('path')} {title}")   # '[Doremi].Love.Live!.PV05...[1280x720]' stayed in the queue
+        if not ((quality or {}).get("quality") or {}).get("id"):
             continue
         files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [ep_id], "quality": quality,
                   "languages": v.get("languages") or x.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "",
@@ -3651,6 +3729,13 @@ def fix_blocked_imports():
         config.diag_log("IMPORT", f"Imported {os.path.basename(v['path'])} to the episode it was grabbed for ({title})")
         done += 1
     return done
+
+
+def _quality_by_size(name):
+    """A Sonarr quality for a name that carries only a resolution ('[1280x720]', '1080p'): the TV one of that size. -> dict or None"""
+    m = _re.search(r"\d{3,4}\s?[x×]\s?(1080|720|576|480)\b|\b(1080|720|576|480)p", name or "", _re.I)
+    q = {"1080": (9, "HDTV-1080p"), "720": (4, "HDTV-720p"), "576": (2, "DVD"), "480": (1, "SDTV")}.get(m and (m.group(1) or m.group(2)))
+    return {"quality": {"id": q[0], "name": q[1]}, "revision": {"version": 1, "real": 0, "isRepack": False}} if q else None
 
 
 def _specials_file_by_file(mains, sid, ep):
