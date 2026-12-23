@@ -556,6 +556,9 @@ def _franchise_same(ep_title, show_title, radarr_title):
     rw = _stem_tokens(radarr_title)
     if not (rw & show):
         return False
+    if (all(_re.search(r"motion picture", t or "", _re.I) for t in (ep_title, radarr_title)) and _stem_tokens(ep_title) & show - _GENERIC_FILM
+            and not (_stem_tokens(ep_title) | rw) - show - _GENERIC_FILM and rw & show - _GENERIC_FILM and _numbers(ep_title) == _numbers(radarr_title)):
+        return True   # 'Nadia: The Motion Picture' of the show 'Nadia: The Secret of Blue Water', nothing else named on either side
     ew = _stem_tokens(ep_title) - show - _GENERIC_FILM
     rw = rw - show - _GENERIC_FILM
     if len(ew) < 2 or ew != rw:

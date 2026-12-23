@@ -545,5 +545,7 @@ check("specials with an absolute number are left to the Hunter", _ab, [[4], [], 
 _bq = lambda rel: {"id": 1, "title": rel, "movieFile": {"id": 5, "relativePath": rel, "quality": {"quality": {"name": "BR-DISK", "resolution": 1080}}}}
 hunter.http_pool.arr_req = lambda a, m, p, **k: [_bq("K.mkv"), _bq("K.iso")] if p == "/api/v3/movie" else [{"quality": {"id": 7, "name": "Bluray-1080p"}}]
 check("an mkv is no raw disc", hunter.fix_disc_quality(dry=True), ["K.mkv"])
+check("the show's own Motion Picture", [hunter._franchise_same(a, b, c) for a, b, c in (("Nadia: The Motion Picture", "Nadia: The Secret of Blue Water", "Nadia: The Secret of Blue Water - The Motion Picture"),
+      ("Air: The Motion Picture", "Air", "Samurai X: The Motion Picture"), ("Air: The Motion Picture", "Air", "Air Gear: The Motion Picture"))], [True, False, False])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))
