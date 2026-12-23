@@ -455,6 +455,11 @@ with db.db_conn() as c:
     for i, ids, ep, age in ((901, "[]", None, "-30 hours"), (902, "[]", None, "-2 hours"), (903, "[5]", 5, "-30 hours")):
         c.execute("INSERT INTO proposals (file_id, rel_path, filename, status, episode_ids_json, episode_id, updated_at) VALUES (?,?,?,'pending',?,?,datetime('now',?))", (i, "a", "a", ids, ep, age))
 check("unmatched files are tried again daily", engine._unmatched_to_retry(), {901})
+KS = [{"id": 1, "title": "Rurouni Kenshin"}, {"id": 2, "title": "Rurouni Kenshin"}]
+KE = {1: [{"id": 5, "seasonNumber": 0, "episodeNumber": 5, "title": "Trust & Betrayal: Act 4 - The Cross-Shaped Wound", "hasFile": False}, {"id": 4, "seasonNumber": 0, "episodeNumber": 4, "title": "Trust & Betrayal: Act 3 - The Previous Night at the Mountain Home", "hasFile": False}], 2: []}
+kn = lambda t: (lambda g: g and (g[0]["id"], g[1]["id"]))(hunter._episode_slot_of(t, KS, lambda x: KE[x["id"]]))
+check("a 'film' that is one OVA episode", [kn("Rurouni.Kenshin.Trust.and.Betrayal.S01E04.The.Cross-Shaped.Wound.1080p.DTS-HD.MA.5.1.AVC.REMUX-FraMeSToR.mkv"), kn("Rurouni.Kenshin.S01E04.Another.Title.1080p.mkv"), kn("Rurouni Kenshin 1080p.mkv")], [(1, 5), None, None])
+check("file minutes", [round(hunter._file_minutes({"mediaInfo": {"runTime": t}})) for t in ("29:02", "1:57:00", "")], [29, 117, 0])
 check("quality from the size", [((hunter._quality_by_size(x) or {}).get("quality") or {}).get("name") for x in ("[D].PV05.[1280x720].mkv", "x 1080p", "x")], ["HDTV-720p", "HDTV-1080p", None])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))

@@ -14,6 +14,7 @@ import calendar
 import difflib
 import json
 import os
+import shutil
 import re as _re
 import time
 import urllib.parse
@@ -3504,6 +3505,91 @@ def resolve_series_duplicates(dry=False):
         except Exception as ex:
             print(f"[WARN] Series duplicates: {str(ex)[:120]}")
     return out
+
+
+def _file_minutes(f):
+    try:
+        p = [float(x) for x in str(((f or {}).get("mediaInfo") or {}).get("runTime") or "").split(":")]
+        return sum(v * 60 ** (len(p) - 1 - i) for i, v in enumerate(p)) / 60
+    except Exception:
+        return 0.0
+
+
+def _episode_slot_of(name, sonarr_all, slots_of):
+    """The one empty Sonarr special a file named 'Show.S01E04.The.Cross-Shaped.Wound.1080p...' holds, by the show's name
+    and the episode title behind the number. slots_of(series) -> its episodes. -> (series, episode) or None"""
+    from . import adopt
+    m = _re.search(r"S\d{1,2}E\d{1,3}[ ._-]+(.+?)[ ._-]+(?:\d{3,4}p|BluRay|BD|WEB|DVD|REMUX)", name or "", _re.I)
+    if not m:
+        return None
+    title = _re.sub(r"[._]", " ", m.group(1)).strip()
+    hits = []
+    for x in [x for g in adopt._show_groups(_re.sub(r"[._]", " ", name), "", set(), sonarr_all) for x in g]:
+        sp = [e for e in slots_of(x) if int(e.get("seasonNumber") or 0) == 0 and not e.get("hasFile")]
+        got = adopt._slot_by_evidence("x.mkv", [("Episode", 0, title, "")], 0, x.get("title"), sp)
+        if got and len(got) == 1:
+            hits.append((x, got[0]))
+    return hits[0] if len(hits) == 1 else None
+
+
+def resolve_short_films(dry=False):
+    """A film the Hunter fetched that is far too short: Radarr takes the largest file of a release, and 'Rurouni Kenshin:
+    Trust & Betrayal' (117 min) was a pack of the 4 OVA episodes, so one 29-minute act became the film. The file moves to
+    its own empty Sonarr special when its name says which; otherwise it is deleted. The release is marked as failed, so
+    the film is looked for again. Only the Hunter's own downloads. Part of Auto-Guard. -> [(label, verdict)]"""
+    if not config.ANIME_RADARR_URL or (not dry and db.get_setting("guard_auto", "false").lower() != "true"):
+        return []
+    with db.db_conn() as c:
+        sent = {r[0] for r in c.execute("SELECT item_key FROM hunt_log WHERE item_key LIKE 'radarr:movie:%' AND pushed_at > ?", (int(time.time()) - 30 * _DAY,))}
+    out = []
+    for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=60) or []:
+        f, rt = m.get("movieFile") or {}, int(m.get("runtime") or 0)
+        mins = _file_minutes(f)
+        if f"radarr:movie:{m['id']}" not in sent or rt < 40 or not mins or mins >= 0.65 * rt:
+            continue
+        try:
+            if audit.users_own_file("radarr", int(f["id"])):
+                continue
+            hist = http_pool.arr_req("radarr", "GET", f"/api/v3/history/movie?movieId={int(m['id'])}", timeout=30) or []
+            imp = next((h for h in hist if h.get("eventType") == "downloadFolderImported"), None)
+            grab = next((h for h in hist if h.get("eventType") == "grabbed" and imp and h.get("downloadId") == imp.get("downloadId")), None)
+            if not imp or not grab:
+                continue
+            name = os.path.basename(str((imp.get("data") or {}).get("droppedPath") or imp.get("sourceTitle") or ""))
+            sonarr_all = http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or [] if config.ANIME_SONARR_URL else []
+            slot = _episode_slot_of(name, sonarr_all, lambda x: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(x['id'])}", timeout=60) or [])
+            where = f"{slot[0]['title']} S00E{int(slot[1]['episodeNumber']):02d} '{slot[1].get('title')}'" if slot else None
+            label = f"{m.get('title')} ({mins:.0f} of {rt} min): {name[:90]}"
+            out.append((label, f"moves to {where}" if where else "deleted"))
+            if dry:
+                continue
+            audit._record_delete("radarr", int(f["id"]), None, f"{label}: not the film" + (f", moved to {where}" if where else ""))
+            http_pool.arr_req("radarr", "POST", f"/api/v3/history/failed/{int(grab['id'])}", payload={}, timeout=60)   # blocklisted
+            if slot:
+                stage = os.path.join("/anime", "_adopt")
+                os.makedirs(stage, exist_ok=True)
+                dst = os.path.join(stage, name if name.lower().endswith(_VIDEO) else name + ".mkv")
+                if os.path.exists(dst):
+                    continue
+                shutil.move(f["path"], dst)
+                http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "move", "files": [{
+                    "path": dst, "seriesId": int(slot[0]["id"]), "episodeIds": [int(slot[1]["id"])], "quality": _sonarr_quality(f),
+                    "languages": f.get("languages") or [], "releaseGroup": f.get("releaseGroup") or "", "indexerFlags": 0}]}, timeout=60)
+                http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "RefreshMovie", "movieIds": [int(m["id"])]}, timeout=60)
+            else:
+                http_pool.arr_req("radarr", "DELETE", f"/api/v3/moviefile/{int(f['id'])}", timeout=120)
+            config.diag_log("FILMS", f"{label}: {out[-1][1]}")
+        except Exception as ex:
+            print(f"[WARN] Short film {m.get('title')}: {str(ex)[:140]}")
+    return out
+
+
+def _sonarr_quality(f):
+    """Radarr's quality of a file in Sonarr's terms (their ids differ: Radarr's Remux-1080p is Sonarr's Bluray-1080p Remux)."""
+    name = str((((f or {}).get("quality") or {}).get("quality") or {}).get("name") or "")
+    want = {"Remux-1080p": "Bluray-1080p Remux", "Remux-2160p": "Bluray-2160p Remux"}.get(name, name)
+    d = next((x["quality"] for x in http_pool.arr_req("sonarr", "GET", "/api/v3/qualitydefinition", timeout=30) or [] if (x.get("quality") or {}).get("name") == want), None)
+    return {"quality": d or {"id": 9, "name": "HDTV-1080p"}, "revision": {"version": 1, "real": 0, "isRepack": False}}
 
 
 def _film_is_a_series(m):
