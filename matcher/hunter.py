@@ -2184,7 +2184,7 @@ def _film_override(m, titles, dry=False):
     """Any version of a film that is missing: Radarr's own search, then 'download anyway' for the first of the releases
     checked above (_certain_film, best first) that Radarr refused only for the minimum score, a quality it can't read
     or a name it can't place. -> release title or None"""
-    norm = lambda t: " ".join(parser.norm_title(_re.sub(rf"\b{int(m.get('year') or 0)}\b", " ", t or "")).split())   # some indexers put the year into names
+    norm = lambda t: " ".join(parser.norm_title(_re.sub(rf"\b(?:{'|'.join(map(str, audit.movie_years(m) or {0}))})\b", " ", t or "")).split())   # some indexers put the year into names
     res = {}
     for r in _interactive("radarr", f"movieId={int(m['id'])}"):
         res.setdefault(norm(r.get("title")), r)
@@ -2272,7 +2272,7 @@ def _movie_title_ok(rel_title, m, names):
             return 0.0
     ry, year = parser.extract_source_year(rel_title), m.get("year")
     generic = not any(audit._word_weight(t, df) >= 1.0 and len(t) > 3 for t in audit._title_tokens(names[0] if names else ""))
-    if generic and not (ry and year and abs(int(ry) - int(year)) <= 1):
+    if generic and not (ry and year and any(abs(int(ry) - y) <= 1 for y in audit.movie_years(m))):
         return 0.0
     return best
 
@@ -2399,7 +2399,7 @@ def hunt_radarr(budget, now, report):
                 continue
             seen.add(t)
             ry = parser.extract_source_year(t)
-            if (ry and year and abs(int(ry) - int(year)) > 1) or t in failed:
+            if (ry and year and all(abs(int(ry) - y) > 1 for y in audit.movie_years(m))) or t in failed:
                 continue
             r["_score"] = _movie_title_ok(t, m, own_names)
             if r["_score"] <= 0 or not _film_release_ok(t, m, own_names):
@@ -4029,7 +4029,7 @@ def _hunter_sent_for(m, rec):
         if not any(e.get("eventType") == "grabbed" and e.get("downloadId") == rec.get("downloadId") and parser.norm_title(e.get("sourceTitle") or "") == sent for e in h):
             return False
         y = parser.extract_source_year(rec.get("title") or "")
-        return not (y and m.get("year") and abs(int(y) - int(m["year"])) > 1)
+        return not (y and m.get("year") and all(abs(int(y) - z) > 1 for z in audit.movie_years(m)))
     except Exception:
         return False
 
