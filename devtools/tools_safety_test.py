@@ -574,5 +574,20 @@ check("slots only the Hunter searches", [audit._absolute_special_slot(7), audit.
 hunter.http_pool.arr_req = lambda *a, **k: [{"path": "/d/a.mkv", "quality": {"quality": {"id": 4}}}, {"path": "/d/b.mkv"}]
 check("quality off the video", [hunter._quality_of_file("X", "/d/a.mkv"), hunter._quality_of_file("X", "/d/b.mkv")], [{"quality": {"id": 4}}, None])
 check("Chapter 1 as '- 01'", [_mto(f"[Erai-raws] Princess Principal - Crown Handler - {x} [1080p][7D25ADF1].mkv", {"id": 1, "title": "Princess Principal Crown Handler: Chapter 1", "year": 2021}, ["Princess Principal Crown Handler: Chapter 1"]) > 0 for x in ("01", "02")], [True, False])
+# ---- v10.151: whose poster is it
+from matcher import posterpick as _pk
+_T = lambda n: (("tmdb:9", n))
+_e1 = {"sid": 1, "tv": True, "seasons": {_T(1), ("tvdb", 1)}}; _e2 = {"sid": 2, "tv": True, "seasons": {_T(2), ("tvdb", 2)}}; _e3 = {"sid": 3, "tv": True, "seasons": {_T(2), ("tvdb", 3)}}; _ov = {"sid": 4, "tv": False, "seasons": {_T(0)}}
+_es = [_e1, _e2, _e3, _ov]; _own = _pk.owners(_es)
+check("seasons that are one entry's alone", _own, {_T(1): 1, ("tvdb", 1): 1, ("tvdb", 2): 2, ("tvdb", 3): 3})
+_sp, _pk.same_picture = _pk.same_picture, lambda a, b: a == b
+_cv = {1: ["c1"], 2: ["c2"], 3: ["c3"], 4: []}
+_pf = lambda c, sg, e: _pk.proof(dict({"season": "x"}, **c), sg, e, _es, _own, _cv)
+check("proof of a season's poster", [bool(_pf({"listed": _T(1)}, "z", _e1)), _pf({"listed": _T(1)}, "z", _e2), _pf({"listed": _T(2)}, "z", _e2), bool(_pf({"listed": ("tvdb", 2)}, "z", _e2)), _pf({"listed": _T(1)}, "c2", _e1), bool(_pf({"listed": _T(2)}, "c3", _e3)), _pf({}, "z", _e1), _pf({}, "z", _ov), bool(_pf({"film": 4}, "z", _ov)), _pf({"film": 4}, "z", _e1)],
+      [True, None, "", True, None, True, "", None, True, None])
+check("the only TV entry owns the show's posters", bool(_pk.proof({"season": "x"}, "z", _e1, [_e1, _ov], {}, {1: [], 4: []})), True)
+_pk.same_picture = _sp
+_im = lambda w, h, lang=None, v=0: {"w": w, "h": h, "lang": lang, "votes": v}
+check("large and clean first", [sorted([_im(2000, 3000, "ja", 9), _im(1000, 1500, None, 9), _im(2000, 3000, None, 1)], key=_pk.order, reverse=True)[i]["w"] for i in (0, 1)] + [_pk.big_enough(_im(*x)) for x in ((900, 1350), (2000, 3000, "de"), (2000, 1125), (1000, 1426))], [2000, 1000, False, False, False, True])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))

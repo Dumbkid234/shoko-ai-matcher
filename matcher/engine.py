@@ -1568,6 +1568,8 @@ def scheduler_loop():
             if db.get_setting("poster_auto", "true").lower() != "false":
                 from . import posters as _posters
                 jobs.submit("posters", "Find high-resolution posters (same artwork)", _posters.scan)
+                from . import posterpick as _pick
+                jobs.submit("poster_pick", "Best poster for every season and film", _pick.job)
             if db.get_setting("hunt_auto", "false").lower() == "true" and config.PROWLARR_URL:
                 from . import hunter as _hunter
                 jobs.submit("hunt", "Release Hunter: missing episodes & movies", _hunter.run)   # runs at most every 12 h

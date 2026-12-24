@@ -244,7 +244,34 @@ def _needs(r):
     return r["status"] in ("candidate", "none", "error")
 
 
-def run(limit=400, only=None, dry=False):
+PREVIEW = 30                          # suggestions prepared for you to look at before the picker applies anything
+PER_RUN = 600
+
+
+def mode():
+    """'preview': nothing is applied until you start it on the Posters tab; 'on': proven posters are applied."""
+    return db.get_setting("poster_pick", "preview")
+
+
+def job():
+    if mode() == "on":
+        return run(PER_RUN)
+    if db.get_setting("poster_pick_previewed", "") == "1":
+        return True, "Posters: the new posters wait for your start on the Posters tab"
+    posters._ensure_tables()
+    with db.db_conn() as c:
+        ids = [r["series_id"] for r in c.execute("SELECT series_id FROM poster_upgrades WHERE status IN ('none','candidate') ORDER BY (series_id * 7919) % 1009")]
+    out = run(PREVIEW, only=ids, hold=True)
+    db.set_setting("poster_pick_previewed", "1")
+    return out
+
+
+def start():
+    db.set_setting("poster_pick", "on")
+    return run(PER_RUN)
+
+
+def run(limit=400, only=None, dry=False, hold=False):
     """Pick posters for up to `limit` entries, whole shows at a time. -> (ok, message) or, dry, the picks"""
     posters._ensure_tables()
     from .anidata import shoko_list_all
@@ -260,7 +287,7 @@ def run(limit=400, only=None, dry=False):
         r = rows.get(sid)
         if not r or not _needs(r):
             return False
-        return bool(only) or dry or now - int(json.loads(r["detail_json"] or "{}").get("picked_at") or 0) > posters.RECHECK_DAYS * 86400
+        return dry or hold or now - int(json.loads(r["detail_json"] or "{}").get("picked_at") or 0) > posters.RECHECK_DAYS * 86400
     todo = [s for s in (only or sorted(aids)) if s in aids and due(s)]
     done, picks, n, errors = set(), {}, 0, 0
     for sid in todo:
@@ -289,7 +316,7 @@ def run(limit=400, only=None, dry=False):
                 picks[x] = dict(g, name=names.get(x), old=(old or d.get("ref") or {}))
             if dry:
                 continue
-            d["picked_at"] = now
+            d["picked_at"] = 0 if hold else now     # a preview is looked at again by the real run
             if g and r["status"] != "applied":
                 keep = [a for a in [d.get("best")] + (d.get("alternatives") or []) if a and not a.get("alt")]
                 d.update(best=g["best"], alternatives=(g["alternatives"] + keep)[:4], unique_alts=[], v6=True)
@@ -298,7 +325,7 @@ def run(limit=400, only=None, dry=False):
             with db.db_conn() as c:
                 c.execute("UPDATE poster_upgrades SET detail_json=?, status=?, updated_at=CURRENT_TIMESTAMP WHERE series_id=?",
                           (json.dumps(d), "candidate" if g and r["status"] != "applied" else r["status"], x))
-            if g and g["certain"] and db.get_setting("poster_auto", "true").lower() != "false":
+            if g and g["certain"] and not hold and db.get_setting("poster_auto", "true").lower() != "false":
                 try:
                     ok, msg = posters.apply(x, auto=True, key=g["best"]["key"], sync=False)
                     picks[x]["applied"] = ok
