@@ -594,6 +594,7 @@ _v = lambda n, eid=None, mb=80: {"path": f"/d/{n}.mkv", "size": mb * 1e6, "episo
 _dx = lambda *v: [x["path"][3:-4] for x in hunter._drop_extra_copies(list(v))]
 check("best of several sizes, 00 left out", [_dx(_v("[H] Tylor - 06 [720p]", 6, 51), _v("[H] Tylor - 06 [1080p]", 6, 85)), _dx(_v("[RUE]_Crystania_-_01_-_Chaos_Ring_[A]", 1), _v("[RUE]_Crystania_-_00v2_[B]")), len(_dx(_v("Show - 05 [1080p]", 5), _v("Other Show - 05 [1080p]", 5))), len(_dx(_v("Show - 01", 1), _v("Show - 07"))), len(_dx(_v("Show - 00"))), len(_dx(_v("Show - 01", 1), _v("Show - 100 [x]")))],
       [["[H] Tylor - 06 [1080p]"], ["[RUE]_Crystania_-_01_-_Chaos_Ring_[A]"], 2, 2, 1, 2])
+check("a checksum is not an ending", [bool(hunter._RE_EXTRA_FILE.search(x)) for x in ("[RUE]_Crystania_-_03_-_Chaos_Ring_[7203ED67]", "Show ED2", "Show_ED2", "Show - NCED01")], [False, True, True, True])
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()

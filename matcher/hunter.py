@@ -2772,7 +2772,7 @@ def recent(limit=50):
 
 # ------------------------------------------------------------------------------------------------ imports
 # opening/ending videos, previews, menus, commercials: never an episode or a special
-_RE_EXTRA_FILE = _re.compile(r"(?:\bNC(?:OP|ED)\d*[a-z]?\b|(?<![A-Za-z])(?:OP|ED)\s?\d{1,2}[a-z]?(?![A-Za-z0-9])|"
+_RE_EXTRA_FILE = _re.compile(r"(?:\bNC(?:OP|ED)\d*[a-z]?\b|(?<![A-Za-z0-9])(?:OP|ED)\s?\d{1,2}[a-z]?(?![A-Za-z0-9])|"
                             r"(?i:\bcreditless\b|\bclean\s(?:opening|ending)\b|\bpreview\b|\byokoku\b|\bmenu\b|\btrailer\b|"
                             r"\bteaser\b|\b(?:nc)?(?:op|ed|opening|ending|cm|pv)s?\s(?:&\s(?:ed|endings?)\s)?collection\b)|\bPV\s?\d*\b|\bCM\s?\d+\b|\bBD\s?Box\s(?:CM|PV)\b)")
 _VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm")
