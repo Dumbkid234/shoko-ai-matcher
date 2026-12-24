@@ -126,4 +126,26 @@ check("two copies only", hunter._misnumbered_groups([P % (2, 3), P % (2, 4), P %
 check("arc episode", hunter._numbered_arc_episode("[1 8]. [Moozzi2].Kimetsu.no.Yaiba.Hashira.Geiko.Hen.-.02.(BD.3840x2160).mkv", {"title": "Kimetsu no Yaiba: Hashira Geiko-hen"}), True)
 check("the film", hunter._numbered_arc_episode("Kimetsu no Yaiba Hashira Geiko-hen Movie (BD 1080p)", {"title": "Kimetsu no Yaiba: Hashira Geiko-hen"}), False)
 check("minutes", [round(hunter._minutes(x)) for x in ("1:43:20", "23:40", "", None)], [103, 24, 0, 0])
+# ---- v10.150: missing episodes in any version
+_r = lambda t, rej=(), **k: dict({"title": t, "size": 5e9, "rejections": list(rej), "protocol": "usenet", "customFormatScore": 0}, **k)
+check("refusals that don't matter", [hunter._any_version_ok(_r("a", x, **k)) for x, k in ((["Runtime of all episodes is 0, unable to validate size until it is available", "96.5 MB is smaller than minimum allowed 225.0 MB (for 45min)"], {"size": 96e6}),
+      (["Unknown is not wanted in profile"], {}), (["Not enough seeders: 2. Minimum seeders: 3"], {}), (["Not enough seeders: 0. Minimum seeders: 3"], {}), (["Release is blocklisted"], {}), (["Runtime of all episodes is 0"], {"size": 3e7}))], [True, True, True, False, False, False])
+check("a pack may hold what you have", [hunter._any_version_ok(_r("a", ["Existing file on disk is of equal or higher preference: HDTV"]), pack=p) for p in (True, False)], [True, False])
+check("one file is no pack", [hunter._one_file(t) for t in ("Hajimari no Boukensha-tachi Legend of Crystania[712x472][EB9BA832].mkv", "Saint Seiya (1986) 001-114 [WEB 720p]", "[trisk] Kodomo no Omocha S01 (Kodocha) (1996) (BD 480p HEVC Opus)", "[G] Show [1A2B3C4D]")], [True, False, False, True])
+check("title of the other language in brackets", [hunter._names_exactly(t, {"title": "Kodocha", "alt_titles": ["Kodomo no Omocha"]}) for t in ("[trisk] Kodomo no Omocha S01 (Kodocha) (1996) (BD 480p HEVC Opus)", "Other Show (Kodocha)")], [True, False])
+_miss = {n: {"id": 100 + n} for n in (1, 2, 3, 19, 20)}
+check("only what a release holds counts as sent", [sorted(hunter._numbers_of([(_r("x", **k), i)], _miss)) for k, i in (({"mappedEpisodeNumbers": [2]}, None), ({"fullSeason": True}, None), ({}, [119, 120, 7]))], [[2], [1, 2, 3, 19, 20], [19, 20]])
+_save = {k: getattr(hunter, k) for k in ("_other_anime", "_named_for_another", "_misnumbered", "_pack_score_ok", "_whole_season_pack")}
+hunter._other_anime = hunter._named_for_another = hunter._misnumbered = lambda *a, **k: False
+hunter._pack_score_ok = lambda *a: True; hunter._whole_season_pack = lambda *a, **k: False
+_all = [{"id": 200 + a, "seasonNumber": 1 if a <= 73 else 2, "episodeNumber": a if a <= 73 else a - 73, "absoluteEpisodeNumber": a, "hasFile": a < 34, "monitored": True} for a in range(1, 100)]
+_ss = {"title": "Saint Seiya", "alt_titles": []}; _sr = {"id": 5, "year": 1986, "title": "Saint Seiya"}
+_bat = _r("Saint Seiya (1986) 001-114 [WEB 720p] [Multi-Audio] [Multi-Subs]", ["Existing file on disk is of equal or higher preference: HDTV"], size=62e9, mappedSeriesId=5, mappedSeasonNumber=1, mappedEpisodeNumbers=[1, 2, 3], seeders=6, protocol="torrent")
+_still = {e["episodeNumber"]: e for e in _all if e["seasonNumber"] == 1 and not e["hasFile"]}
+_g = lambda r, gb: hunter._gap_pack([r], 5, 1, _still, _all, _sr, _ss, (), None, {id(r)}, gb, lambda *a: True)
+check("a whole-show pack for the gaps", [len(_g(_bat, 129)[1]), _g(_bat, 50), _g(dict(_bat, title="Saint Seiya Omega 001-114 [720p]"), 129)], [66, None, None])
+_pp = hunter._part_packs([_r("[Project MUSCLE] Kinnikuman Episodes 7-12 (DVD 480p)", mappedSeriesId=5, size=7e9), _r("Kinnikuman - 01-02 [480p]", mappedSeriesId=5, size=1e9), _r("Kinnikuman Nisei 01-04", mappedSeriesId=5)], 1,
+                         {n: {"id": n} for n in (1, 2, 7, 8, 9, 10, 11, 12, 13)}, _sr, {"title": "Kinnikuman", "alt_titles": []}, (), set(), 100, lambda *a: True)
+check("packs of a stretch", sorted(x for _, i in _pp for x in i), [1, 2, 7, 8, 9, 10, 11, 12])
+for _k, _v in _save.items(): setattr(hunter, _k, _v)
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
