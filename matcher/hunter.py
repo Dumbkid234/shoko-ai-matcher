@@ -53,7 +53,24 @@ class _Names(set):
 
     def __contains__(self, t):
         k = self._key(t)
-        return bool(k) and any(self._key(x) == k for x in self)
+        return bool(k) and (any(self._key(x) == k for x in self) or _family(t) in getattr(self, "families", ()))
+
+
+def _family(t):
+    """A release name without its numbers: 'WingmanR.S01E33-2B1C' and 'WingmanR.S01E38-2B1C' are one uploader's set."""
+    return " ".join(_re.sub(r"\d+", "#", _re.sub(r"\.(?:mkv|mp4|avi)$", "", str(t or "").lower())).replace("_", " ").replace(".", " ").split())
+
+
+def raw_families():
+    return set(json.loads(db.get_setting("raw_families", "[]") or "[]"))
+
+
+def learn_raw(titles):
+    """Releases that turned out to have no subtitles at all: no episode of the same set is taken again, by any search.
+    (16 Wingman and 11 Kinnikuman files were deleted for it.) -> families known"""
+    fam = raw_families() | {_family(t) for t in titles if _re.search(r"[a-z]{3}", _family(t))}
+    db.set_setting("raw_families", json.dumps(sorted(fam)))
+    return fam
 
 
 def _sent_and_failed(key):
@@ -70,7 +87,9 @@ def _sent_and_failed(key):
         with db.db_conn() as c:
             c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,?)", [(key, t, now) for t in names])
     with db.db_conn() as c:
-        return _Names(x[0] for x in c.execute("SELECT title FROM hunt_failed WHERE item_key=? AND at > ?", (key, now - 60 * _DAY)))
+        names = _Names(x[0] for x in c.execute("SELECT title FROM hunt_failed WHERE item_key=? AND at > ?", (key, now - 60 * _DAY)))
+    names.families = raw_families()
+    return names
 
 
 def _failed_since(key, since):

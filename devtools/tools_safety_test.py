@@ -603,6 +603,8 @@ check("the page escapes titles", ("<b>x" in _ms.page({"never": [("Film", "<b>x",
 _rel = [{"title": "Reigen.[KiyoshiStar].[1080p]", "guid": "a", "indexerId": 1, "customFormatScore": 50, "rejections": ["Custom Formats x have score 50 below Series profile minimum 100"]}, {"title": "Reigen [Other]", "guid": "b", "indexerId": 1, "customFormatScore": 5, "rejections": ["Custom Formats x have score 5 below Series profile minimum 100"]}]
 hunter.http_pool.arr_req = lambda a, m, p, **k: _rel if m == "GET" else {}
 check("a broken release is not the next best", [(hunter._next_best("sonarr", "episodeId=1", lambda r: True, f) or [None])[0] for f in ((), hunter._Names(["Reigen [KiyoshiStar] [1080p]"]))], ["Reigen.[KiyoshiStar].[1080p]", "Reigen [Other]"])
+_nm = hunter._Names([]); _nm.families = {hunter._family(x) for x in ("WingmanR.S01E33-2B1C", "Kinnikuman - 005")}
+check("a set without subtitles stays out", [x in _nm for x in ("WingmanR.S01E38-2B1C", "Kinnikuman - 092", "[Saiko] Kinnikuman - 092 [1080p]", "Wingman S01E38 Johnny-englishsubs", "")], [True, True, False, False, False])
 import inspect as _in
 check("every last-resort search gets the failed names", (_in.getsource(hunter.hunt_sonarr).count(", failed)"), _in.getsource(hunter.hunt_radarr).count(", failed)")), (3, 1))
 import tempfile as _tf
