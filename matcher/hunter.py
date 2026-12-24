@@ -2201,8 +2201,9 @@ def fill_missing(now, report):
         picks, why = [], ""
         all_eps0 = config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: [])
         whole = None
-        if pack and id(pack) not in clean:
-            # an AV1 or low-ranked season pack only when no ordinary pack of the whole show has the episodes
+        if (pack and id(pack) not in clean) or (not pack and len(singles_clean) < 0.5 * len(missing)):
+            # an AV1 or low-ranked season pack, or a few scattered episodes ('Saint Seiya [TSHS] episode 039 (VHS HiFi
+            # rip)'), only when no ordinary pack of the whole show has them all
             whole = _gap_pack([r for r in res if id(r) in clean], sid, sn, missing, all_eps0, ser, tgt, sn_years, rank, clean, min(gb_left, 12 + 3 * len(missing)), guard_ok)
         if whole:
             picks, why = [whole], "a pack of the whole show, only the missing episodes are imported"
