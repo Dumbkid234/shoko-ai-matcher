@@ -189,6 +189,16 @@ def release_names_other_show(release_title, target, library=None, episodes=None)
     return "", ""
 
 
+def _known_names(arr_type, parent):
+    """Every title and (for a film) year Sonarr/Radarr and AniDB know the target by. -> ([titles], {years})"""
+    pid = int(parent.get("id") or 0)
+    full = (http_pool.arr_req(arr_type, "GET", f"/api/v3/{'movie' if arr_type == 'radarr' else 'series'}/{pid}", timeout=30) or {}) if pid else dict(parent)
+    names = [full.get("title"), full.get("originalTitle")] + [a.get("title") for a in full.get("alternateTitles") or []]
+    if arr_type == "sonarr":
+        names += list(_anidb_titles(full.get("tvdbId")) or [])
+    return [n for n in dict.fromkeys(names) if n], movie_years(full) if arr_type == "radarr" else set()
+
+
 def movie_years(m):
     """The years a film is named with: Radarr's own, its secondary year and any earlier release in its dates. TMDB dates
     Robot Carnival by its US release (1991), every release says 1987. -> {year}"""
@@ -974,7 +984,8 @@ def scan_arr_queues():
                         except Exception:
                             seasons = None
                     sev, rsn = llm_agent.verify_suspicious_queue_grab(arr_type, rel, title, target_year=parent.get("year"), tlbl=tlbl,
-                                                                      episodes=eps if arr_type == "sonarr" else None, seasons=seasons)
+                                                                      episodes=eps if arr_type == "sonarr" else None, seasons=seasons,
+                                                                      known=lambda parent=parent: _known_names(arr_type, parent))
 
                 if sev:
                     akey = f"grab:{arr_type}:{dl_id or parser.norm_title(rel)[:60]}"
@@ -1182,6 +1193,11 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
         arr_tmdb = arr_hint.get("tmdb_id")
         radarr_titles = [arr_hint.get("title")] + list(arr_hint.get("alt_titles") or [])
         ep_title_ok = bool(shoko_ep) and evidence.meaningful_title(shoko_ep.get("title")) and any(parser.titles_genuinely_match(shoko_ep.get("title"), t) for t in radarr_titles if t)
+        if not ep_title_ok and shoko_series_name and shoko_ep:
+            # TMDB has some films twice ('Gunbuster: The Movie', 95 min, 2006): the same whole title and year is the same film
+            sy, my = str(shoko_ep.get("air_date") or "")[:4], int(arr_hint.get("year") or 0)
+            ep_title_ok = sy.isdigit() and abs(int(sy) - my) <= 1 and len(parser.norm_title(shoko_series_name)) >= 8 \
+                and parser.norm_title(shoko_series_name) in {parser.norm_title(t) for t in radarr_titles if t}
         if arr_tmdb and shoko_tmdb_movies and int(arr_tmdb) not in shoko_tmdb_movies and not ep_title_ok:
             if mapping_idx.anidb_matches_external(shoko_aid, tmdb_id=arr_tmdb, imdb_id=arr_hint.get("imdb_id")) is not True:
                 severity = "blatant"

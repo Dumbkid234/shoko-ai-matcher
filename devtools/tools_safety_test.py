@@ -554,5 +554,11 @@ check("a film's earlier release year", (audit.movie_years(_rc), audit.movie_year
 check("the grab guard knows it too", [audit.evaluate_grab_rules("radarr", f"Robot.Carnival.{y}.1080p.BluRay.Remux.AVC-X", "Robot Carnival", target_year=1991, target_ids={}, movie_meta=_rc)[0] == "blatant" for y in (1987, 1991, 1975)], [False, False, True])
 audit.http_pool.arr_req = lambda *a, **k: _rc
 check("also from the webhook, without dates", [audit.evaluate_grab_rules("radarr", f"Robot.Carnival.{y}.1080p.BluRay.Remux.AVC-X", "Robot Carnival", target_year=1991, target_ids={}, movie_meta={"id": 358, "title": "Robot Carnival", "year": 1991})[0] == "blatant" for y in (1987, 1975)], [False, True])
+from matcher import llm_agent
+_pn = llm_agent._proved_by_name
+check("the AI guard isn't asked about a proven name", [_pn("radarr", "Robot.Carnival.1987.USA.Repack.1080p.Blu-ray.Remux.AVC.LPCM.2.0-BluDragon", ["Robot Carnival"], {1987, 1991}),
+      _pn("radarr", "Robot Carnival (1975) [BD]", ["Robot Carnival"], {1987, 1991}), _pn("radarr", "Robot Carnival 2 (1987)", ["Robot Carnival"], {1987}),
+      _pn("sonarr", "Nana Maru San Batsu - Season 01 (S01) (BD Remux 1080p FLAC) [Moxie]", ["7O3X Fastest Finger First", "Nana Maru San Batsu"], set()),
+      _pn("sonarr", "[G] Hello World and Another World - 01 [1080p]", ["Another World"], set())], [True, False, False, True, False])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))
