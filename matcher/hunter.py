@@ -540,6 +540,27 @@ def _named_like_an_arc(ep):
         return False
 
 
+def _names_other_work(rel_title, ep, show_title, words):
+    """A release that carries a special's title but not its show's name: does it belong to something else? 'Kizuna Much
+    Ado About Nothing (2001)' was grabbed for Brynhildr's 2014 special 'Much Ado About Nothing': another name stands
+    before the title, and the year is another one. -> bool"""
+    air = str(ep.get("airDateUtc") or ep.get("airDate") or "")[:4]
+    if air.isdigit() and _other_year(rel_title, int(air)):
+        return True
+    ser = ep.get("series") or {}
+    known = [show_title, ser.get("title") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []]
+    if ser.get("tvdbId"):
+        try:
+            known += list(audit._anidb_titles(ser["tvdbId"]) or [])
+        except Exception:
+            pass
+    own = {w for t in known for w in parser.norm_title(t).split()}
+    text = parser.norm_title(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title)).split()
+    at = next((i for i, w in enumerate(text) if w in words), 0)
+    before = [w for w in text[:at] if len(w) >= 4 and w.isalpha() and not _RE_SP_KIND.fullmatch(w)]
+    return bool(before) and not any(w in own for w in before)
+
+
 def _special_match(rel_title, ep, named, show_title=""):
     """A special (S00) is released under its own title, not S00Exx: the release must contain that title (2+ words
     beyond the show's name when it also names the show, 3+ and nearly all of them when it doesn't) and not be a
@@ -554,7 +575,7 @@ def _special_match(rel_title, ep, named, show_title=""):
         return False
     rel = audit._title_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
     hit = len(words & rel) / len(words)
-    return hit >= 0.75 if named else (len(words) >= 3 and hit >= 0.9)
+    return hit >= 0.75 if named else (len(words) >= 3 and hit >= 0.9 and not _names_other_work(rel_title, ep, show_title, words))
 
 
 def _radarr_names():

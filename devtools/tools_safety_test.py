@@ -662,6 +662,9 @@ _mv = ({"stage": "post_hash", "arr_type": "sonarr", "audit_key": "k1", "arr_file
 _dl = ({"stage": "post_hash", "arr_type": "sonarr", "audit_key": "k2", "arr_file_id": 2, "target_label": "S00E02"}, {"target_state": "same_episode", "link_source": "anidb_hash", "slot": (0, 2), "target_slot": "S01E02", "repeat": True}, ["hash: x", "duplicate: y"], [])
 _d1, _d2 = _ev2.decide([_mv, _dl]), _ev2.decide([_dl])
 check("move first, then the proven duplicate", [_d1[0], _d1[3].get("audit_keys"), _d2[0], _d2[1]], ["remap_show", ["k1"], "delete_blocklist_search", 90])
+_bry = {"title": "Much Ado About Nothing", "airDateUtc": "2014-09-24T00:00:00Z", "seasonNumber": 0, "episodeNumber": 1, "series": {"title": "Brynhildr in the Darkness", "alternateTitles": [{"title": "Gokukoku no Brynhildr"}]}}
+_bm = lambda t: hunter._special_match(t, _bry, False, "Brynhildr in the Darkness")
+check("another show's special of the same title", [_bm(x) for x in ("[ToonsHub] Kizuna Much Ado About Nothing (2001) 1080p OV WEB-DL", "[ToonsHub] Kizuna Much Ado About Nothing 1080p", "[A] Much Ado About Nothing (2001)", "[A] Much Ado About Nothing (2014) [BD]", "[A] Gokukoku no Brynhildr - Much Ado About Nothing [BD]", "Much Ado About Nothing 1080p")], [False, False, False, True, True, True])
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()
