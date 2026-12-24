@@ -384,7 +384,21 @@ def _episode_title_fact(rel, episodes):
             + (" — a different episode title, so this is another adaptation or another episode.\n" if not shared else ".\n"))
 
 
-def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl="", episodes=None, seasons=None, wait=True):
+_RE_NAME_END = re.compile(r"\s*[\[(|]|\s+-?\s*(?:S\d{1,2}\b|Season\b|(?:19|20)\d\d\b|\d{3,4}p\b|(?:BD|DVD|WEB|Blu-?ray)\b)", re.I)
+
+
+def _proved_by_name(arr_type, rel, names, years):
+    """The release's own name, in front of its first tag, IS one of the target's known titles (and for a film its year is
+    one of the film's): nothing for the model to judge. It refused 'Robot Carnival (1987)' for the film TMDB dates 1991,
+    and 'Nana Maru San Batsu', the Japanese title of '7O3X Fastest Finger First'. -> bool"""
+    t = re.sub(r"[._]", " ", re.sub(r"^\s*\[[^\]]*\]\s*", "", rel or "")).strip()
+    core = parser.norm_title(_RE_NAME_END.split(t, maxsplit=1)[0])
+    if len(core) < 6 or core not in {parser.norm_title(n) for n in names if n}:
+        return False
+    return arr_type == "sonarr" or parser.extract_source_year(rel) in years
+
+
+def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl="", episodes=None, seasons=None, wait=True, known=None):
     # LLM Pre-Grab Semantic Guard: catch wrong movies / S00 specials / low-overlap grabs while downloading
     ckey = (arr_type, rel[:140], tlbl[:80])
     with _QUEUE_LLM_LOCK:
@@ -400,6 +414,13 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
             return "", ""
     if not ((arr_type == "radarr") or is_s00 or (_token_overlap(rel, title) < 0.45) or _lesson_hit("grab", f"{rel} {title}")
             or _extra_show_words(rel, title)):
+        return "", ""
+    names, years = [], set()
+    try:
+        names, years = known() if known else ([], set())   # looked up only for what would go to the model
+    except Exception:
+        pass
+    if not is_s00 and _proved_by_name(arr_type, rel, names, years):
         return "", ""
     res = ("", "")
     if not wait:
@@ -423,6 +444,8 @@ def verify_suspicious_queue_grab(arr_type, rel, title, target_year=None, tlbl=""
             + lessons_for("grab", f"{rel} {title}") +
             "Slot labels: S00Exx is the SPECIALS season (films, OVAs, specials), never Season 1; S01E07 is Season 1 Episode 7.\n"
                         f"APP: {arr_type} | TARGET: {title} ({target_year or '?'}) | SLOT: {tlbl}\n"
+            + (f"THE TARGET IS ALSO KNOWN AS: {'; '.join(names[:12])}\n" if len(names) > 1 else "")
+            + (f"THE TARGET FILM WAS RELEASED IN: {', '.join(map(str, sorted(years)))} (any of these years is right)\n" if len(years) > 1 else "")
             + (f"TARGET EPISODE TITLES: {'; '.join(str(e.get('title') or '') for e in (episodes or [])[:4])}\n" if episodes else "")
             + _episode_title_fact(rel, episodes)
             + (f"TARGET SHOW'S SEASONS ON TVDB (a later season can be a sequel/spin-off under its own name): {seasons}\n" if seasons else "")
