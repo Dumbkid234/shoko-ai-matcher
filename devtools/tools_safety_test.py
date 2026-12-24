@@ -607,6 +607,17 @@ _nm = hunter._Names([]); _nm.families = {hunter._family(x) for x in ("WingmanR.S
 check("a set without subtitles stays out", [x in _nm for x in ("WingmanR.S01E38-2B1C", "Kinnikuman - 092", "[Saiko] Kinnikuman - 092 [1080p]", "Wingman S01E38 Johnny-englishsubs", "")], [True, True, False, False, False])
 import inspect as _in
 check("every last-resort search gets the failed names", (_in.getsource(hunter.hunt_sonarr).count(", failed)"), _in.getsource(hunter.hunt_radarr).count(", failed)")), (3, 1))
+from matcher import subcheck as _sc
+check("a line of dialogue, not a sign", [_sc.english_line(x) for x in ("I already told you...", "But, I was too busy, and you did all the work.", "MILITARY SURPLUS", "LONDON DRY GIN", "a o ~ i e s", "Viste bem aquilo? Parecia um demonio.", "")], [True, True, False, False, False, False, False])
+_tr, _fr, _rd, _ld = _sc.tracks, _sc.frames, _sc.read, _sc.os.listdir
+_sc.os.listdir = lambda d: ["b.en.srt"]
+_sc.frames = lambda p, m: [p] * (30 if "few" not in p else 5)
+_sc.read = lambda j: "what are you doing here?" if "hard" in j else "XX ~"
+def _vd(path, has=False, au=("jpn",), mins=24):
+    _sc.tracks = lambda p: (has, list(au), mins)
+    return _sc.check(path)[0]
+check("does the file have subtitles", [_vd("/x/a.mkv", has=True), _vd("/x/b.mkv"), _vd("/x/a.mkv", au=("jpn", "eng")), _vd("/x/hard.mkv"), _vd("/x/a.mkv"), _vd("/x/few.mkv"), _vd("/x/a.mkv", mins=4)], ["yes", "yes", "yes", "yes", "no", "unsure", "unsure"])
+_sc.tracks, _sc.frames, _sc.read, _sc.os.listdir = _tr, _fr, _rd, _ld
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()
