@@ -341,7 +341,7 @@ def undo_numbered_specials(days=30):
     return done
 
 
-def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id=None):
+def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id=None, failed=()):
     """Sonarr's own search for one special (S00), then a grab onto that episode of the one release named for it:
     its title matches this special and no other special of the show, it is alive, not foreign-only, not a bundle,
     and Sonarr refused it only for numbering, mapping or score. -> release title or None"""
@@ -349,7 +349,7 @@ def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id
     best, done = None, _imported_titles(sid)
     for r in res:
         t = r.get("title") or ""
-        if not t or not _alive(r) or _foreign_only(t) or _bundle(t) or _RE_SUBS_ONLY.search(t):
+        if not t or t in failed or not _alive(r) or _foreign_only(t) or _bundle(t) or _RE_SUBS_ONLY.search(t):
             continue
         if _norm_rel(t) in done or any("crc:" + m.upper() in done for m in _RE_CRC.findall(t)):
             continue   # failed or used here before (same post under another name)
@@ -409,7 +409,7 @@ def _interactive(arr, query):
     return _SEARCHED[k][1]
 
 
-def _next_best(arr, query, want, season=None):
+def _next_best(arr, query, want, failed=()):
     """Sonarr/Radarr's own interactive search, then 'download anyway' for the best release refused ONLY for the
     minimum custom-format score (score >= 0). want(r) says whether a result is for the wanted item.
     -> (title, score) or None"""
@@ -418,7 +418,7 @@ def _next_best(arr, query, want, season=None):
     for r in res:
         rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
         fs = _fallback_score(rej, r)
-        if fs is None or not want(r):
+        if fs is None or (r.get("title") or "") in failed or not want(r):
             continue
         key = (fs, int(r.get("qualityWeight") or 0), -int(r.get("ageHours") or 0))
         if best is None or key > best[0]:
@@ -1579,13 +1579,13 @@ def hunt_sonarr(budget, now, report):
                         sn_years = {int(str(e2.get("airDate") or "0")[:4] or 0) for _, e2 in eps if e2["seasonNumber"] == sn}
                         got = _next_best("sonarr", f"seriesId={sid}&seasonNumber={sn}",
                                          lambda r: r.get("fullSeason") and r.get("mappedSeasonNumber") == sn and int(r.get("mappedSeriesId") or 0) == sid
-                                         and _fit_release(r.get("title") or "", series, sn, sn_years))
+                                         and _fit_release(r.get("title") or "", series, sn, sn_years), failed)
                     else:
                         got = _next_best("sonarr", f"episodeId={ep['id']}",
                                          lambda r: int(r.get("mappedSeriesId") or 0) == sid and not r.get("fullSeason")
                                          and ep["episodeNumber"] in (r.get("mappedEpisodeNumbers") or []) and r.get("mappedSeasonNumber") == sn
                                          and _fit_release(r.get("title") or "", series, sn, {int(str(ep.get("airDate") or "0")[:4] or 0)})
-                                         and (sn > 0 or _special_release_ok(r.get("title") or "", ep, specials, title)))
+                                         and (sn > 0 or _special_release_ok(r.get("title") or "", ep, specials, title)), failed)
                 except Exception as ex:
                     got, why = None, why + f" | next-best search failed: {str(ex)[:80]}"
                 if got:
@@ -1604,7 +1604,7 @@ def hunt_sonarr(budget, now, report):
                 # finds it too, and it is grabbed onto this episode (what was done by hand for the specials gap)
                 report["fallback_left"] -= 1
                 try:
-                    got = _special_override(sid, ep, specials, title, {r["title"] for r in pool}, series.get("qualityProfileId"))
+                    got = _special_override(sid, ep, specials, title, {r["title"] for r in pool}, series.get("qualityProfileId"), failed)
                 except Exception as ex:
                     got, why = None, why + f" | special override failed: {str(ex)[:80]}"
                 if got:
@@ -2673,7 +2673,7 @@ def hunt_radarr(budget, now, report):
                 and not _language_gated("radarr", m.get("qualityProfileId"))):
             report["fallback_left"] -= 1
             try:
-                got = _next_best("radarr", f"movieId={m['id']}", lambda r: _radarr_result_fits(r, m, own_names))
+                got = _next_best("radarr", f"movieId={m['id']}", lambda r: _radarr_result_fits(r, m, own_names), failed)
             except Exception as ex:
                 got, why = None, why + f" | next-best search failed: {str(ex)[:80]}"
             if not got and certain:

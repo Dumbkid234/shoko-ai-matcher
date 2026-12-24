@@ -600,6 +600,11 @@ _n = int(time.time()) if "time" in globals() else int(__import__("time").time())
 _mr = lambda res, **k: dict({"result": res, "last_hunt": _n, "misses": 1, "pushed_at": None}, **k)
 check("why it is missing", [_ms.cause(None, True, 90), _ms.cause(None, False, 90), _ms.cause(None, False, 3), _ms.cause(_mr("sent to Sonarr", pushed_at=_n - 9), False, 90), _ms.cause(_mr("3 release(s) found, but Sonarr maps none of them"), False, 90), _ms.cause(_mr("Sonarr rejected: x"), False, 90), _ms.cause(_mr("nothing found on your indexers", pushed_at=5), False, None)], ["downloading", "never", "new", "sent", "unnamed", "refused", "nothing"])
 check("the page escapes titles", ("<b>x" in _ms.page({"never": [("Film", "<b>x", "1999", "", "", 0)]}), "&lt;b&gt;x" in _ms.page({"never": [("Film", "<b>x", "1999", "", "", 0)]}), _ms.why("Sonarr rejected: Custom Formats AV1 have score -10000 below")), (False, True, "AV1 only"))
+_rel = [{"title": "Reigen.[KiyoshiStar].[1080p]", "guid": "a", "indexerId": 1, "customFormatScore": 50, "rejections": ["Custom Formats x have score 50 below Series profile minimum 100"]}, {"title": "Reigen [Other]", "guid": "b", "indexerId": 1, "customFormatScore": 5, "rejections": ["Custom Formats x have score 5 below Series profile minimum 100"]}]
+hunter.http_pool.arr_req = lambda a, m, p, **k: _rel if m == "GET" else {}
+check("a broken release is not the next best", [(hunter._next_best("sonarr", "episodeId=1", lambda r: True, f) or [None])[0] for f in ((), hunter._Names(["Reigen [KiyoshiStar] [1080p]"]))], ["Reigen.[KiyoshiStar].[1080p]", "Reigen [Other]"])
+import inspect as _in
+check("every last-resort search gets the failed names", (_in.getsource(hunter.hunt_sonarr).count(", failed)"), _in.getsource(hunter.hunt_radarr).count(", failed)")), (3, 1))
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()
