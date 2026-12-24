@@ -479,6 +479,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 _, msg = jobs.submit("hunt", "Release Hunter: missing episodes & movies", hunter.run, True)
             elif self.path == "/posters_scan":
                 _, msg = jobs.submit("posters", "Find high-resolution posters (same artwork)", posters.scan)
+            elif self.path == "/posters_pick":
+                from . import posterpick
+                _, msg = jobs.submit("poster_pick", "Best poster for every season and film", posterpick.start)
             elif self.path == "/posters_sync":
                 _, msg = jobs.submit("posters_sync", "Push upgraded posters to Jellyfin", lambda: (True, posters.push_to_jellyfin(force=True) or "Nothing to push"))
             elif self.path == "/posters_apply_strong":

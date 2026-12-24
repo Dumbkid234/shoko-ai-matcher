@@ -21,7 +21,7 @@ import urllib.parse
 
 from . import audit, clients, config, db, http_pool, llm_agent, mappings, parser, telemetry
 
-SEARCH_BUDGET = 60            # Prowlarr searches per run (each one queries every enabled indexer)
+SEARCH_BUDGET = 120           # Prowlarr searches per run (each one queries every enabled indexer)
 MOVIE_SHARE = 0.25            # of them kept for Radarr: with 2,000 episodes missing the shows used all of them every run,
                               # and not one of 119 missing films had ever been searched
 MIN_HOURS_BETWEEN_RUNS = 4
@@ -90,7 +90,25 @@ def _failed_since(key, since):
                for x in (h.get("records", []) if isinstance(h, dict) else h))
 
 
-def _due(key, now):
+GONE_AFTER_H = 12
+
+
+def _gone(key, r, now):
+    """Sent more than GONE_AFTER_H hours ago, no longer in the queue and still no file (the caller checked both): it isn't
+    coming. The name is remembered like a failed one, so the next search takes another release. -> bool"""
+    if not r["pushed_title"] or not r["pushed_at"] or now - int(r["pushed_at"]) < GONE_AFTER_H * 3600:
+        return False
+    if not str(r["result"] or "").startswith("covered by"):   # a pack sent for another episode isn't this one's failure
+        m = _re.search(r"\(released as: (.*)\)$", r["pushed_title"])
+        with db.db_conn() as c:
+            c.execute("CREATE TABLE IF NOT EXISTS hunt_failed (item_key TEXT, title TEXT, at INTEGER NOT NULL, PRIMARY KEY (item_key, title))")
+            c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,?)",
+                          [(key, t, now) for t in {r["pushed_title"].split("  (released as:")[0]} | ({m.group(1)} if m else set())])
+    return True
+
+
+def _due(key, now, missing=False):
+    """missing: the item has no file and nothing of it is in the queue."""
     with db.db_conn() as c:
         r = c.execute("SELECT * FROM hunt_log WHERE item_key=?", (key,)).fetchone()
     if not r:
@@ -100,7 +118,7 @@ def _due(key, now):
     if r["pushed_at"] and now - int(r["pushed_at"]) < 3 * _DAY:
         # waiting for what was sent, unless the download failed (incomplete on usenet: 'Repair failed, not enough
         # repair blocks'); Sonarr blocklisted that copy, so another can be looked for now
-        return _failed_since(key, int(r["pushed_at"]))
+        return _failed_since(key, int(r["pushed_at"])) or (missing and _gone(key, r, now))
     return now - int(r["last_hunt"] or 0) >= _DAY * (2 ** min(int(r["misses"] or 0), 3))
 
 
@@ -1387,7 +1405,7 @@ def hunt_sonarr(budget, now, report):
     for kind, ep in _sonarr_wanted():
         if not ep.get("monitored") or int(ep["id"]) in queued or not ep.get("airDateUtc") or ep["airDateUtc"] > cutoff_dt:
             continue
-        if not _due(f"sonarr:ep:{ep['id']}", now):
+        if not _due(f"sonarr:ep:{ep['id']}", now, missing=kind == "missing"):
             continue
         by_series.setdefault(int(ep["seriesId"]), []).append((kind, ep))
     # a show whose sent download failed goes first (a copy is known to exist: The Tatami Galaxy's film waited a run
@@ -1613,7 +1631,7 @@ def hunt_sonarr(budget, now, report):
 
 
 # ------------------------------------------------------------------------------------------------ any version
-FILL_SEASONS_PER_RUN = 24     # Sonarr season searches per run for seasons nothing in your profile can fill
+FILL_SEASONS_PER_RUN = 40     # Sonarr season searches per run for seasons nothing in your profile can fill
 FILL_MAX_GB_PER_RUN = 250     # downloads this pass may start per run (the downloads drive is shared)
 FILL_SIZE_FLOOR = 0.4         # a release this share of Sonarr's minimum size still counts (old SD shows run small)
 _RE_SIZE_MIN = _re.compile(r"([\d.]+)\s*(KB|MB|GB|TB) is smaller than minimum allowed ([\d.]+)\s*(KB|MB|GB|TB)", _re.I)
@@ -1639,15 +1657,17 @@ def _penalised_formats(r, profile_id):
     return {str(f.get("name") or "") for f in r.get("customFormats") or [] if sc.get(str(f.get("name") or ""), 0) < 0}
 
 
-_LAST_RESORT_PENALTIES = {"av1", "anime lq groups"}   # rather a poor copy than no copy at all (old shows): your call
+_LAST_RESORT_PENALTIES = {"av1", "anime lq groups", "obfuscated", "bad dual groups"}   # rather a poor copy than no copy at all (old shows): your call
 
 
-def _last_resort_ok(r, profile_id):
+def _last_resort_ok(r, profile_id, pack=False):
     """Refused only for penalties you accept when nothing else exists (AV1), plus the usual score/size reasons."""
     pen = {x.lower() for x in _penalised_formats(r, profile_id)}
     if not pen or not pen <= _LAST_RESORT_PENALTIES:
         return False
-    rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+    if int(r.get("size") or 0) < 50e6:
+        return False
+    rej = _reasons(r, pack)
     for x in rej:
         if _RE_CF_MIN.search(x or "") or _RE_SIZE_MIN.search(x or ""):
             continue
@@ -1655,12 +1675,34 @@ def _last_resort_ok(r, profile_id):
     return True
 
 
-def _any_version_ok(r):
+# refusals that say nothing about the release itself, when the episode has no copy at all
+_RE_NO_MATTER = _re.compile(r"runtime of all episodes is 0|is not wanted in profile|^not enough seeders: [1-9]", _re.I)
+# ... and those of a pack that also holds episodes you have: only its missing ones are imported
+_RE_HAVE_SOME = _re.compile(r"^existing file on disk|season pack does not meet the upgrade criteria|^episode wasn't requested", _re.I)
+
+
+def _reasons(r, pack=False):
+    """The refusals that count. A size without a known episode length counts only below 50 MB a file. -> [reason]"""
+    rej = [str(x.get("reason") if isinstance(x, dict) else x) for x in r.get("rejections") or []]
+    unknown_len = any("runtime of all episodes is 0" in x.lower() for x in rej)
+    out = []
+    for x in rej:
+        if _RE_NO_MATTER.search(x) or (pack and _RE_HAVE_SOME.search(x)):
+            continue
+        if unknown_len and _RE_SIZE_MIN.search(x):
+            continue
+        out.append(x)
+    return out
+
+
+def _any_version_ok(r, pack=False):
     """Sonarr refused this release only because it isn't what your profile prefers: the minimum custom-format score
     (with a score that isn't negative: no AV1, raws or other formats you penalise) and/or a size somewhat under
     Sonarr's minimum (40%+; a 1981 TV show in 480p is small). Anything else - wrong series, blocklisted, unwanted
     quality, language - still keeps it out. -> bool"""
-    rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
+    if int(r.get("customFormatScore") or 0) < 0 or int(r.get("size") or 0) < 50e6:
+        return False
+    rej = _reasons(r, pack)
     if not rej:
         return True
     for x in rej:
@@ -1730,7 +1772,7 @@ def _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt, season_years=()):
     t = r.get("title") or ""
     rej = [x.get("reason") if isinstance(x, dict) else str(x) for x in r.get("rejections") or []]
     mapped = int(r.get("mappedSeriesId") or 0)
-    if not rej or _bundle(t) or _RE_MULTI_SEASON.search(t) or _foreign_only(t):
+    if not rej or _bundle(t) or _RE_MULTI_SEASON.search(t) or _foreign_only(t) or (size_sn > 1 and _one_file(t)):
         return False
     if mapped == sid:
         if not all(_RE_UNMAPPED.search(x) for x in rej):
@@ -1801,9 +1843,9 @@ def _show_name(rel_title):
 def _names_exactly(rel_title, tgt):
     """No numbers to check a pack against, so its show name must be this show and nothing more: 'Hello World and
     Another World' is not 'Another World (2019)'."""
-    nt = _show_name(rel_title)
-    want = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [tgt.get("title")] + list(tgt.get("alt_titles") or [])}
-    return bool(nt) and nt in want - {""}
+    want = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [tgt.get("title")] + list(tgt.get("alt_titles") or [])} - {""}
+    # the other language's title often stands in brackets: '[trisk] Kodomo no Omocha (Kodocha) (1996) (BD 480p HEVC Opus)'
+    return bool({_show_name(rel_title), _show_name(_re.sub(r"\([^)]*\)", " ", rel_title or ""))} & want)
 
 
 def _bracket_names_another(rel_title, ser, season_years=()):
@@ -1929,6 +1971,115 @@ def _any_rank(r):
     return (int(r.get("customFormatScore") or 0), int(r.get("qualityWeight") or 0), int(r.get("seeders") or 0), int(r.get("size") or 0))
 
 
+FILL_RULES = "10.150"
+
+
+def _one_file(t):
+    """The name of one video file, not of a pack: it ends in .mkv, or carries a checksum and no range ('Hajimari no
+    Boukensha-tachi Legend of Crystania[712x472][EB9BA832].mkv' is the film, not the three OVAs). -> bool"""
+    return bool(_re.search(r"\.(?:mkv|mp4|avi|ogm)\W*$", t or "", _re.I) or (_RE_CRC.search(t or "") and not _episode_range(t or "")))
+
+
+def _own_season_numbers(t, ser):
+    """The release's group is known to cut this show into seasons of its own, in any season: its 'S01' pack is 15 of
+    Saint Seiya's 73 episodes. -> bool"""
+    return any(_misnumbered(t, ser, s) for s in {int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []} | {1, 2, 3, 4, 5} if s > 0)
+
+
+def _part_packs(res, sn, still, ser, tgt, sn_years, clean, max_gb, guard_ok, first=1):
+    """Packs of a stretch of the season: '[Project MUSCLE] Kinnikuman Episodes 7-12 (DVD 480p)'. Only when the name is
+    this show's and Sonarr maps it to this season or can't read it; the most open episodes first.
+    -> [(release, [episode ids])]"""
+    out, left = [], dict(still)
+    cands = []
+    for r in res:
+        t = r.get("title") or ""
+        rng = _episode_range(t)
+        if not rng or rng[1] - rng[0] < 1 or int(r.get("mappedSeriesId") or 0) not in (0, int(ser.get("id") or 0)):
+            continue
+        if int(r.get("mappedSeriesId") or 0) and r.get("mappedSeasonNumber") not in (None, sn):
+            continue
+        tags = {int(m.group(1)) for m in _RE_SEASON_ONLY.finditer(t)}
+        if tags != {sn} and (tags or sn != first):
+            continue   # a bare range counts from the first season: 'Getter Robo (1973) 1 - 51' isn't Getter Robo G or Arc
+        if _RE_DISC.search(t) or _bundle(t) or _foreign_only(t) or _other_year(t, ser.get("year")) or _other_anime(t, ser, sn) or _named_for_another(t, ser, sn_years):
+            continue
+        if not _names_exactly(_re.sub(r"\b(?:episodes?|eps?)\b", " ", t, flags=_re.I), tgt):
+            continue
+        if id(r) not in clean and not _any_version_ok(r, pack=True) and not _last_resort_ok(r, ser.get("qualityProfileId"), pack=True) \
+                and not all(_RE_UNKNOWN_SERIES.search(x) or _RE_UNMAPPED.search(x) for x in _reasons(r, pack=True)):
+            continue
+        cands.append((r, rng))
+    while left and cands:
+        cover = lambda c: {n for n in left if c[1][0] <= n <= c[1][1]}
+        r, rng = max(cands, key=lambda c: (len(cover(c)), id(c[0]) in clean, int(c[0].get("qualityWeight") or 0), int(c[0].get("seeders") or 0)))
+        nums = cover((r, rng))
+        if not nums:
+            break
+        cands.remove((r, rng))
+        gb = int(r.get("size") or 0) / 1e9
+        if gb > max_gb or gb > 2 + 2 * len(nums) or not guard_ok(r, nums):
+            continue
+        max_gb -= gb
+        out.append((r, [int(left[n]["id"]) for n in nums]))
+        left = {n: e for n, e in left.items() if n not in nums}
+    return out
+
+
+def _numbers_of(picks, missing):
+    """Which missing episodes these releases hold. missing: {number: episode}. -> set of numbers"""
+    out = set()
+    for r, ep_ids in picks:
+        if ep_ids:
+            out |= {n for n, e in missing.items() if int(e["id"]) in ep_ids}
+        elif r.get("fullSeason"):
+            out |= set(missing)
+        else:
+            out |= {int(n) for n in r.get("mappedEpisodeNumbers") or []} & set(missing)
+    return out
+
+
+def _gap_pack(res, sid, sn, still, all_eps, ser, tgt, sn_years, rank, clean, max_gb, guard_ok):
+    """One pack for the episodes still open, though it holds others you already have. Either this season's pack, or the
+    whole show by absolute numbers ('Saint Seiya (1986) 001-114'). -> (release, [episode ids]) or None"""
+    regular = {int(e.get("seasonNumber") or 0) for e in all_eps if int(e.get("seasonNumber") or 0) > 0}
+    size_sn = max(1, sum(1 for e in all_eps if int(e.get("seasonNumber") or 0) == sn))
+    season_ids = [int(e["id"]) for e in all_eps if int(e.get("seasonNumber") or 0) == sn]
+    out = []
+    for r in res:
+        t = r.get("title") or ""
+        if int(r.get("size") or 0) / 1e9 > max_gb or _RE_DISC.search(t) or _bundle(t) or _foreign_only(t) or (size_sn > 1 and _one_file(t)):
+            continue
+        if _other_year(t, ser.get("year")) or _other_anime(t, ser, sn) or _named_for_another(t, ser, sn_years):
+            continue
+        mapped, rng = int(r.get("mappedSeriesId") or 0), _episode_range(t)
+        ids = None
+        if rng and mapped in (0, sid) and _names_exactly(t, tgt) and rng[0] <= 1:
+            # numbered through the whole show: every open episode's absolute number has to be in the range
+            holds = [e for e in all_eps if int(e.get("seasonNumber") or 0) > 0 and rng[0] <= int(e.get("absoluteEpisodeNumber") or 0) <= rng[1]]
+            top = max([int(e.get("absoluteEpisodeNumber") or 0) for e in all_eps if int(e.get("seasonNumber") or 0) == sn] or [0])
+            if rng[1] >= top > 0 and {int(e["id"]) for e in still.values()} <= {int(e["id"]) for e in holds}:
+                ids = [int(e["id"]) for e in holds if not e.get("hasFile") and e.get("monitored")]
+        if not ids and _own_season_numbers(t, ser):
+            continue
+        if not ids and mapped == sid and r.get("fullSeason") and r.get("mappedSeasonNumber") == sn and not _RE_NOT_SERIES.search(_RE_SEASON_ONLY.sub(" ", t)):
+            ids = season_ids
+        if not ids and _whole_season_pack(r, sid, sn, size_sn, regular, ser, tgt, sn_years):
+            ids = season_ids
+        if not ids or not guard_ok(r, set(still)):
+            continue
+        if id(r) not in clean:
+            unread = all(_RE_UNKNOWN_SERIES.search(x) or _RE_UNMAPPED.search(x) for x in _reasons(r, pack=True))
+            if not (unread and _pack_score_ok(t, ser)) and not _any_version_ok(r, pack=True) and not _last_resort_ok(r, ser.get("qualityProfileId"), pack=True):
+                continue
+        out.append((r, ids))
+    if not out:
+        return None
+    # torrents by seeders, or a usenet copy; the better quality first among those that will finish
+    return max(out, key=lambda p: (id(p[0]) in clean or not (p[0].get("rejections") or []), p[0].get("protocol") == "usenet" or int(p[0].get("seeders") or 0) >= 3,
+                                   int(p[0].get("qualityWeight") or 0), int(p[0].get("seeders") or 0)))
+
+
 def fill_missing(now, report):
     """Missing episodes nothing in your profile can fill: take any decent version, so the show isn't empty. Sonarr
     upgrades it later when something your profile prefers appears.
@@ -1962,9 +2113,13 @@ def fill_missing(now, report):
         with db.db_conn() as c:
             r = c.execute("SELECT result FROM hunt_log WHERE item_key=?", (f"sonarr:fill:{k[0]}:{k[1]}",)).fetchone()
         return bool(r and str(r["result"] or "").startswith("deferred:"))
-    order = sorted((k for k in seasons if _due(f"sonarr:fill:{k[0]}:{k[1]}", now)),
+    if db.get_setting("hunt_fill_rules", "") != FILL_RULES:   # new rules: every season is worth another look now
+        with db.db_conn() as c:
+            c.execute("DELETE FROM hunt_log WHERE item_key LIKE 'sonarr:fill:%'")
+        db.set_setting("hunt_fill_rules", FILL_RULES)
+    order = sorted((k for k in seasons if _due(f"sonarr:fill:{k[0]}:{k[1]}", now, missing=True)),
                    key=lambda k: (not deferred(k), files(k[0]) > 0, -len(seasons[k]) / max(1, _season_size(*k))))
-    done, gb_left = 0, _fill_budget_gb()
+    done, gb_left, taken = 0, _fill_budget_gb(), set()   # taken: episodes of other seasons a whole-show pack brings
     gb_run = gb_left
     for sid, sn in order:
         if done >= FILL_SEASONS_PER_RUN or gb_left <= 0:
@@ -1975,7 +2130,10 @@ def fill_missing(now, report):
             continue
         done += 1
         key, label = f"sonarr:fill:{sid}:{sn}", f"{title} S{sn:02d} (any version)"
-        missing = {int(e["episodeNumber"]): e for e in seasons[(sid, sn)]}
+        missing = {int(e["episodeNumber"]): e for e in seasons[(sid, sn)] if int(e["id"]) not in taken}
+        if not missing:
+            done -= 1
+            continue
         size_sn = max(1, _season_size(sid, sn))
         sn_years = {int(str(e.get("airDate") or "0")[:4] or 0) for e in config.ttl_cached(
             f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])
@@ -1986,8 +2144,8 @@ def fill_missing(now, report):
             _log(key, label, now, None, f"season search failed: {str(ex)[:80]}")
             continue
         res = [r for r in res if _alive(r) and not _RE_SUBS_ONLY.search(r.get("title") or "")]
-        tgt = {"title": title, "alt_titles": [a.get("title") for a in ser.get("alternateTitles") or []] + _main_titles(tvdb_id=ser.get("tvdbId")),
-               "tvdb_id": ser.get("tvdbId")}
+        tgt = {"title": title, "alt_titles": [a.get("title") for a in ser.get("alternateTitles") or []] + _main_titles(tvdb_id=ser.get("tvdbId"))
+               + list(audit._anidb_titles(ser.get("tvdbId")) or []), "tvdb_id": ser.get("tvdbId")}
         # Sonarr's mapping alone isn't enough: 'Yandere Dark Elf S01E01 A Girl I Met in Another World' was mapped to
         # Another World (2019). The release has to name this show, and a bundle of several shows/seasons is skipped
         # ('Strike Witches (S1 +S2 + 501st + Movie), Brave Witches (S1 + OVA)').
@@ -1996,11 +2154,13 @@ def fill_missing(now, report):
         used = _imported_titles(sid)
         res = [r for r in res if _norm_rel(r.get("title") or "") not in used
                and not any("crc:" + m.upper() in used for m in _RE_CRC.findall(r.get("title") or ""))]
-        ok_now = [r for r in res if _any_version_ok(r)]
-        if not any(int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn for r in ok_now):
-            # nothing without a penalty: a release refused only for AV1 is still better than no copy (your call)
-            ok_now = [r for r in res if _last_resort_ok(r, ser.get("qualityProfileId"))]
-        ok_ids = {id(r) for r in ok_now}
+        failed = _sent_and_failed(key)
+        res = [r for r in res if (r.get("title") or "") not in failed]
+        clean = {id(r) for r in res if _any_version_ok(r, pack=bool(r.get("fullSeason") or _episode_range(r.get("title") or "")))}
+        # a release refused only for AV1 or a low-ranked group is still better than no copy (your call): it ranks behind
+        # every clean one, and fills only what those leave
+        ok_ids = clean | {id(r) for r in res if _last_resort_ok(r, ser.get("qualityProfileId"), pack=bool(r.get("fullSeason")))}
+        rank = lambda r: (id(r) in clean,) + _any_rank(r)
         mine = [r for r in res if int(r.get("mappedSeriesId") or 0) == sid and r.get("mappedSeasonNumber") == sn and id(r) in ok_ids
                 and (audit.release_title_score(r.get("title") or "", tgt) or 0) >= 0.5 and not _bundle(r.get("title") or "")
                 and not _other_year(r.get("title") or "", ser.get("year")) and not _too_heavy(r, ser, size_sn)
@@ -2016,7 +2176,12 @@ def fill_missing(now, report):
             except Exception:
                 sev = ""
             return sev != "blatant"
-        packs = sorted((r for r in mine if r.get("fullSeason")), key=_any_rank, reverse=True)
+        # a volume ('Kodocha Vol. 1-4') is no season pack, whatever Sonarr reads
+        packs = sorted((r for r in mine if r.get("fullSeason") and not _RE_NOT_SERIES.search(_RE_SEASON_ONLY.sub(" ", r.get("title") or ""))
+                        and not _own_season_numbers(r.get("title") or "", ser)), key=rank, reverse=True)
+        singles_clean = {int(n) for r in mine if not r.get("fullSeason") and id(r) in clean for n in r.get("mappedEpisodeNumbers") or []} & set(missing)
+        if len(singles_clean) >= 0.5 * len(missing):
+            packs = [r for r in packs if id(r) in clean]   # no poor pack while clean episodes cover most of it
         # the best pack that fits what this run may still download: Mazinger Z's 195 GB BD remux pack was picked and
         # then skipped as too large every run, while a 47 GB 1080p pack of the same 92 episodes sat next to it
         best = next((r for r in packs[:5] if guard_ok(r, set(missing))), None)
@@ -2034,11 +2199,31 @@ def fill_missing(now, report):
             best = next((r for r in fits[:5] if guard_ok(r, set(missing))), None)
         pack = best
         picks, why = [], ""
-        if pack and len(missing) >= 0.5 * size_sn:
+        all_eps0 = config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: [])
+        whole = None
+        if (pack and id(pack) not in clean) or (not pack and len(missing) >= 5 and len(singles_clean) < len(missing)):
+            # an AV1 or low-ranked season pack, or a few scattered episodes ('Saint Seiya [TSHS] episode 039 (VHS HiFi
+            # rip)'), only when no ordinary pack of the whole show has them all
+            most = min(gb_left, 12 + 3 * len(missing))
+            whole = _gap_pack([r for r in res if id(r) in clean], sid, sn, missing, all_eps0, ser, tgt, sn_years, rank, clean, most, guard_ok)
+            first = min([int(e.get("seasonNumber") or 0) for e in all_eps0 if int(e.get("seasonNumber") or 0) > 0] or [sn])
+            if not whole and sn != first:
+                # Sonarr lists a pack numbered through the whole show only under its first season
+                try:
+                    res1 = [r for r in http_pool.arr_req("sonarr", "GET", f"/api/v3/release?seriesId={sid}&seasonNumber={first}", timeout=240) or []
+                            if _alive(r) and _episode_range(r.get("title") or "") and (r.get("title") or "") not in failed
+                            and _norm_rel(r.get("title") or "") not in used and _any_version_ok(r, pack=True)]
+                    clean |= {id(r) for r in res1}
+                    whole = _gap_pack(res1, sid, sn, missing, all_eps0, ser, tgt, sn_years, rank, clean, most, guard_ok)
+                except Exception as ex:
+                    report["errors"].append(f"{label}: first season search failed: {str(ex)[:80]}")
+        if whole:
+            picks, why = [whole], "a pack of the whole show, only the missing episodes are imported"
+        elif pack and len(missing) >= 0.5 * size_sn:
             picks, why = [(pack, None)], "season pack"
         else:
             covered = set()
-            for r in sorted((r for r in mine if not r.get("fullSeason")), key=_any_rank, reverse=True):
+            for r in sorted((r for r in mine if not r.get("fullSeason")), key=rank, reverse=True):
                 nums = set(int(n) for n in r.get("mappedEpisodeNumbers") or [])
                 if nums and nums <= set(missing) and not (nums & covered) and guard_ok(r, nums):
                     picks.append((r, None))
@@ -2077,11 +2262,27 @@ def fill_missing(now, report):
             if extra:
                 picks += [(r, [eid]) for eid, r in extra.items()]
                 why = (why + " + " if why else "") + f"{len(extra)} episode release(s) Sonarr didn't recognise, named exactly for this show"
+        # 5. packs that also hold episodes you have (Saint Seiya 001-114 for S01E34-73, One Outs for E13, E19 and E20):
+        # taken for what is still open, when the size is in proportion; the importer leaves out what you have
+        got = _numbers_of(picks, missing)
+        still = {n: e for n, e in missing.items() if n not in got}
+        if still:
+            all_eps = config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: [])
+            p5 = _gap_pack(res, sid, sn, still, all_eps, ser, tgt, sn_years, rank, clean, min(gb_left, 12 + 3 * len(still)), guard_ok)
+            if p5:
+                picks.append(p5)
+                why = (why + " + " if why else "") + "a pack for the rest, only the missing episodes are imported"
+            else:
+                parts = _part_packs(res, sn, still, ser, tgt, sn_years, clean, gb_left, guard_ok,
+                                    first=min([int(e.get("seasonNumber") or 0) for e in all_eps if int(e.get("seasonNumber") or 0) > 0] or [1]))
+                if parts:
+                    picks += parts
+                    why = (why + " + " if why else "") + f"{len(parts)} pack(s) of a stretch of the season"
         if not picks:
             _log(key, label, now, None, f"nothing usable in any version ({len(res)} result(s))")
             report["missed"].append(f"{label}: nothing usable in any version")
             continue
-        sent = []
+        sent, sent_picks = [], []
         for r, ep_ids in picks:
             gb = int(r.get("size") or 0) / 1e9
             if gb > gb_left:
@@ -2098,12 +2299,15 @@ def fill_missing(now, report):
                     continue
             gb_left -= gb
             sent.append(r.get("title") or "")
+            sent_picks.append((r, ep_ids))
+            taken |= set(ep_ids or [])
         if sent:
             msg = (f"any version ({why}): " + " | ".join(t[:90] for t in sent[:3]) + (f" (+{len(sent) - 3} more)" if len(sent) > 3 else "")
                    + ". Sonarr upgrades it when something your profile prefers appears")
             _log(key, label, now, sent[0], msg)
-            for e in missing.values():
-                _log(f"sonarr:ep:{e['id']}", label, now, sent[0], "covered by " + msg[:150])
+            # only the episodes these releases hold: 7 single episodes once marked all 125 missing Kinnikuman ones as sent
+            for n in _numbers_of(sent_picks, missing):
+                _log(f"sonarr:ep:{missing[n]['id']}", label, now, sent[0], "covered by " + msg[:150])
             report["sent"].append(f"{label}: {msg}")
         else:
             _log(key, label, now, None, "deferred: usable release(s) wait for room in the next run's download budget", miss=False)
@@ -2377,7 +2581,7 @@ def hunt_radarr(budget, now, report):
         queued = {int(x["movieId"]) for x in (q.get("records") or []) if x.get("movieId")}
     except Exception:
         pass
-    wanted = [(k, m) for k, m in _radarr_wanted() if int(m["id"]) not in queued and _due(f"radarr:movie:{m['id']}", now)]
+    wanted = [(k, m) for k, m in _radarr_wanted() if int(m["id"]) not in queued and _due(f"radarr:movie:{m['id']}", now, missing=k == "missing")]
     wanted.sort(key=lambda km: _last_hunt(f"radarr:movie:{km[1]['id']}"))
     for kind, m in wanted:
         if budget <= 0 or len(report["sent"]) >= MAX_PUSHES:
