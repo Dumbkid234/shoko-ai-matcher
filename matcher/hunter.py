@@ -2058,6 +2058,13 @@ def _numbers_of(picks, missing):
     return out
 
 
+def _first_run(all_eps, n):
+    """The show's first n regular episodes, when their absolute numbers are 1-n. Later series can count from 1 again
+    (Saint Seiya's season 10 has 75-98 too, and a pack of 001-114 was linked to it). -> [episode] or None"""
+    run = sorted((e for e in all_eps if int(e.get("seasonNumber") or 0) > 0), key=lambda e: (int(e["seasonNumber"]), int(e["episodeNumber"])))[:n]
+    return run if len(run) == n and [int(e.get("absoluteEpisodeNumber") or 0) for e in run] == list(range(1, n + 1)) else None
+
+
 def _gap_pack(res, sid, sn, still, all_eps, ser, tgt, sn_years, rank, clean, max_gb, guard_ok):
     """One pack for the episodes still open, though it holds others you already have. Either this season's pack, or the
     whole show by absolute numbers ('Saint Seiya (1986) 001-114'). -> (release, [episode ids]) or None"""
@@ -2075,7 +2082,11 @@ def _gap_pack(res, sid, sn, still, all_eps, ser, tgt, sn_years, rank, clean, max
         ids = None
         if rng and mapped in (0, sid) and _names_exactly(t, tgt) and rng[0] <= 1:
             # numbered through the whole show: every open episode's absolute number has to be in the range
-            holds = [e for e in all_eps if int(e.get("seasonNumber") or 0) > 0 and rng[0] <= int(e.get("absoluteEpisodeNumber") or 0) <= rng[1]]
+            holds = {}
+            for e in _first_run(all_eps, rng[1]) or sorted(all_eps, key=lambda e: int(e.get("seasonNumber") or 0)):
+                if int(e.get("seasonNumber") or 0) > 0 and rng[0] <= int(e.get("absoluteEpisodeNumber") or 0) <= rng[1]:
+                    holds.setdefault(int(e["absoluteEpisodeNumber"]), e)   # one episode per number, the earliest season's
+            holds = list(holds.values())
             top = max([int(e.get("absoluteEpisodeNumber") or 0) for e in all_eps if int(e.get("seasonNumber") or 0) == sn] or [0])
             if rng[1] >= top > 0 and {int(e["id"]) for e in still.values()} <= {int(e["id"]) for e in holds}:
                 ids = [int(e["id"]) for e in holds if not e.get("hasFile") and e.get("monitored")]
@@ -3477,7 +3488,14 @@ def import_blocked_regular():
                                       "&filterExistingFiles=false", timeout=60) or []
         except Exception:
             continue
-        whole = _number_whole_run(items, eps, r0.get("title") or "")
+        whole, rng = False, _episode_range(r0.get("title") or "")
+        if rng and rng[0] == 1 and rng[1] >= 20 and rng[1] == sum(str(i.get("path") or "").lower().endswith(_VIDEO) for i in items):
+            run = _first_run(http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(r0['seriesId'])}", timeout=60) or [], rng[1])
+            own = {int(e["id"]): e for e in run or []}
+            whole = bool(own) and _number_whole_run(items, own, r0.get("title") or "")
+            if whole:
+                eps = own
+                filled = {i for i, e in eps.items() if e.get("hasFile")}
         before = _imported_before(dl)
         items = [i for i in items if os.path.basename(str(i.get("path") or "")) not in before]
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6

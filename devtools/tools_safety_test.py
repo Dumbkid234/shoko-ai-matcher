@@ -655,6 +655,8 @@ _we = {n: {"absoluteEpisodeNumber": n, "seasonNumber": 1 if n <= 20 else 2, "epi
 _wf = lambda cut: [{"path": f"/d/[D] Seiya S{1 if n <= cut else 2:02d}E{n if n <= cut else n - cut:02d} [720p].mkv", "episodes": [], "rejections": [{"reason": "x"}]} for n in range(30, 0, -1)]
 _w1, _w2 = _wf(12), _wf(20)
 check("a pack cut into its own seasons", [hunter._number_whole_run(_w1, _we, "[D] Seiya (1986) 001-030 [720p]"), [v["episodes"][0]["id"] for v in _w1 if "S02E01" in v["path"]], hunter._number_whole_run(_w2, _we, "[D] Seiya 001-030"), hunter._number_whole_run(_wf(12)[1:], _we, "[D] Seiya 001-030"), hunter._number_whole_run(_wf(12), _we, "[D] Seiya S01")], [True, [13], False, False, False])
+_fr = [{"id": 10 * s + e, "seasonNumber": s, "episodeNumber": e, "absoluteEpisodeNumber": a} for s, e, a in ((1, 1, 1), (1, 2, 2), (2, 1, 3), (10, 1, 2), (10, 2, 3), (0, 1, 1))]
+check("the first run, not a later series' numbers", [[e["id"] for e in hunter._first_run(_fr, 3) or []], hunter._first_run(_fr, 4)], [[11, 12, 21], None])
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()
