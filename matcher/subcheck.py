@@ -49,7 +49,7 @@ def english_line(text):
     w = [x.strip("'") for x in re.findall(r"[a-z']+", str(text or "").lower())]
     w = [x for x in w if x]
     common = [x for x in w if x in _COMMON]
-    return len(w) >= 3 and (len({x for x in common if len(x) >= 3}) >= 1 and len(common) >= 2)
+    return len(w) >= 3 and any(len(x) >= 3 for x in common) and (len(common) >= 2 or sum(len(x) >= 4 for x in w) >= 2)
 
 
 def frames(path, minutes):
