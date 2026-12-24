@@ -2708,6 +2708,16 @@ def run(force=False):
     db.set_setting("hunt_last_run", str(now))
     budget = int(db.get_setting("hunt_budget", str(SEARCH_BUDGET)) or SEARCH_BUDGET)
     report = {"searched": [], "sent": [], "missed": [], "errors": [], "fallback_left": FALLBACK_SEARCHES}
+    if config.ANIME_SONARR_URL:
+        config.set_state(progress="Release Hunter: missing episodes that are already in your folders...")
+        try:
+            from . import adopt
+            found = [(t, r["episodes"]) for t, r in adopt.adopt_strays() if r["episodes"]]
+            if found:
+                report["on_disk"] = [f"{t}: {n} file(s)" for t, n in found]
+                time.sleep(30)   # Sonarr moves them in; nothing it just got is searched for
+        except Exception as ex:
+            report["errors"].append(f"Files already on disk: {str(ex)[:120]}")
     config.set_state(progress="Release Hunter: looking for missing episodes...")
     if config.ANIME_SONARR_URL:
         try:
@@ -2762,7 +2772,7 @@ def recent(limit=50):
 
 # ------------------------------------------------------------------------------------------------ imports
 # opening/ending videos, previews, menus, commercials: never an episode or a special
-_RE_EXTRA_FILE = _re.compile(r"(?:\bNC(?:OP|ED)\d*[a-z]?\b|(?<![A-Za-z])(?:OP|ED)\s?\d{1,2}[a-z]?(?![A-Za-z0-9])|"
+_RE_EXTRA_FILE = _re.compile(r"(?:\bNC(?:OP|ED)\d*[a-z]?\b|(?<![A-Za-z0-9])(?:OP|ED)\s?\d{1,2}[a-z]?(?![A-Za-z0-9])|"
                             r"(?i:\bcreditless\b|\bclean\s(?:opening|ending)\b|\bpreview\b|\byokoku\b|\bmenu\b|\btrailer\b|"
                             r"\bteaser\b|\b(?:nc)?(?:op|ed|opening|ending|cm|pv)s?\s(?:&\s(?:ed|endings?)\s)?collection\b)|\bPV\s?\d*\b|\bCM\s?\d+\b|\bBD\s?Box\s(?:CM|PV)\b)")
 _VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm")
@@ -3261,6 +3271,37 @@ def _number_some_unread(vids, eps):
                           "monitored": e.get("monitored", True)}]
 
 
+_RE_ZERO_FILE = _re.compile(r"(?<![A-Za-z0-9.])00(?:v\d)?(?![A-Za-z0-9.])")
+
+
+def _drop_extra_copies(vids):
+    """Files that must not stop the rest of a download from going in:
+      - the same episode in several sizes ('Galaxy Tylor - 06 [480p]', '[720p]' and '[1080p]' in one download): only
+        the best one is kept;
+      - a file numbered 00 that Sonarr found no episode for (Crystania's 2 GB '00v2' is its film), beside files it did
+        place. -> [files]"""
+    if any(v.get("episodes") for v in vids):
+        vids = [v for v in vids if v.get("episodes") or not _RE_ZERO_FILE.search(
+            _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]).replace("_", " "))]
+
+    def size(v):
+        m = _re.search(r"(?<!\d)(\d{3,4})p\b", os.path.basename(str(v.get("path") or "")))
+        res = int(m.group(1)) if m else int((((v.get("quality") or {}).get("quality") or {}).get("resolution")) or 0)
+        return res, int(v.get("size") or 0)
+
+    def bare(v):
+        n = os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]
+        return _re.sub(r"\[[^\]]*\]|\([^)]*\)|\b\d{3,4}p\b", " ", n).strip().lower()
+    best = {}
+    for v in vids:
+        ids = tuple(sorted(int(e["id"]) for e in v.get("episodes") or [] if e.get("id")))
+        k = (ids, bare(v))   # the same name apart from the size: two different names for one episode stay a conflict
+        if ids and (k not in best or size(v) > size(best[k])):
+            best[k] = v
+    keep = {id(v) for v in best.values()}
+    return [v for v in vids if not v.get("episodes") or id(v) in keep]
+
+
 def _pack_extra_ok(item, rel_title):
     """A pack's file for episodes Sonarr didn't list in the grab ('E01-04' grabbed for E04, 'Seasons 01-02' grabbed for
     S01E01-02) still goes in when those episodes are empty and monitored and the name says so plainly: the file is
@@ -3391,6 +3432,7 @@ def import_blocked_regular():
             vids = _number_by_title(vids, int(r0["seriesId"]), eps)
             _number_unread_files(vids, eps)
             _number_some_unread(vids, eps)
+        vids = _drop_extra_copies(vids)
         plan, used, ok = [], set(), bool(vids)
         for v in vids:
             ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}

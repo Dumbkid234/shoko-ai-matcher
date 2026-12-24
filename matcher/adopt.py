@@ -289,8 +289,9 @@ def _series_name(f):
     return config.ttl_cached(f"adopt_name_{int(sid)}", 86400, lambda: (http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}", timeout=30) or {}).get("Name") or "")
 
 
-def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only_tvdb=None, root="/anime"):
-    """-> report dict. folder: the top folder name inside the library (as Shoko's relative path has it)."""
+def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only_tvdb=None, root="/anime", strays_of=None, names=None):
+    """-> report dict. folder: the top folder name inside the library (as Shoko's relative path has it).
+    strays_of/names: only these files of a show Sonarr already manages, and only into that show's own empty slots."""
     mappings.MAPPINGS.refresh_if_needed()
     sonarr_all = http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=120) or []
     radarr_all = http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=120) or []
@@ -304,6 +305,8 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
         name = rp.rsplit("/", 1)[-1]
         if not name.lower().endswith(_VIDEO) or not os.path.exists(os.path.join(root, rp)):
             continue   # not a video, or already moved/deleted (Shoko's list can lag behind)
+        if names is not None and name not in names:
+            continue
         refs = [(x["SeriesID"].get("AniDB"), e["ID"]) for x in f.get("SeriesIDs") or [] for e in x.get("EpisodeIDs") or []]
         aids = {a for a, _ in refs if a}
         if not refs or len(aids) != 1:
@@ -311,7 +314,7 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
             continue
         aid = next(iter(aids))
         tmdb = None
-        if len(refs) == 1 and _ep_info(refs[0][1])[0] == "Episode":   # not a film's openings or trailers
+        if not strays_of and len(refs) == 1 and _ep_info(refs[0][1])[0] == "Episode":   # not a film's openings or trailers
             tmdb = _tmdb_movie(aid) if _anidb_type(aid) == "Movie" else None
             if not tmdb and films_only:
                 tmdb = _film_by_name(_series_name(f), _ep_meta(refs[0][1]), _minutes(f))
@@ -348,7 +351,7 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
         known = next((x for x in sonarr_all if len(tvdbs) == 1 and int(x.get("tvdbId") or 0) == next(iter(tvdbs))), None)
         if not only_tvdb and (not slots or (known and not all((ss, e1) in _slots(known, slots_cache) for _, ss, e1 in slots))):
             tm = {int(t) for x in f.get("SeriesIDs") or [] for t in ((x["SeriesID"].get("TMDB") or {}).get("Show") or [])}
-            for group in _show_groups(name, _series_name(f), tm, sonarr_all):
+            for group in ([[strays_of]] if strays_of else _show_groups(name, _series_name(f), tm, sonarr_all)):
                 got = [(x, _slot_by_evidence(name, [_ep_meta(e) for _, e in refs], _minutes(f), x.get("title"), list(_slots(x, slots_cache).values())))
                        for x in group]
                 got = [(x, e) for x, e in got if e]
@@ -361,6 +364,9 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
             rep["left"].append((name, "no TVDB slot in the mapping lists" if not slots else "maps to several TVDB shows"))
             continue
         tvdb = next(iter(tvdbs))
+        if strays_of and tvdb != int(strays_of.get("tvdbId") or 0):
+            rep["left"].append((name, "belongs to another show"))
+            continue
         s = _sonarr_series(tvdb, sonarr_all, sonarr_profile, dry)
         if not s:
             if dry:
@@ -379,7 +385,7 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
     if not dry:
         # Sonarr/Radarr run as the media user: a root-owned pack folder would make every move fail with 'Permission denied'
         top = os.path.join(root, folder)
-        for dirpath, dirnames, filenames in os.walk(top):
+        for dirpath, dirnames, filenames in os.walk(top) if not strays_of else []:
             _media_owner(dirpath, *[os.path.join(dirpath, f) for f in filenames])
     if dry:
         rep["episodes"] = sum(len(v) for v in ep_plan.values())
@@ -438,6 +444,49 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
 
 
 AUTO_PER_RUN = 5
+
+
+def stray_files(series):
+    """Video files lying in a show's own folder that Sonarr has no record of, for a show with monitored gaps.
+    Kodocha's episodes 52-102 were there as 'S02E01-51' and Kamichu's four 'missing' episodes under the disc's own
+    numbers, and the Hunter downloaded them again. -> {file name}"""
+    st = series.get("statistics") or {}
+    top = series.get("path") or ""
+    if int(st.get("episodeFileCount") or 0) >= int(st.get("totalEpisodeCount") or 0) or not os.path.isdir(top):
+        return set()
+    disk = {n for _, _, fs in os.walk(top) for n in fs if n.lower().endswith(_VIDEO)}
+    if len(disk) <= int(st.get("episodeFileCount") or 0):
+        return set()
+    known = {os.path.basename(f.get("path") or "") for f in
+             http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={int(series['id'])}", timeout=60) or []}
+    return disk - known
+
+
+def adopt_strays(dry=False):
+    """Before anything is searched: files already in a show's folder go into the empty episodes Shoko's hash proves
+    they are. Nothing is deleted, a filled episode is never touched; files without a certain empty place are
+    remembered and left alone. -> [(show, report)]"""
+    from . import db
+    import json
+    seen = set(json.loads(db.get_setting("strays_left", "[]") or "[]"))
+    out = []
+    for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=120) or []:
+        try:
+            names = {n for n in stray_files(s) if f"{s['id']}:{n}" not in seen}
+            if not names:
+                continue
+            r = adopt_folder(os.path.basename(s["path"].rstrip("/")), dry=dry, strays_of=s, names=names)
+        except Exception as ex:
+            print(f"[WARN] Files Sonarr doesn't know in '{s.get('title')}': {str(ex)[:120]}")
+            continue
+        out.append((s.get("title"), r))
+        # 'not identified' may change once Shoko has hashed the file, so only settled answers are remembered
+        seen |= {f"{s['id']}:{n}" for n, why in r["left"] if why in ("slot already has a file", "belongs to another show")}
+        if r["episodes"] and not dry:
+            config.diag_log("ADOPT", f"'{s.get('title')}': {r['episodes']} file(s) already in its folder now fill missing episodes, nothing downloaded")
+    if not dry:
+        db.set_setting("strays_left", json.dumps(sorted(seen)[-4000:]))
+    return out
 
 
 def unmanaged_folders(root="/anime"):
