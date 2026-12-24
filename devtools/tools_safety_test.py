@@ -589,6 +589,18 @@ check("the only TV entry owns the show's posters", bool(_pk.proof({"season": "x"
 _pk.same_picture = _sp
 _im = lambda w, h, lang=None, v=0: {"w": w, "h": h, "lang": lang, "votes": v}
 check("large and clean first", [sorted([_im(2000, 3000, "ja", 9), _im(1000, 1500, None, 9), _im(2000, 3000, None, 1)], key=_pk.order, reverse=True)[i]["w"] for i in (0, 1)] + [_pk.big_enough(_im(*x)) for x in ((900, 1350), (2000, 3000, "de"), (2000, 1125), (1000, 1426))], [2000, 1000, False, False, False, True])
+# ---- v10.153: extra copies in one download, files already on disk
+_v = lambda n, eid=None, mb=80: {"path": f"/d/{n}.mkv", "size": mb * 1e6, "episodes": [{"id": eid}] if eid else []}
+_dx = lambda *v: [x["path"][3:-4] for x in hunter._drop_extra_copies(list(v))]
+check("best of several sizes, 00 left out", [_dx(_v("[H] Tylor - 06 [720p]", 6, 51), _v("[H] Tylor - 06 [1080p]", 6, 85)), _dx(_v("[RUE]_Crystania_-_01_-_Chaos_Ring_[A]", 1), _v("[RUE]_Crystania_-_00v2_[B]")), len(_dx(_v("Show - 05 [1080p]", 5), _v("Other Show - 05 [1080p]", 5))), len(_dx(_v("Show - 01", 1), _v("Show - 07"))), len(_dx(_v("Show - 00"))), len(_dx(_v("Show - 01", 1), _v("Show - 100 [x]")))],
+      [["[H] Tylor - 06 [1080p]"], ["[RUE]_Crystania_-_01_-_Chaos_Ring_[A]"], 2, 2, 1, 2])
+import tempfile as _tf
+from matcher import adopt as _ad
+_d = _tf.mkdtemp()
+for _n in ("a.mkv", "S02E01.mkv", "S02E01.en.srt"):
+    open(f"{_d}/{_n}", "w").close()
+_ad.http_pool.arr_req = lambda *a, **k: [{"path": f"{_d}/a.mkv"}]
+check("files Sonarr doesn't know", [_ad.stray_files({"id": 1, "path": _d, "statistics": {"episodeFileCount": 1, "totalEpisodeCount": t}}) for t in (3, 1)], [{"S02E01.mkv"}, set()])
 import glob, re as _re2
 _used = {k for f in glob.glob("matcher/*.py") for k in _re2.findall(r"set_setting\(\s*[\"']([a-z_0-9]+)[\"']", open(f).read())}
 check("every setting the code writes is known", sorted(_used - set(config.ALLOWED_SETTINGS) - set(config.INTERNAL_SETTINGS)), [])
