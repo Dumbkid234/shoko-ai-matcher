@@ -196,12 +196,12 @@ def queue_watcher_loop():
             if config.audit_lock.locked():
                 telemetry.bump("queue_watch_skipped_busy")
             else:
-                from . import hunter
+                from . import hunter, subcheck
                 # each step on its own: one that keeps failing (Radarr down, one odd queue entry) used to stop every
                 # step after it, the Release Hunter and the Arr Guard included, for as long as it lasted
                 for step in (_watch_queues, hunter.fix_blocked_imports, hunter.import_blocked_regular, hunter.fix_blocked_radarr,
                              hunter.clean_stale_blocked, hunter.decide_stalled_queue, hunter.import_orphaned, _start_hunt_if_due,
-                             engine.sweep_pending_tier1, _start_guard_if_due):
+                             engine.sweep_pending_tier1, _start_guard_if_due, subcheck.start_if_due):
                     try:
                         step()
                     except Exception as e:

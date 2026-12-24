@@ -23,8 +23,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LLAMA_ARGS="--n-cpu-moe 40 --ctx-size 32768 -b 2048 -ub 512 --flash-attn on --threads 16" \
     PORT=8766
 
+# ffmpeg and tesseract: is there English text in the picture of a file without subtitle tracks? (matcher/subcheck.py)
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends python3 ca-certificates && \
+    apt-get install -y --no-install-recommends python3 ca-certificates ffmpeg tesseract-ocr tesseract-ocr-eng && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=llamacpp /app /opt/llama-cpp
