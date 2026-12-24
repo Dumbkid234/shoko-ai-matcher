@@ -64,10 +64,17 @@ def _import_waiting(rows):
                and (int(x.get("episodeId") or 0) in want or x.get("title") in titles)}:
         if time.time() - _SENT.get(dl, 0) < 1800:
             continue
-        x = next(y for y in q["records"] if y.get("downloadId") == dl)
-        sid = next((r["series_id"] for r in rows if int(x.get("episodeId") or 0) == r["episode_id"] or x.get("title") == r["release"]), None)
+        mineq = [y for y in q["records"] if y.get("downloadId") == dl]
+        sid = next((r["series_id"] for r in rows if any(int(y.get("episodeId") or 0) == r["episode_id"] or y.get("title") == r["release"] for y in mineq)), None)
+        if not sid:
+            continue
         mine = {int(r["episode_id"]) for r in rows if r["series_id"] == sid}
         items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={int(sid)}&filterExistingFiles=false", timeout=120) or []
+        if items and not any(i.get("episodes") for i in items):   # 'Paradise Kiss 2005 Ep01.mkv': Sonarr can't read it, the number is plain
+            from . import hunter
+            eps = {int(e["id"]): e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(sid)}", timeout=60) or [] if int(e["id"]) in mine}
+            named = [i for i in items if hunter._RE_FILE_EPNUM.search(os.path.basename(str(i.get("path") or ""))) and int(i.get("size") or 0) > 50e6]
+            hunter._number_unread_files(named, eps)
         files = [{"path": i["path"], "seriesId": int(sid), "episodeIds": [int(i["episodes"][0]["id"])], "quality": i.get("quality"),
                   "languages": i.get("languages") or [], "releaseGroup": i.get("releaseGroup") or "", "downloadId": dl, "indexerFlags": 0}
                  for i in plan_import(items, mine)]

@@ -2058,6 +2058,13 @@ def _numbers_of(picks, missing):
     return out
 
 
+def _first_run(all_eps, n):
+    """The show's first n regular episodes, when their absolute numbers are 1-n. Later series can count from 1 again
+    (Saint Seiya's season 10 has 75-98 too, and a pack of 001-114 was linked to it). -> [episode] or None"""
+    run = sorted((e for e in all_eps if int(e.get("seasonNumber") or 0) > 0), key=lambda e: (int(e["seasonNumber"]), int(e["episodeNumber"])))[:n]
+    return run if len(run) == n and [int(e.get("absoluteEpisodeNumber") or 0) for e in run] == list(range(1, n + 1)) else None
+
+
 def _gap_pack(res, sid, sn, still, all_eps, ser, tgt, sn_years, rank, clean, max_gb, guard_ok):
     """One pack for the episodes still open, though it holds others you already have. Either this season's pack, or the
     whole show by absolute numbers ('Saint Seiya (1986) 001-114'). -> (release, [episode ids]) or None"""
@@ -2075,7 +2082,11 @@ def _gap_pack(res, sid, sn, still, all_eps, ser, tgt, sn_years, rank, clean, max
         ids = None
         if rng and mapped in (0, sid) and _names_exactly(t, tgt) and rng[0] <= 1:
             # numbered through the whole show: every open episode's absolute number has to be in the range
-            holds = [e for e in all_eps if int(e.get("seasonNumber") or 0) > 0 and rng[0] <= int(e.get("absoluteEpisodeNumber") or 0) <= rng[1]]
+            holds = {}
+            for e in _first_run(all_eps, rng[1]) or sorted(all_eps, key=lambda e: int(e.get("seasonNumber") or 0)):
+                if int(e.get("seasonNumber") or 0) > 0 and rng[0] <= int(e.get("absoluteEpisodeNumber") or 0) <= rng[1]:
+                    holds.setdefault(int(e["absoluteEpisodeNumber"]), e)   # one episode per number, the earliest season's
+            holds = list(holds.values())
             top = max([int(e.get("absoluteEpisodeNumber") or 0) for e in all_eps if int(e.get("seasonNumber") or 0) == sn] or [0])
             if rng[1] >= top > 0 and {int(e["id"]) for e in still.values()} <= {int(e["id"]) for e in holds}:
                 ids = [int(e["id"]) for e in holds if not e.get("hasFile") and e.get("monitored")]
@@ -3290,6 +3301,45 @@ def _number_some_unread(vids, eps):
                           "monitored": e.get("monitored", True)}]
 
 
+def _number_whole_run(items, eps, rel_title):
+    """A pack of a whole show that cuts it into seasons of its own: '[DragsterPS] Saint Seiya 001-114' holds S01E01-15,
+    S02E01-16..., so its S03E01 is episode 32, not TheTVDB's S03E01. When the name says 1-N, there are exactly N
+    videos, and the show's episodes grabbed for it are 1-N, the files in order are those episodes. -> bool"""
+    rng = _episode_range(rel_title or "")
+    vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)]
+    if not rng or rng[0] != 1 or len(vids) != rng[1] or rng[1] < 20:
+        return False
+    by_abs = {int(e.get("absoluteEpisodeNumber") or 0): (i, e) for i, e in eps.items()}
+    if not all(n in by_abs for n in range(1, rng[1] + 1)):
+        return False
+    keyed = []
+    for v in vids:
+        m = _re.search(r"\bS(\d{1,2})E(\d{1,3})\b", os.path.basename(str(v["path"])), _re.I)
+        if not m:
+            return False
+        keyed.append(((int(m.group(1)), int(m.group(2))), v))
+    own = [k for k, _ in keyed]
+    if len(set(own)) != len(own) or set(own) == {(int(e.get("seasonNumber") or 0), int(e.get("episodeNumber") or 0)) for e in eps.values()}:
+        return False   # the same seasons as TheTVDB: Sonarr reads it right
+    for n, (_, v) in enumerate(sorted(keyed, key=lambda kv: kv[0]), 1):
+        i, e = by_abs[n]
+        v["episodes"] = [{"id": i, "seasonNumber": e.get("seasonNumber"), "episodeNumber": e.get("episodeNumber"), "hasFile": e.get("hasFile"),
+                          "monitored": e.get("monitored", True)}]
+        v["rejections"] = []
+    return True
+
+
+def _imported_before(download_id):
+    """Files of this download that went in once already. An episode empty again after that means the file was taken out
+    for being another episode (Saint Seiya's S03E01 went in and out five times in a day). -> {file name}"""
+    try:
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?downloadId={urllib.parse.quote(str(download_id))}&pageSize=1000", timeout=60) or {}
+    except Exception:
+        return set()
+    return {os.path.basename(str((x.get("data") or {}).get("droppedPath") or "")) for x in (h.get("records") or [])
+            if x.get("eventType") == "downloadFolderImported"} - {""}
+
+
 _RE_ZERO_FILE = _re.compile(r"(?<![A-Za-z0-9.])00(?:v\d)?(?![A-Za-z0-9.])")
 
 
@@ -3438,13 +3488,23 @@ def import_blocked_regular():
                                       "&filterExistingFiles=false", timeout=60) or []
         except Exception:
             continue
+        whole, rng = False, _episode_range(r0.get("title") or "")
+        if rng and rng[0] == 1 and rng[1] >= 20 and rng[1] == sum(str(i.get("path") or "").lower().endswith(_VIDEO) for i in items):
+            run = _first_run(http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(r0['seriesId'])}", timeout=60) or [], rng[1])
+            own = {int(e["id"]): e for e in run or []}
+            whole = bool(own) and _number_whole_run(items, own, r0.get("title") or "")
+            if whole:
+                eps = own
+                filled = {i for i, e in eps.items() if e.get("hasFile")}
+        before = _imported_before(dl)
+        items = [i for i in items if os.path.basename(str(i.get("path") or "")) not in before]
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6
                 and not any(_RE_PER_FILE.search(str(x.get("reason") or "")) and not (short and "sample" in str(x.get("reason") or "").lower())
                             for x in i.get("rejections") or [])]
         # openings, endings and promos in a pack never go in, and never block the episodes (Macross II's NCOP, NCED,
         # 'BD Box CM' kept episodes 01 and 06 out)
         vids = [v for v in vids if not _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])]
-        bare = _number_bare_season(vids, eps)
+        bare = whole or _number_bare_season(vids, eps)
         if by_files and not bare:
             continue
         if not bare:
