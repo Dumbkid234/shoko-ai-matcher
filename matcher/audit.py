@@ -2766,6 +2766,16 @@ def _drop_stale_duplicate_targets(atype, targets):
     return keep, stale
 
 
+def _absolute_special_slot(ef_id):
+    """Terra Formars S00E02 is also TVDB's number 2. -> [episode id] when this file's one slot is such a monitored special"""
+    try:
+        sid = (http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(ef_id)}", timeout=15) or {}).get("seriesId")
+        eps = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(sid)}", timeout=30) or [] if e.get("episodeFileId") == int(ef_id)]
+    except Exception:
+        return []
+    return [int(e["id"]) for e in eps] if len(eps) == 1 and int(eps[0].get("seasonNumber") or 0) == 0 and eps[0].get("absoluteEpisodeNumber") and eps[0].get("monitored") else []
+
+
 def execute_approved_ai_task(task_key):
     with db.db_conn() as c:
         t = c.execute("SELECT * FROM ai_tasks WHERE task_key=?", (task_key,)).fetchone()
@@ -2816,7 +2826,13 @@ def execute_approved_ai_task(task_key):
             except Exception:
                 pass
         targets, stale = _drop_stale_duplicate_targets(atype, targets)
-        msgs = [delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=True, blocklist=True) for tg in targets]
+        msgs = []
+        for tg in targets:
+            by_hunter = _absolute_special_slot(tg["arr_file_id"]) if atype == "sonarr" else []
+            # a special with an absolute number: Sonarr's search only finds the regular episode of that number again
+            msgs.append(delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=not by_hunter, blocklist=not by_hunter))
+            if by_hunter:
+                http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": by_hunter, "monitored": True}, timeout=15)
         if stale:
             msgs.append(f"kept {len(stale)} file(s): the 'valid copy' they duplicate is gone now")
         with db.db_conn() as c:

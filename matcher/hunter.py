@@ -44,6 +44,18 @@ def _prowlarr_search(query, movie=False):
     return res if isinstance(res, list) else []
 
 
+class _Names(set):
+    """Release names, the same whatever stands between their words: one broken upload is listed as 'Mob Psycho 100 Reigen -
+    The Miracle...' and as 'Mob.Psycho.100.Reigen-The.Miracle...', and was sent four times."""
+    @staticmethod
+    def _key(t):
+        return _re.sub(r"[\W_]+", "", str(t or "").lower())
+
+    def __contains__(self, t):
+        k = self._key(t)
+        return bool(k) and any(self._key(x) == k for x in self)
+
+
 def _sent_and_failed(key):
     """The release sent last for this item, under its own name, when its download failed: Sonarr's blocklist knows only
     the clean name it was sent under and takes it again ('Repair failed, 957 blocks short', twice in 4 hours). All of
@@ -58,7 +70,7 @@ def _sent_and_failed(key):
         with db.db_conn() as c:
             c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,?)", [(key, t, now) for t in names])
     with db.db_conn() as c:
-        return {x[0] for x in c.execute("SELECT title FROM hunt_failed WHERE item_key=? AND at > ?", (key, now - 60 * _DAY))}
+        return _Names(x[0] for x in c.execute("SELECT title FROM hunt_failed WHERE item_key=? AND at > ?", (key, now - 60 * _DAY)))
 
 
 def _failed_since(key, since):
@@ -2239,6 +2251,14 @@ def _instalments(text):
     return out
 
 
+def _own_numbers(rel_title):
+    """The numbers of a release name that can count something: not its year, size, audio channels, codec, bit depth,
+    version or checksum. The '1' of 'TrueHD.5.1' passed for 'Part 1', and Penguindrum's Part 2 came in as Part 1. -> [str]"""
+    t = _re.sub(r"\[[0-9A-Fa-f]{8}\]|\b(?:19|20)\d\d\b|\b\d{3,4}\s?[x×]\s?\d{3,4}\b|\b\d{3,4}[pi]\b|\b[xh][. ]?26[45]\b|\b(?:8|10|12)[ -]?bits?\b|\bHi10p?\b"
+                r"|(?<!\d)[1-9][._ ][01](?!\d)|\bv\d\b|\b(?:AC|MP)-?[34]\b|\b[48]K\b", " ", (rel_title or "").replace("_", " "), flags=_re.I)
+    return _re.findall(r"\d+", t)
+
+
 def _movie_title_ok(rel_title, m, names):
     """Strict: the release names THIS movie. Radarr's own titles only (AniDB titles found it, they don't vouch for
     it), most of the movie's distinctive words present, its instalment number matching, no series/batch markers.
@@ -2261,7 +2281,7 @@ def _movie_title_ok(rel_title, m, names):
     for k, nums in want.items():
         if k in got and not (got[k] & nums):
             return 0.0
-        if k not in got and not any(str(x) in _re.findall(r"\d+", rel_title) for x in nums if x):
+        if k not in got and not any(str(x) in _own_numbers(rel_title) for x in nums if x):
             return 0.0
     known = {x for n in names for k, nums in _instalments(n).items() if k in ("movi", "film") for x in nums}
     said = got.get("movi", set()) | got.get("film", set())
@@ -3894,6 +3914,8 @@ def fix_blocked_imports():
         if not ((quality or {}).get("quality") or {}).get("id"):
             quality = _quality_by_size(f"{v.get('path')} {title}")   # '[Doremi].Love.Live!.PV05...[1280x720]' stayed in the queue
         if not ((quality or {}).get("quality") or {}).get("id"):
+            quality = _quality_of_file(dl, v.get("path"))
+        if not ((quality or {}).get("quality") or {}).get("id"):
             continue
         files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [ep_id], "quality": quality,
                   "languages": v.get("languages") or x.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "",
@@ -3902,6 +3924,18 @@ def fix_blocked_imports():
         config.diag_log("IMPORT", f"Imported {os.path.basename(v['path'])} to the episode it was grabbed for ({title})")
         done += 1
     return done
+
+
+def _quality_of_file(dl, path):
+    """Sonarr reads the quality off the video itself, but only when it lists a download without being told the series
+    ('Sora no Method - OVA2 - One More Wish' waited 14 hours for one). -> quality or None"""
+    try:
+        for i in http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&filterExistingFiles=false", timeout=60) or []:
+            if i.get("path") == path and ((i.get("quality") or {}).get("quality") or {}).get("id"):
+                return i["quality"]
+    except Exception as ex:
+        print(f"[WARN] Import fix: no quality for {os.path.basename(str(path or ''))}: {str(ex)[:120]}")
+    return None
 
 
 def _numbered_pv_special(path, ep):
