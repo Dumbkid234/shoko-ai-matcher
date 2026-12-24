@@ -3751,6 +3751,8 @@ def decide_stalled_queue():
                 why = f"blocked at import for {int(hrs)} h ({msgs[:120]})"
             elif state in ("importBlocked", "importPending") and dl in flagged and hrs >= FLAGGED_BLOCKED_HOURS:
                 why = f"blocked at import for {int(hrs)} h and the grab guard flagged it as the wrong release"
+            elif state in ("importBlocked", "importPending") and hrs >= 1 and "no audio tracks" in msgs.lower():
+                why = "the file has no sound"   # another copy, not three days of waiting (Tokyo Revengers S04E13)
             elif state == "failedPending" or status == "failed":
                 why = f"download failed ({msgs[:120] or status})"
             elif state == "downloading" and hrs >= STALL_HOURS and (r0.get("trackedDownloadStatus") == "warning" or status == "warning"):

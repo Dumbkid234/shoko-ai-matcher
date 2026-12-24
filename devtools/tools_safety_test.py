@@ -657,6 +657,11 @@ _w1, _w2 = _wf(12), _wf(20)
 check("a pack cut into its own seasons", [hunter._number_whole_run(_w1, _we, "[D] Seiya (1986) 001-030 [720p]"), [v["episodes"][0]["id"] for v in _w1 if "S02E01" in v["path"]], hunter._number_whole_run(_w2, _we, "[D] Seiya 001-030"), hunter._number_whole_run(_wf(12)[1:], _we, "[D] Seiya 001-030"), hunter._number_whole_run(_wf(12), _we, "[D] Seiya S01")], [True, [13], False, False, False])
 _fr = [{"id": 10 * s + e, "seasonNumber": s, "episodeNumber": e, "absoluteEpisodeNumber": a} for s, e, a in ((1, 1, 1), (1, 2, 2), (2, 1, 3), (10, 1, 2), (10, 2, 3), (0, 1, 1))]
 check("the first run, not a later series' numbers", [[e["id"] for e in hunter._first_run(_fr, 3) or []], hunter._first_run(_fr, 4)], [[11, 12, 21], None])
+from matcher import evidence as _ev2
+_mv = ({"stage": "post_hash", "arr_type": "sonarr", "audit_key": "k1", "arr_file_id": 1, "target_label": "S00E01"}, {"target_state": "empty", "link_source": "anidb_hash", "slot": (0, 1), "target_slot": "S00E05"}, ["hash: x", "release: y"], [])
+_dl = ({"stage": "post_hash", "arr_type": "sonarr", "audit_key": "k2", "arr_file_id": 2, "target_label": "S00E02"}, {"target_state": "same_episode", "link_source": "anidb_hash", "slot": (0, 2), "target_slot": "S01E02", "repeat": True}, ["hash: x", "duplicate: y"], [])
+_d1, _d2 = _ev2.decide([_mv, _dl]), _ev2.decide([_dl])
+check("move first, then the proven duplicate", [_d1[0], _d1[3].get("audit_keys"), _d2[0], _d2[1]], ["remap_show", ["k1"], "delete_blocklist_search", 90])
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()

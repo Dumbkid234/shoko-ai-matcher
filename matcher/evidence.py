@@ -361,6 +361,12 @@ def decide(rows_ev):
     # Checked before deleting (Cheat Skill: the TV special sat in S01E01 while S00E01 was empty; the hash and
     # runtime "wrong" signals only prove it isn't S01E01).
     empty_moves = [x for x in post if x[1].get("target_state") == "empty"]
+    if empty_moves and len(empty_moves) < len(post):
+        # one file to move and one to delete: the move goes first, by itself, and the rest is planned next time (Terra
+        # Formars: a file whose own slot was empty was up for deletion because the show had a real duplicate as well)
+        first = decide(empty_moves)
+        if first:
+            return first[:3] + (dict(first[3], audit_keys=[x[0]["audit_key"] for x in empty_moves if x[0].get("audit_key")]),)
     if empty_moves and len(empty_moves) == len(post):
         # every file tied to its episode by AniDB's hash: the move is certain, and moving loses nothing (Saint Seiya:
         # a fan pack's own 'S02' was 1986 episodes 16-31, which Sonarr filed under the Asgard season)
@@ -413,6 +419,10 @@ def decide(rows_ev):
         sw = re.search(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\s+season\b|\bseason\s+(\d{1,2})\b", rel_name)
         slot = targets[0][1].get("slot")
         if repeat and not numbering and sw and slot and int(next(g for g in sw.groups() if g)) != int(slot[0]):
+            repeat = False
+        # AniDB's hash says it is an episode you have: that release is remembered and not taken again, so another one may
+        # be looked for (this used to give the episode up, at a confidence nothing acted on)
+        if repeat and not numbering and all(x[1].get("target_state") == "same_episode" and x[1].get("link_source") == "anidb_hash" for x in targets):
             repeat = False
         if (numbering or repeat) and targets[0][0].get("arr_type") == "sonarr":
             why = numbering[0].split(": ", 1)[1] if numbering else "the same wrong episode came back after the last search"
