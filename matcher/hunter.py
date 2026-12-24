@@ -3290,6 +3290,45 @@ def _number_some_unread(vids, eps):
                           "monitored": e.get("monitored", True)}]
 
 
+def _number_whole_run(items, eps, rel_title):
+    """A pack of a whole show that cuts it into seasons of its own: '[DragsterPS] Saint Seiya 001-114' holds S01E01-15,
+    S02E01-16..., so its S03E01 is episode 32, not TheTVDB's S03E01. When the name says 1-N, there are exactly N
+    videos, and the show's episodes grabbed for it are 1-N, the files in order are those episodes. -> bool"""
+    rng = _episode_range(rel_title or "")
+    vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)]
+    if not rng or rng[0] != 1 or len(vids) != rng[1] or rng[1] < 20:
+        return False
+    by_abs = {int(e.get("absoluteEpisodeNumber") or 0): (i, e) for i, e in eps.items()}
+    if not all(n in by_abs for n in range(1, rng[1] + 1)):
+        return False
+    keyed = []
+    for v in vids:
+        m = _re.search(r"\bS(\d{1,2})E(\d{1,3})\b", os.path.basename(str(v["path"])), _re.I)
+        if not m:
+            return False
+        keyed.append(((int(m.group(1)), int(m.group(2))), v))
+    own = [k for k, _ in keyed]
+    if len(set(own)) != len(own) or set(own) == {(int(e.get("seasonNumber") or 0), int(e.get("episodeNumber") or 0)) for e in eps.values()}:
+        return False   # the same seasons as TheTVDB: Sonarr reads it right
+    for n, (_, v) in enumerate(sorted(keyed, key=lambda kv: kv[0]), 1):
+        i, e = by_abs[n]
+        v["episodes"] = [{"id": i, "seasonNumber": e.get("seasonNumber"), "episodeNumber": e.get("episodeNumber"), "hasFile": e.get("hasFile"),
+                          "monitored": e.get("monitored", True)}]
+        v["rejections"] = []
+    return True
+
+
+def _imported_before(download_id):
+    """Files of this download that went in once already. An episode empty again after that means the file was taken out
+    for being another episode (Saint Seiya's S03E01 went in and out five times in a day). -> {file name}"""
+    try:
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?downloadId={urllib.parse.quote(str(download_id))}&pageSize=1000", timeout=60) or {}
+    except Exception:
+        return set()
+    return {os.path.basename(str((x.get("data") or {}).get("droppedPath") or "")) for x in (h.get("records") or [])
+            if x.get("eventType") == "downloadFolderImported"} - {""}
+
+
 _RE_ZERO_FILE = _re.compile(r"(?<![A-Za-z0-9.])00(?:v\d)?(?![A-Za-z0-9.])")
 
 
@@ -3438,13 +3477,16 @@ def import_blocked_regular():
                                       "&filterExistingFiles=false", timeout=60) or []
         except Exception:
             continue
+        whole = _number_whole_run(items, eps, r0.get("title") or "")
+        before = _imported_before(dl)
+        items = [i for i in items if os.path.basename(str(i.get("path") or "")) not in before]
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6
                 and not any(_RE_PER_FILE.search(str(x.get("reason") or "")) and not (short and "sample" in str(x.get("reason") or "").lower())
                             for x in i.get("rejections") or [])]
         # openings, endings and promos in a pack never go in, and never block the episodes (Macross II's NCOP, NCED,
         # 'BD Box CM' kept episodes 01 and 06 out)
         vids = [v for v in vids if not _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])]
-        bare = _number_bare_season(vids, eps)
+        bare = whole or _number_bare_season(vids, eps)
         if by_files and not bare:
             continue
         if not bare:

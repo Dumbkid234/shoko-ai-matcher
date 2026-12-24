@@ -651,6 +651,10 @@ check("swap: old copy dropped only for a subtitled one", [_st, _sts, sorted(_o2.
 _pi = lambda n, eids, mb=300: {"path": n + ".mkv", "size": mb * 1e6, "episodes": [{"id": x} for x in eids]}
 check("swap: only the waiting episodes go in", [x["path"] for x in _rs.plan_import([_pi("a", [1]), _pi("a2", [1], 500), _pi("b", [2]), _pi("c", [3, 4]), _pi("d", [])], {1, 3})], ["a2.mkv"])
 _rs.subcheck.tracks, _rs.subcheck.check = _ot, _oc; config.DB_PATH = _odb
+_we = {n: {"absoluteEpisodeNumber": n, "seasonNumber": 1 if n <= 20 else 2, "episodeNumber": n if n <= 20 else n - 20, "hasFile": n < 5} for n in range(1, 31)}
+_wf = lambda cut: [{"path": f"/d/[D] Seiya S{1 if n <= cut else 2:02d}E{n if n <= cut else n - cut:02d} [720p].mkv", "episodes": [], "rejections": [{"reason": "x"}]} for n in range(30, 0, -1)]
+_w1, _w2 = _wf(12), _wf(20)
+check("a pack cut into its own seasons", [hunter._number_whole_run(_w1, _we, "[D] Seiya (1986) 001-030 [720p]"), [v["episodes"][0]["id"] for v in _w1 if "S02E01" in v["path"]], hunter._number_whole_run(_w2, _we, "[D] Seiya 001-030"), hunter._number_whole_run(_wf(12)[1:], _we, "[D] Seiya 001-030"), hunter._number_whole_run(_wf(12), _we, "[D] Seiya S01")], [True, [13], False, False, False])
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()
