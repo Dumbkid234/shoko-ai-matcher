@@ -1678,7 +1678,7 @@ def _last_resort_ok(r, profile_id, pack=False):
 # refusals that say nothing about the release itself, when the episode has no copy at all
 _RE_NO_MATTER = _re.compile(r"runtime of all episodes is 0|is not wanted in profile|^not enough seeders: [1-9]", _re.I)
 # ... and those of a pack that also holds episodes you have: only its missing ones are imported
-_RE_HAVE_SOME = _re.compile(r"^existing file on disk|season pack does not meet the upgrade criteria", _re.I)
+_RE_HAVE_SOME = _re.compile(r"^existing file on disk|season pack does not meet the upgrade criteria|^episode wasn't requested", _re.I)
 
 
 def _reasons(r, pack=False):
@@ -1986,7 +1986,7 @@ def _own_season_numbers(t, ser):
     return any(_misnumbered(t, ser, s) for s in {int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []} | {1, 2, 3, 4, 5} if s > 0)
 
 
-def _part_packs(res, sn, still, ser, tgt, sn_years, clean, max_gb, guard_ok):
+def _part_packs(res, sn, still, ser, tgt, sn_years, clean, max_gb, guard_ok, first=1):
     """Packs of a stretch of the season: '[Project MUSCLE] Kinnikuman Episodes 7-12 (DVD 480p)'. Only when the name is
     this show's and Sonarr maps it to this season or can't read it; the most open episodes first.
     -> [(release, [episode ids])]"""
@@ -1999,6 +1999,9 @@ def _part_packs(res, sn, still, ser, tgt, sn_years, clean, max_gb, guard_ok):
             continue
         if int(r.get("mappedSeriesId") or 0) and r.get("mappedSeasonNumber") not in (None, sn):
             continue
+        tags = {int(m.group(1)) for m in _RE_SEASON_ONLY.finditer(t)}
+        if tags != {sn} and (tags or sn != first):
+            continue   # a bare range counts from the first season: 'Getter Robo (1973) 1 - 51' isn't Getter Robo G or Arc
         if _RE_DISC.search(t) or _bundle(t) or _foreign_only(t) or _other_year(t, ser.get("year")) or _other_anime(t, ser, sn) or _named_for_another(t, ser, sn_years):
             continue
         if not _names_exactly(_re.sub(r"\b(?:episodes?|eps?)\b", " ", t, flags=_re.I), tgt):
@@ -2257,7 +2260,8 @@ def fill_missing(now, report):
                 picks.append(p5)
                 why = (why + " + " if why else "") + "a pack for the rest, only the missing episodes are imported"
             else:
-                parts = _part_packs(res, sn, still, ser, tgt, sn_years, clean, gb_left, guard_ok)
+                parts = _part_packs(res, sn, still, ser, tgt, sn_years, clean, gb_left, guard_ok,
+                                    first=min([int(e.get("seasonNumber") or 0) for e in all_eps if int(e.get("seasonNumber") or 0) > 0] or [1]))
                 if parts:
                     picks += parts
                     why = (why + " + " if why else "") + f"{len(parts)} pack(s) of a stretch of the season"

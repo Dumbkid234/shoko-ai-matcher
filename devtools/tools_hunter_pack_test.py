@@ -147,5 +147,7 @@ check("a whole-show pack for the gaps", [len(_g(_bat, 129)[1]), _g(_bat, 50), _g
 _pp = hunter._part_packs([_r("[Project MUSCLE] Kinnikuman Episodes 7-12 (DVD 480p)", mappedSeriesId=5, size=7e9), _r("Kinnikuman - 01-02 [480p]", mappedSeriesId=5, size=1e9), _r("Kinnikuman Nisei 01-04", mappedSeriesId=5)], 1,
                          {n: {"id": n} for n in (1, 2, 7, 8, 9, 10, 11, 12, 13)}, _sr, {"title": "Kinnikuman", "alt_titles": []}, (), set(), 100, lambda *a: True)
 check("packs of a stretch", sorted(x for _, i in _pp for x in i), [1, 2, 7, 8, 9, 10, 11, 12])
+check("a bare range is the first season", [bool(hunter._part_packs([_r(t, size=5e9)], sn, {n: {"id": n} for n in range(1, 40)}, _sr, {"title": "Getter Robo", "alt_titles": []}, (), set(), 100, lambda *a: True)) for t, sn in
+      (("[Various Groups] Getter Robo 1 - 51", 1), ("[Various Groups] Getter Robo 1 - 51", 2), ("Getter Robo S02 1 - 39", 2))], [True, False, True])
 for _k, _v in _save.items(): setattr(hunter, _k, _v)
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
