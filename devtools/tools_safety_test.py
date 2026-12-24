@@ -552,5 +552,7 @@ check("Sonarr's quality for Radarr", [hunter._radarr_quality({"quality": {"name"
 _rc = {"id": 358, "title": "Robot Carnival", "year": 1991, "inCinemas": "1991-01-25T00:00:00Z", "digitalRelease": "1998-03-03T00:00:00Z", "physicalRelease": "1987-07-21T00:00:00Z"}
 check("a film's earlier release year", (audit.movie_years(_rc), audit.movie_years({"year": 2019, "digitalRelease": "2020-01-01"}), audit.movie_years({"year": 1989, "secondaryYear": 1987})), ({1987, 1991}, {2019}, {1987, 1989}))
 check("the grab guard knows it too", [audit.evaluate_grab_rules("radarr", f"Robot.Carnival.{y}.1080p.BluRay.Remux.AVC-X", "Robot Carnival", target_year=1991, target_ids={}, movie_meta=_rc)[0] == "blatant" for y in (1987, 1991, 1975)], [False, False, True])
+audit.http_pool.arr_req = lambda *a, **k: _rc
+check("also from the webhook, without dates", [audit.evaluate_grab_rules("radarr", f"Robot.Carnival.{y}.1080p.BluRay.Remux.AVC-X", "Robot Carnival", target_year=1991, target_ids={}, movie_meta={"id": 358, "title": "Robot Carnival", "year": 1991})[0] == "blatant" for y in (1987, 1975)], [False, True])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))

@@ -334,6 +334,12 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
     if rel_yr:
         if arr_type == "radarr" and target_year:
             diff = min(abs(rel_yr - y) for y in movie_years(movie_meta) | {int(target_year)})
+            if diff > 1 and (movie_meta or {}).get("id"):
+                try:   # Radarr's webhook sends the film without its release dates
+                    full = http_pool.arr_req("radarr", "GET", f"/api/v3/movie/{int(movie_meta['id'])}", timeout=15) or {}
+                    diff = min(abs(rel_yr - y) for y in movie_years(full) | {int(target_year)})
+                except Exception:
+                    pass
             if diff > 2:
                 blatant.append(f"Release year ({rel_yr}) conflicts with Radarr movie year ({target_year})")
             elif diff > 1:
