@@ -260,6 +260,18 @@ class WebHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send_json(500, {"error": str(e), "mount_ok": False, "plan": [], "skipped": []})
             return
+        if parsed.path == "/missing":
+            from . import missing
+            try:
+                body, code = missing.page().encode("utf-8"), 200
+            except Exception as e:
+                body, code = f"The list couldn't be read: {type(e).__name__}. Sonarr or Radarr may be busy; reload in a minute.".encode("utf-8"), 500
+            self.send_response(code)
+            self.send_header("Content-Type", ("text/html" if code == 200 else "text/plain") + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if parsed.path == "/api/jobs":
             self._send_json(200, jobs.snapshot())
             return
