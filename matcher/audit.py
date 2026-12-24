@@ -189,6 +189,15 @@ def release_names_other_show(release_title, target, library=None, episodes=None)
     return "", ""
 
 
+def movie_years(m):
+    """The years a film is named with: Radarr's own, its secondary year and any earlier release in its dates. TMDB dates
+    Robot Carnival by its US release (1991), every release says 1987. -> {year}"""
+    m = m or {}
+    main = int(m.get("year") or 0)
+    ys = {int(str(m[k])[:4]) for k in ("inCinemas", "digitalRelease", "physicalRelease") if str(m.get(k) or "")[:4].isdigit()}
+    return ({main} | {y for y in ys | {int(m.get("secondaryYear") or 0)} if 1900 < y < main}) - {0}
+
+
 def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None, target_ids=None, episodes=None, movie_meta=None, already_out=False):
     """Evaluate a pre-rename grab or queue item. Returns (severity, reason_str): '', 'warn', or 'blatant'."""
     rel = (release_title or "").strip()
@@ -324,7 +333,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
         rel_yr = None   # a Sonarr library name ('Lupin III (1971) - S00E47 - ...'): that year is the series', not the film's
     if rel_yr:
         if arr_type == "radarr" and target_year:
-            diff = abs(rel_yr - int(target_year))
+            diff = min(abs(rel_yr - y) for y in movie_years(movie_meta) | {int(target_year)})
             if diff > 2:
                 blatant.append(f"Release year ({rel_yr}) conflicts with Radarr movie year ({target_year})")
             elif diff > 1:

@@ -549,5 +549,8 @@ check("the show's own Motion Picture", [hunter._franchise_same(a, b, c) for a, b
       ("Air: The Motion Picture", "Air", "Samurai X: The Motion Picture"), ("Air: The Motion Picture", "Air", "Air Gear: The Motion Picture"))], [True, False, False])
 hunter.http_pool.arr_req = lambda *a, **k: [{"quality": {"id": 3, "name": "WEBDL-1080p", "source": "webdl"}}, {"quality": {"id": 30, "name": "Remux-1080p", "source": "bluray"}}]
 check("Sonarr's quality for Radarr", [hunter._radarr_quality({"quality": {"name": n, "source": "web"}})["quality"]["id"] for n in ("WEBDL-1080p", "Bluray-1080p Remux", "?")], [3, 30, 2])
+_rc = {"id": 358, "title": "Robot Carnival", "year": 1991, "inCinemas": "1991-01-25T00:00:00Z", "digitalRelease": "1998-03-03T00:00:00Z", "physicalRelease": "1987-07-21T00:00:00Z"}
+check("a film's earlier release year", (audit.movie_years(_rc), audit.movie_years({"year": 2019, "digitalRelease": "2020-01-01"}), audit.movie_years({"year": 1989, "secondaryYear": 1987})), ({1987, 1991}, {2019}, {1987, 1989}))
+check("the grab guard knows it too", [audit.evaluate_grab_rules("radarr", f"Robot.Carnival.{y}.1080p.BluRay.Remux.AVC-X", "Robot Carnival", target_year=1991, target_ids={}, movie_meta=_rc)[0] == "blatant" for y in (1987, 1991, 1975)], [False, False, True])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))

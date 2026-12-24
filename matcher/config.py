@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "10.145"
+VERSION = "10.146"
 # Bumped only when file-matching logic changes: pending proposals are then decided again once (not on every release)
 MATCH_LOGIC_VERSION = "10.141"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
