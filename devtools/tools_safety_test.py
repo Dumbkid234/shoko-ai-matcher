@@ -618,6 +618,39 @@ def _vd(path, has=False, au=("jpn",), mins=24):
     return _sc.check(path)[0]
 check("does the file have subtitles", [_vd("/x/a.mkv", has=True), _vd("/x/b.mkv"), _vd("/x/a.mkv", au=("jpn", "eng")), _vd("/x/hard.mkv"), _vd("/x/a.mkv"), _vd("/x/few.mkv"), _vd("/x/a.mkv", mins=4)], ["yes", "yes", "yes", "yes", "no", "unsure", "unsure"])
 _sc.tracks, _sc.frames, _sc.read, _sc.os.listdir = _tr, _fr, _rd, _ld
+import tempfile as _tf2, os as _o2
+from matcher import rawswap as _rs
+_dd2 = _tf2.mkdtemp(); config.DB_PATH, _odb = _dd2 + "/t.db", config.DB_PATH
+_rs._table()
+with _rs.db.db_conn() as _c:
+    _c.execute("CREATE TABLE IF NOT EXISTS delete_log (ts INTEGER, arr TEXT, file_id INTEGER, path TEXT, caller TEXT, reason TEXT)")
+_calls, _epf = [], {}
+def _rarr(a, m, p, **k):
+    if m != "GET":
+        _calls.append((m, p.split("?")[0], (k.get("payload") or {}).get("name")))
+        if m == "DELETE": _o2.remove(f"{_dd2}/new{p.rsplit('/', 1)[1]}.mkv")
+        return {}
+    if "/episode/" in p: return {"id": 1, "episodeFileId": _epf[int(p.rsplit("/", 1)[1])]}
+    if "/episodefile/" in p: return {"path": f"{_dd2}/new{p.rsplit('/', 1)[1]}.mkv"}
+    return {"records": []}
+_rs.http_pool.arr_req = _rarr
+_ot, _oc = _rs.subcheck.tracks, _rs.subcheck.check
+_rs.subcheck.tracks = lambda p: (False, ["jpn"], 24)
+_rs.subcheck.check = lambda p: {"new101.mkv": ("yes", "subtitle track"), "new102.mkv": ("no", "none"), "new103.mkv": ("unsure", "?")}[_o2.path.basename(p)]
+_ff = []
+for _i in (1, 2, 3, 4):
+    open(f"{_dd2}/old{_i}.mkv", "w").write(f"old{_i}"); _epf[10 + _i] = _i; _ff.append((_i, f"{_dd2}/old{_i}.mkv", 10 + _i))
+_st = _rs.start(5, "S", _ff, {"title": "R", "guid": "g", "indexerId": 1})
+for _i in (1, 2, 3):   # Sonarr swaps three of them
+    _o2.remove(f"{_dd2}/old{_i}.mkv"); open(f"{_dd2}/new{100 + _i}.mkv", "w").close(); _epf[10 + _i] = 100 + _i
+_rs.step()
+with _rs.db.db_conn() as _c:
+    _sts = [r[0] for r in _c.execute("SELECT state FROM raw_swap ORDER BY file_id")]
+check("swap: old copy dropped only for a subtitled one", [_st, _sts, sorted(_o2.listdir(_dd2))[:9] and sorted(x for x in _o2.listdir(_dd2) if not x.startswith("t.db"))],
+      [4, ["done", "restored", "unsure", "wait"], ["new101.mkv", "new103.mkv", "old2.mkv", "old3.mkv.rawhold", "old4.mkv", "old4.mkv.rawhold"]])
+_pi = lambda n, eids, mb=300: {"path": n + ".mkv", "size": mb * 1e6, "episodes": [{"id": x} for x in eids]}
+check("swap: only the waiting episodes go in", [x["path"] for x in _rs.plan_import([_pi("a", [1]), _pi("a2", [1], 500), _pi("b", [2]), _pi("c", [3, 4]), _pi("d", [])], {1, 3})], ["a2.mkv"])
+_rs.subcheck.tracks, _rs.subcheck.check = _ot, _oc; config.DB_PATH = _odb
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()
