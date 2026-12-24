@@ -589,5 +589,8 @@ check("the only TV entry owns the show's posters", bool(_pk.proof({"season": "x"
 _pk.same_picture = _sp
 _im = lambda w, h, lang=None, v=0: {"w": w, "h": h, "lang": lang, "votes": v}
 check("large and clean first", [sorted([_im(2000, 3000, "ja", 9), _im(1000, 1500, None, 9), _im(2000, 3000, None, 1)], key=_pk.order, reverse=True)[i]["w"] for i in (0, 1)] + [_pk.big_enough(_im(*x)) for x in ((900, 1350), (2000, 3000, "de"), (2000, 1125), (1000, 1426))], [2000, 1000, False, False, False, True])
+import glob, re as _re2
+_used = {k for f in glob.glob("matcher/*.py") for k in _re2.findall(r"set_setting\(\s*[\"']([a-z_0-9]+)[\"']", open(f).read())}
+check("every setting the code writes is known", sorted(_used - set(config.ALLOWED_SETTINGS) - set(config.INTERNAL_SETTINGS)), [])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))

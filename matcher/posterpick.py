@@ -256,13 +256,13 @@ def mode():
 def job():
     if mode() == "on":
         return run(PER_RUN)
-    if db.get_setting("poster_pick_previewed", "") == "1":
+    if db.get_setting("poster_pick_previewed2", "") == "1":
         return True, "Posters: the new posters wait for your start on the Posters tab"
     posters._ensure_tables()
     with db.db_conn() as c:
         ids = [r["series_id"] for r in c.execute("SELECT series_id FROM poster_upgrades WHERE status IN ('none','candidate') ORDER BY (series_id * 7919) % 1009")]
-    out = run(PREVIEW, only=ids, hold=True)
-    db.set_setting("poster_pick_previewed", "1")
+    out = run(10 * PREVIEW, only=ids, hold=True)
+    db.set_setting("poster_pick_previewed2", "1")
     return out
 
 
@@ -291,10 +291,12 @@ def run(limit=400, only=None, dry=False, hold=False):
     todo = [s for s in (only or sorted(aids)) if s in aids and due(s)]
     done, picks, n, errors = set(), {}, 0, 0
     for sid in todo:
-        if sid in done or n >= limit:
+        if sid in done or n >= limit or (hold and len(picks) >= PREVIEW):
             continue
         fam = [x for x in [sid] + posters._family_of(sid) if x in aids][:40]
         wanted = {x for x in fam if due(x)}
+        if hold:
+            wanted = set(sorted(wanted)[:3])       # a preview shows many different series
         done |= wanted
         n += len(wanted)
         config.set_state(progress=f"Posters: best poster for {names.get(sid)} ({n}/{len(todo)})")
