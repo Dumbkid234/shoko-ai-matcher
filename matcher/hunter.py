@@ -2281,7 +2281,7 @@ def _movie_title_ok(rel_title, m, names):
     for k, nums in want.items():
         if k in got and not (got[k] & nums):
             return 0.0
-        if k not in got and not any(str(x) in _own_numbers(rel_title) for x in nums if x):
+        if k not in got and not any(x in {int(d) for d in _own_numbers(rel_title)} for x in nums if x):
             return 0.0
     known = {x for n in names for k, nums in _instalments(n).items() if k in ("movi", "film") for x in nums}
     said = got.get("movi", set()) | got.get("film", set())

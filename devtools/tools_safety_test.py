@@ -573,5 +573,6 @@ audit.http_pool.arr_req = _asp
 check("slots only the Hunter searches", [audit._absolute_special_slot(7), audit._absolute_special_slot(6)], [[9], []])
 hunter.http_pool.arr_req = lambda *a, **k: [{"path": "/d/a.mkv", "quality": {"quality": {"id": 4}}}, {"path": "/d/b.mkv"}]
 check("quality off the video", [hunter._quality_of_file("X", "/d/a.mkv"), hunter._quality_of_file("X", "/d/b.mkv")], [{"quality": {"id": 4}}, None])
+check("Chapter 1 as '- 01'", [_mto(f"[Erai-raws] Princess Principal - Crown Handler - {x} [1080p][7D25ADF1].mkv", {"id": 1, "title": "Princess Principal Crown Handler: Chapter 1", "year": 2021}, ["Princess Principal Crown Handler: Chapter 1"]) > 0 for x in ("01", "02")], [True, False])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))
