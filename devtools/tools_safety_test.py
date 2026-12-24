@@ -434,6 +434,7 @@ hunter._radarr_wanted = lambda: []
 hunter.hunt_radarr(5, 0, rep)
 check("films keep next-best searches", rep["fallback_left"], hunter.FILM_FALLBACKS)
 hunter._own_search_ok = lambda *a: True
+_mto = hunter._movie_title_ok
 hunter._movie_title_ok = lambda t, m, o: 0.0 if "Heroes" in t else 1.0
 MR = {"id": 106, "title": "My Hero Academia: All Might Rising", "runtime": 3}
 check("Radarr's result for another film", [hunter._radarr_result_fits(x, MR, []) for x in (
@@ -560,5 +561,17 @@ check("the AI guard isn't asked about a proven name", [_pn("radarr", "Robot.Carn
       _pn("radarr", "Robot Carnival (1975) [BD]", ["Robot Carnival"], {1987, 1991}), _pn("radarr", "Robot Carnival 2 (1987)", ["Robot Carnival"], {1987}),
       _pn("sonarr", "Nana Maru San Batsu - Season 01 (S01) (BD Remux 1080p FLAC) [Moxie]", ["7O3X Fastest Finger First", "Nana Maru San Batsu"], set()),
       _pn("sonarr", "[G] Hello World and Another World - 01 [1080p]", ["Another World"], set())], [True, False, False, True, False])
+check("numbers that count something", [hunter._own_numbers(t) for t in ("RE.cycle.of.the.PENGUINDRUM.2022.1080p.Blu-ray.Remux.AVC.TrueHD.5.1-LuckAni", "[G] Eden Movie 2 (2010) [1920x1080 x264 10bit FLAC 2.0] [1A2B3C4D]", "Film.2.1080p.DDP5.1.H.264")], [[], ["2"], ["2"]])
+_pt = lambda n, t, y=2022: _mto(t, {"id": 1, "title": n, "year": y}, [n]) > 0
+check("Part 1 has to be named", [_pt("RE:cycle of the PENGUINDRUM Part 1: Your Train Is the Survival Tactic", "RE.cycle.of.the.PENGUINDRUM.Your.Train.Is.the.Survival.Tactic.2022.1080p.TrueHD.5.1-X"),
+      _pt("RE:cycle of the PENGUINDRUM Part 1: Your Train Is the Survival Tactic", "RE.cycle.of.the.PENGUINDRUM.Part.1.Your.Train.Is.the.Survival.Tactic.2022.1080p-X")], [False, True])
+_nm = hunter._Names(["Mob Psycho 100 Reigen - The Miracle Psychic that Nobody Knows [KiyoshiStar] [Dual Audio] [720p]"])
+check("a broken release by any punctuation", ["Mob.Psycho.100.Reigen-The.Miracle.Psychic.that.Nobody.Knows.[KiyoshiStar].[Dual.Audio].[720p]" in _nm, "Mob Psycho 100 Reigen [Other] [720p]" in _nm, "" in _nm], [True, False, False])
+def _asp(app, method, path, **k):
+    return {"seriesId": 5} if "episodefile" in path else [{"id": 9, "seasonNumber": 0, "absoluteEpisodeNumber": 2, "episodeFileId": 7, "monitored": True}, {"id": 8, "seasonNumber": 1, "absoluteEpisodeNumber": 4, "episodeFileId": 6, "monitored": True}]
+audit.http_pool.arr_req = _asp
+check("slots only the Hunter searches", [audit._absolute_special_slot(7), audit._absolute_special_slot(6)], [[9], []])
+hunter.http_pool.arr_req = lambda *a, **k: [{"path": "/d/a.mkv", "quality": {"quality": {"id": 4}}}, {"path": "/d/b.mkv"}]
+check("quality off the video", [hunter._quality_of_file("X", "/d/a.mkv"), hunter._quality_of_file("X", "/d/b.mkv")], [{"quality": {"id": 4}}, None])
 print(f"{n} cases, failures: {fail}")
 sys.exit(bool(fail))
