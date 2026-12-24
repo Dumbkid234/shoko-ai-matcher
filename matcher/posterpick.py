@@ -21,7 +21,7 @@ import time
 from . import config, db, http_pool, imgsig, posters
 
 MIN_W, MIN_H = 1000, 1400            # fanart.tv's posters are 1000x1426, TMDB's up to 2000x3000
-FULL_W = 2000
+SHARP_W, FULL_W = 1400, 2000
 SHOWN_LANGS = ("ja", "en")           # a title logo is only acceptable in these, and only when no clean poster exists
 
 
@@ -118,10 +118,10 @@ def proof(cand, sig, entry, entries, own, covers):
 
 
 def order(c):
-    """Best first: no title logo, then votes, then size."""
+    """Best first: no title logo, sharp (1400+ wide), then votes, then size."""
     lang = str(c.get("lang") or "").lower()
     clean = not posters.has_text(c)
-    return (clean, lang == "ja", round(c.get("votes") or 0, 1), min(int(c.get("w") or 0), FULL_W))
+    return (clean, int(c.get("w") or 0) >= SHARP_W, lang == "ja", round(c.get("votes") or 0, 1), min(int(c.get("w") or 0), FULL_W))
 
 
 def big_enough(c):
@@ -283,8 +283,8 @@ def run(limit=400, only=None, dry=False):
             g = got.get(x)
             r, d = rows[x], json.loads(rows[x]["detail_json"] or "{}")
             old = d.get("applied") if r["status"] == "applied" else None
-            if g and old and int(old.get("w") or 0) >= MIN_W and (g["best"]["text"] or not g["certain"]):
-                g = None                   # large already: only a proven clean one is better
+            if g and old and int(old.get("w") or 0) >= MIN_W and (g["best"]["text"] or not g["certain"] or g["best"]["w"] < min(SHARP_W, int(old["w"]))):
+                g = None                   # large already: only a proven clean one that is sharp too is better
             if g:
                 picks[x] = dict(g, name=names.get(x), old=(old or d.get("ref") or {}))
             if dry:

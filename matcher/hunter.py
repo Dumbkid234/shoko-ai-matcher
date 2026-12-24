@@ -2201,10 +2201,22 @@ def fill_missing(now, report):
         picks, why = [], ""
         all_eps0 = config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: [])
         whole = None
-        if (pack and id(pack) not in clean) or (not pack and len(singles_clean) < 0.5 * len(missing)):
+        if (pack and id(pack) not in clean) or (not pack and len(missing) >= 5 and len(singles_clean) < len(missing)):
             # an AV1 or low-ranked season pack, or a few scattered episodes ('Saint Seiya [TSHS] episode 039 (VHS HiFi
             # rip)'), only when no ordinary pack of the whole show has them all
-            whole = _gap_pack([r for r in res if id(r) in clean], sid, sn, missing, all_eps0, ser, tgt, sn_years, rank, clean, min(gb_left, 12 + 3 * len(missing)), guard_ok)
+            most = min(gb_left, 12 + 3 * len(missing))
+            whole = _gap_pack([r for r in res if id(r) in clean], sid, sn, missing, all_eps0, ser, tgt, sn_years, rank, clean, most, guard_ok)
+            first = min([int(e.get("seasonNumber") or 0) for e in all_eps0 if int(e.get("seasonNumber") or 0) > 0] or [sn])
+            if not whole and sn != first:
+                # Sonarr lists a pack numbered through the whole show only under its first season
+                try:
+                    res1 = [r for r in http_pool.arr_req("sonarr", "GET", f"/api/v3/release?seriesId={sid}&seasonNumber={first}", timeout=240) or []
+                            if _alive(r) and _episode_range(r.get("title") or "") and (r.get("title") or "") not in failed
+                            and _norm_rel(r.get("title") or "") not in used and _any_version_ok(r, pack=True)]
+                    clean |= {id(r) for r in res1}
+                    whole = _gap_pack(res1, sid, sn, missing, all_eps0, ser, tgt, sn_years, rank, clean, most, guard_ok)
+                except Exception as ex:
+                    report["errors"].append(f"{label}: first season search failed: {str(ex)[:80]}")
         if whole:
             picks, why = [whole], "a pack of the whole show, only the missing episodes are imported"
         elif pack and len(missing) >= 0.5 * size_sn:
