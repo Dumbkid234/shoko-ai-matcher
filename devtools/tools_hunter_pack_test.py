@@ -170,6 +170,9 @@ _q = lambda t, **k: dict({"title": t, "size": 1.6e9, "protocol": "usenet", "down
 _pk = lambda *r: [(x["title"][:14], n) for x, n in ova.pick(list(r), _o, 4, {1, 2, 3}, 25, {2007}, lambda t: False)]
 check("own-name pack before singles", _pk(_q("[S] Kimi ga Nozomu Eien Next Season - 01 [480p]", size=3e8), _q("[P] Kimi ga Nozomu Eien Next Season 01-04 [480p]")), [("[P] Kimi ga No", [1, 2, 3])])
 check("own-name single file is no pack", _pk(_q("[S] Kimi ga Nozomu Eien Next Season [1080p]"), _q("Kimi ga Nozomu Eien Next Season [1A2B3C4D].mkv")), [])
+check("own-name spelling", [ova._is_own(hunter.parser.norm_title(a), {hunter.parser.norm_title(b)}) for a, b in (("Hoozuki no Reitetsu OVA", "Hozuki no Reitetsu OAD"), ("Shokugeki no Soma OVA", "Shokugeki no Souma OADs"),
+    ("Yamamoto Yohko II", "Yamamoto Yohko I"), ("Yozakura Quartet Hana no Uta", "Yozakura Quartet Hoshi no Umi"), ("THE IDOLMSTER SHINY FESTA", "The Idolmaster: Shiny Festa"))], [True, True, False, False, True])
+check("no subtitles", [bool(ova._NO_SUBS.search(t)) for t in ("[Moozzi2] Magic Knight Rayearth OVA-03 [DVD]", "Next Season ~ 04 [non!english!subs]", "[project-gxs] Ranma OVA - 06", "[Kulot] Drawing 01")], [True, True, False, False])
 check("sent name", ova.sent_name("[Lunar] Kimi ga Nozomu Eien 1-4 (BDRip 720p)", "Rumbling Hearts", [4, 3]), "[Lunar] Rumbling Hearts - S00E03E04 [BDRip 720p]")
 check("only score or quality", [hunter._only_score_or_quality(x, {"customFormatScore": s}) for x, s in (
     (["Custom Formats  have score 0 below Series profile minimum 100", "Unknown is not wanted in profile"], 0), (["Custom Formats AV1 have score -10000 below Series profile minimum 100"], -10000),

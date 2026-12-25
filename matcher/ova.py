@@ -2,6 +2,7 @@
 of another show, called 'Seventh Night: The World of Endless Adventure'; releases carry the OVA's own name and count from 1.
 So each such entry is searched by its own titles, taken as a pack or one by one, and its files go to the specials they are."""
 import contextlib
+import difflib
 import json
 import os
 import re
@@ -16,6 +17,8 @@ TITLES_PER_ENTRY = 2     # names searched per entry
 WAIT_DAYS = 14           # out this long before any version is taken
 _KIND = re.compile(r"\b(?:ovas?|oads?|onas?|specials?|sp|movie|the movie)\b", re.I)
 _PACK = re.compile(r"\b(?:complete|batch|collection|box|pack|series|ovas|all episodes|episodes)\b", re.I)
+# groups that release without subtitles (your profile scores them -10000 too), and posts that say their subtitles aren't English
+_NO_SUBS = re.compile(r"\b(?:Moozzi2|ReinForce|Snow-?Raws|Ohys-?Raws|Leopard-?Raws|Lv\.?1|raws?)\b|\bnon[\W_]*eng(?:lish)?\b", re.I)
 _LATIN = re.compile(r"^[\x20-\x7e\u00c0-\u024f\u2010-\u2027\u00b7~]+$")
 
 
@@ -100,6 +103,27 @@ def own_names(aid, titles, show_names):
     return out
 
 
+def _canon(n):
+    """OVA, OVAs and OAD are one word: 'Food Wars! OVAs' is posted as 'Shokugeki no Souma OVA' and AniDB says 'OAD'"""
+    return re.sub(r"\b(?:ovas?|oads?)\b", "ova", n)
+
+
+def _is_own(name, own):
+    """The name is one of the entry's own, give or take a letter in a longer word ('Hoozuki'/'Hozuki', 'IDOLMSTER'/'Idolmaster').
+    Numbers and short words ('II') have to be the same. -> bool"""
+    if not name:
+        return False
+    a = _canon(name).split()
+    for o in own:
+        b = _canon(o).split()
+        if a == b:
+            return True
+        if len(a) == len(b) >= 2 and sum(x != y for x, y in zip(a, b)) <= 2 and all(
+                x == y or (min(len(x), len(y)) >= 4 and x.isalpha() and y.isalpha() and difflib.SequenceMatcher(None, x, y).ratio() >= 0.88) for x, y in zip(a, b)):
+            return True
+    return False
+
+
 def _name_of(t):
     """The name in front of numbers and tags, normalised"""
     from . import hunter
@@ -129,7 +153,7 @@ def numbers(t, own, total, years=()):
         forms.append((k.group(1), int(k.group(2))))
     for name, no in forms:
         bare = re.sub(r"\s+", " ", _KIND.sub(" ", name)).strip()
-        if name not in own and bare not in own:
+        if not _is_own(name, own) and not _is_own(bare, own):
             continue
         flat = re.sub(r"\[[^\]]*\]", " ", t or "")
         rng = hunter._episode_range(flat)
@@ -151,7 +175,7 @@ def pick(res, own, total, missing, minutes, years, skip):
         t, size = r.get("title") or "", int(r.get("size") or 0)
         if skip(t) or not (r.get("downloadUrl") or r.get("magnetUrl")) or not hunter._alive(r) or hunter._foreign_only(t) or hunter._not_a_video(t) or hunter._RE_BUNDLE.search(t):
             continue
-        if re.search(r"\braws?\b|\bAV1\b", t, re.I) or hunter._RE_SUBS_ONLY.search(t):
+        if _NO_SUBS.search(t) or re.search(r"\bAV1\b", t, re.I) or hunter._RE_SUBS_ONLY.search(t):
             continue
         num = numbers(t, own, total, years)
         if not num:
@@ -243,7 +267,10 @@ def fill(now, report, dry=False):
         label = f"{ser.get('title')}: {titles[0] if titles else aid}"
         show_names = [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or [] if a.get("seasonNumber") in (None, -1)]
         own = own_names(aid, titles, show_names)
-        ask = [t for t in titles if parser.norm_title(t) in own][:TITLES_PER_ENTRY]
+        ask = [t for t in titles if parser.norm_title(t) in own]
+        if len(ask) > TITLES_PER_ENTRY:   # two different names, not two spellings of one
+            far = min(ask[1:], key=lambda t: len(set(parser.norm_title(t).split()) & set(parser.norm_title(ask[0]).split())))
+            ask = [ask[0], far]
         if not ask:
             if not dry:
                 hunter._log(key, label, now, None, "no name of its own")
@@ -267,33 +294,36 @@ def fill(now, report, dry=False):
         minutes = max([int(e.get("runtime") or 0) for e in eps.values()] + [int(entry.get("episode_minutes") or 0)]) or 24
         years = {int(str(e.get("airDate") or "0")[:4] or 0) for e in eps.values()} | {int(entry.get("year") or 0)}
         skip = lambda t: t in failed or hunter._norm_rel(t) in used or any("crc:" + m.upper() in used for m in hunter._RE_CRC.findall(t))
-        picks = pick(list(res.values()), own, total, set(eps), minutes, years - {0}, skip)
-        done, why = {}, ""
+        choose = lambda nums: pick(list(res.values()), own, total, nums, minutes, years - {0}, skip)
+        picks = choose(set(eps))
+        done, why, open_, name_ok = {}, "", set(eps), True
         if picks and not dry:
             with any_version(ser):
-                for r, nums in picks:
-                    if sent >= PUSHES_PER_RUN:
-                        break
-                    name = sent_name(r["title"], re.sub(r"\s*\(\d{4}\)\s*$", "", ser["title"]), [int(eps[n]["episodeNumber"]) for n in nums])
-                    ids = [int(eps[n]["id"]) for n in nums]
-                    if not hunter._sonarr_maps_to(name, sid, ids):
-                        name = sent_name(r["title"], ser["title"], [int(eps[n]["episodeNumber"]) for n in nums])
-                        if not hunter._sonarr_maps_to(name, sid, ids):
-                            why = "Sonarr can't read the show's name"
+                for _ in range(3):   # a copy Sonarr refuses is replaced by the next one
+                    for r, nums in choose(open_) if open_ and name_ok else []:
+                        failed.add(r["title"])
+                        if sent >= PUSHES_PER_RUN:
+                            break
+                        ids, sps = [int(eps[n]["id"]) for n in nums], [int(eps[n]["episodeNumber"]) for n in nums]
+                        name = next((x for x in (sent_name(r["title"], s, sps) for s in (re.sub(r"\s*\(\d{4}\)\s*$", "", ser["title"]), ser["title"]))
+                                     if hunter._sonarr_maps_to(x, sid, ids)), None)
+                        if not name:
+                            why, name_ok = "Sonarr can't read the show's name", False
+                            break
+                        with db.db_conn() as c:   # noted before it is sent: the import needs it
+                            _table(c)
+                            c.execute("INSERT OR REPLACE INTO ova_grabs VALUES (?,?,?,?,?,?)",
+                                      (parser.norm_title(name), aid, sid, json.dumps({n: int(eps[n]["id"]) for n in nums}), total, now))
+                        ok, rej, _r = hunter._push("sonarr", dict(r, title=name), {"tvdbId": ser.get("tvdbId")})
+                        if not ok:
+                            why = why or "; ".join(rej)[:160]
                             continue
-                    with db.db_conn() as c:   # noted before it is sent: the import needs it
-                        _table(c)
-                        c.execute("INSERT OR REPLACE INTO ova_grabs VALUES (?,?,?,?,?,?)",
-                                  (parser.norm_title(name), aid, sid, json.dumps({n: int(eps[n]["id"]) for n in nums}), total, now))
-                    ok, rej, _ = hunter._push("sonarr", dict(r, title=name), {"tvdbId": ser.get("tvdbId")})
-                    if not ok:
-                        why = why or "; ".join(rej)[:160]
-                        continue
-                    sent += 1
-                    done[r["title"]] = nums
-                    for n in nums:
-                        hunter._log(f"sonarr:ep:{eps[n]['id']}", f"{ser.get('title')} S00E{int(eps[n]['episodeNumber']):02d}", now,
-                                    f"{name}  (released as: {r['title']})", "found under its own name, any version")
+                        sent += 1
+                        open_ -= set(nums)
+                        done[r["title"]] = nums
+                        for n in nums:
+                            hunter._log(f"sonarr:ep:{eps[n]['id']}", f"{ser.get('title')} S00E{int(eps[n]['episodeNumber']):02d}", now,
+                                        f"{name}  (released as: {r['title']})", "found under its own name, any version")
         if not dry:
             hunter._log(key, label, now, None, f"{sum(map(len, done.values()))} special(s) found under their own name" if done else f"nothing usable among {len(res)} result(s)" + (f"; {why}" if why else ""), miss=not done)
             (report["sent"] if done else report["missed"]).append(f"{label}: {sum(map(len, done.values()))} special(s)")
