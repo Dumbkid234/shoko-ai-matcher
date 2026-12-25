@@ -12,7 +12,7 @@ import urllib.parse
 from . import config, db, http_pool, parser
 
 ENTRIES_PER_RUN = 40     # AniDB entries searched per run
-PUSHES_PER_RUN = 25
+PUSHES_PER_RUN = 40
 TITLES_PER_ENTRY = 2     # names searched per entry
 WAIT_DAYS = 14           # out this long before any version is taken
 _KIND = re.compile(r"\b(?:ovas?|oads?|onas?|specials?|sp|movie|the movie)\b", re.I)
