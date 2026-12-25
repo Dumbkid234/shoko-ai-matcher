@@ -98,9 +98,23 @@ def own_names(aid, titles, show_names, show_year=0):
         y = re.search(r"^(.+) ((?:19|20)\d\d)$", n)
         if n in show or len(n) < 8 or len(n.split()) < 2 or (y and y.group(1) in show and (not show_year or int(y.group(2)) == int(show_year))):
             continue   # 'Haikyuu 2014' is the TV show, 'Drifters 2017' isn't the 2016 one
-        if any(int(h.get("anidb_id") or 0) != int(aid) for h in animedb.lookup_title(t, limit=8)):
+        # 'Magi: Sinbad no Bouken' is the OVA of 2014 and, as 'Magi: Sinbad no Bouken (TV)', the show of 2016
+        if any(int(h.get("anidb_id") or 0) != int(aid) for x in (t, f"{t} (TV)", f"{t} TV") for h in animedb.lookup_title(x, limit=8)):
             continue
         out.add(n)
+    return out
+
+
+def sibling_titles(aid, tvdb):
+    """Every title of the show's other AniDB entries: none of them is this entry's own"""
+    from . import mappings
+    out = []
+    for other in [a for a in mappings.MAPPINGS.lookup(tvdb_id=tvdb, media_type="show") or [] if int(a) != int(aid)][:12]:
+        try:
+            a = config.ttl_cached(f"anidb_titles:{int(other)}", 86400, lambda o=other: http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(o)}", timeout=15) or {})
+            out += [a.get("Title") or ""] + [t.get("Name") or "" for t in a.get("Titles") or []]
+        except Exception:
+            continue
     return out
 
 
@@ -125,6 +139,11 @@ def _is_own(name, own):
     return False
 
 
+def _open_numbers(t):
+    """'Ah! My Goddess OVA [03] aac' -> 'Ah! My Goddess OVA 03 aac': a bracket that holds only an episode number or range"""
+    return re.sub(r"\[(\d{1,3}(?:v\d)?(?:\s*[-~]\s*\d{1,3})?)\]", r" \1 ", str(t or ""))
+
+
 def _name_of(t):
     """The name in front of numbers and tags, normalised"""
     from . import hunter
@@ -142,6 +161,7 @@ def _name_of(t):
 def numbers(t, own, total, years=()):
     """(first, last) episode of the entry a release holds, when its name is one of the entry's own; else None"""
     from . import hunter
+    t = _open_numbers(t)
     n = _name_of(t)
     if any(all(abs(int(y) - z) > 1 for z in years) for y in hunter._RE_YEAR.findall(re.sub(r"\b\d{3,4}x\d{3,4}\b", " ", t or ""))) and years:
         return None
@@ -268,7 +288,7 @@ def fill(now, report, dry=False):
         if str(entry.get("type") or "").upper() == "MOVIE" and config.ANIME_RADARR_URL:
             continue   # films go to Radarr (route_film)
         label = f"{ser.get('title')}: {titles[0] if titles else aid}"
-        show_names = [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or [] if a.get("seasonNumber") in (None, -1)]
+        show_names = [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or [] if a.get("seasonNumber") in (None, -1)] + sibling_titles(aid, ser.get("tvdbId"))
         own = own_names(aid, titles, show_names, int(ser.get("year") or 0))
         ask = [t for t in titles if parser.norm_title(t) in own]
         if len(ask) > TITLES_PER_ENTRY:   # two different names, not two spellings of one
@@ -336,7 +356,7 @@ def fill(now, report, dry=False):
 
 def file_number(name, own, total):
     """The entry's episode a file is: by its name's own number; the only one of a one-episode entry. -> int or None"""
-    stem = os.path.splitext(os.path.basename(name))[0]
+    stem = _open_numbers(os.path.splitext(os.path.basename(name))[0])
     flat = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", stem).replace("_", " ")
     flat = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", flat)
     m = re.search(r"\bS\d{1,2}E(\d{1,3})\b", flat, re.I) or re.search(r"\b(?:ep(?:isode)?|ova|oad|vol(?:ume)?|night|act)\.? ?#?0*(\d{1,3})\b", flat, re.I)
@@ -358,7 +378,7 @@ def file_number(name, own, total):
 def plan(items, grab, own):
     """-> [(file, Sonarr episode id)], or [] when the files can't be told apart"""
     from . import hunter
-    vids = [i for i in items if str(i.get("path") or "").lower().endswith(hunter._VIDEO) and int(i.get("size") or 0) > 30e6
+    vids = [i for i in items if str(i.get("path") or "").lower().endswith(hunter._VIDEO) and int(i.get("size") or 0) > 8e6
             and not hunter._RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(i["path"])))[0])]
     if not vids:
         return []
