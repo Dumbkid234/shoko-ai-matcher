@@ -2254,6 +2254,141 @@ def _gap_pack(res, sid, sn, still, all_eps, ser, tgt, sn_years, rank, clean, max
                                    int(p[0].get("qualityWeight") or 0), int(p[0].get("seeders") or 0)))
 
 
+HELPER_PROFILE = "Release Hunter - any version"
+DIRECT_SHOWS = 4          # shows per run
+DIRECT_PUSHES = 40        # episodes per run
+
+
+def restore_profiles():
+    """A show switched to the helper profile while a release was sent goes back to its own, also after a crash."""
+    try:
+        left = json.loads(db.get_setting("profile_restore", "{}") or "{}")
+    except Exception:
+        left = {}
+    for sid, pid in list(left.items()):
+        http_pool.arr_req("sonarr", "PUT", "/api/v3/series/editor", payload={"seriesIds": [int(sid)], "qualityProfileId": int(pid)}, timeout=60)
+        got = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(sid)}", timeout=30) or {}
+        if int(got.get("qualityProfileId") or 0) == int(pid):
+            left.pop(sid)
+            db.set_setting("profile_restore", json.dumps(left))
+    return not left
+
+
+def _helper_profile(base_id):
+    """The Sonarr quality profile the direct route sends through: your own with its minimum score at 0 and every quality
+    allowed. Penalised formats (raws, AV1) keep their negative scores, so they stay out. Made once. -> id"""
+    all_p = http_pool.arr_req("sonarr", "GET", "/api/v3/qualityprofile", timeout=30) or []
+    hit = next((p for p in all_p if p.get("name") == HELPER_PROFILE), None)
+    if hit:
+        return int(hit["id"])
+    p = json.loads(json.dumps(next(p for p in all_p if int(p["id"]) == int(base_id))))
+    p.pop("id", None)
+    p.update({"name": HELPER_PROFILE, "minFormatScore": 0})
+    for q in p.get("items") or []:
+        q["allowed"] = True
+        for x in q.get("items") or []:
+            x["allowed"] = True
+    return int((http_pool.arr_req("sonarr", "POST", "/api/v3/qualityprofile", payload=p, timeout=30) or {})["id"])
+
+
+def _direct_picks(res, ser, missing, all_eps, tgt, failed, used):
+    """One release per missing episode out of Prowlarr's own results. The number is the episode of the season whose title
+    the name carries, else the show's absolute number. Nothing is taken on a name that isn't exactly this show's.
+    missing: {episode id: episode}. -> {episode id: release}"""
+    best = {}
+    seasons = sorted({int(e["seasonNumber"]) for e in missing.values()})
+    for r in res:
+        t = r.get("title") or ""
+        if not (r.get("downloadUrl") or r.get("magnetUrl")) or t in failed or _norm_rel(t) in used or _re.search(r"\braws?\b|\bAV1\b", t, _re.I):
+            continue
+        if any("crc:" + m.upper() in used for m in _RE_CRC.findall(t)) or _RE_SUBS_ONLY.search(t) or _foreign_only(t) or not _alive(r):
+            continue
+        ep, own = None, _own_title_season(t, ser)
+        if own:
+            num = _own_title_number(t)
+            if num and num[0] == num[1] and int(r.get("size") or 0) >= 40e6:
+                ep = next((e for e in missing.values() if int(e["seasonNumber"]) == own and int(e["episodeNumber"]) == num[0]), None)
+        else:
+            probe = dict(r, mappedSeriesId=0, rejections=["Unknown Series"])
+            hits = [e for e in (_unknown_single(probe, sn, all_eps, ser, tgt) for sn in seasons) if e]
+            ep = hits[0] if len(hits) == 1 else None
+        if not ep or int(ep["id"]) not in missing or _too_heavy(r, ser, 1):
+            continue
+        rank = (r.get("protocol") == "usenet" or int(r.get("seeders") or 0) >= 3, bool(_re.search(r"dual|multi", t, _re.I)), int(r.get("size") or 0))
+        if int(ep["id"]) not in best or rank > best[int(ep["id"])][0]:
+            best[int(ep["id"])] = (rank, r)
+    return {i: r for i, (_, r) in best.items()}
+
+
+def direct_fill(now, report):
+    """Episodes Sonarr's own search can't see: it asks the indexers for 'Kinnikuman 27', the files are called
+    '[HnG Muscle Subs] Kinnikuman 027 (DVD)'. Prowlarr is searched by the show's name (and by the names of the groups that
+    turn up), each file matched by its number, and sent to Sonarr under a name it can read, through the helper profile."""
+    if db.get_setting("hunt_fill_any", "true").lower() != "true" or config.HUNT_DRY_RUN or not restore_profiles():
+        return
+    old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000", timeout=60) or {}
+    queued = {int(x["episodeId"]) for x in q.get("records") or [] if x.get("episodeId")}
+    shows, series = {}, {}
+    for kind, ep in _sonarr_wanted():
+        if kind == "missing" and ep.get("monitored") and int(ep["id"]) not in queued and int(ep.get("seasonNumber") or 0) > 0 and "" < str(ep.get("airDateUtc") or "") <= old:
+            shows.setdefault(int(ep["seriesId"]), {})[int(ep["id"])] = ep
+            series[int(ep["seriesId"])] = ep.get("series") or {}
+    left, done = DIRECT_PUSHES, 0
+    for sid in sorted(shows, key=lambda s: -len(shows[s])):
+        ser, missing, key = series[sid], shows[sid], f"sonarr:direct:{sid}"
+        if left <= 0 or done >= DIRECT_SHOWS:
+            break
+        if not _due(key, now, missing=True) or _language_gated("sonarr", ser.get("qualityProfileId")):
+            continue
+        done += 1
+        ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or ser
+        title, all_eps = ser.get("title") or "", http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or []
+        tgt = {"title": title, "alt_titles": [a.get("title") for a in ser.get("alternateTitles") or []] + _main_titles(tvdb_id=ser.get("tvdbId")), "tvdb_id": ser.get("tvdbId")}
+        failed, used, res = _sent_and_failed(key), _imported_titles(sid), {}
+        try:
+            for r in _prowlarr_search(title):
+                res.setdefault(r.get("title") or "", r)
+            groups = {}
+            for t in res:
+                m = _re.match(r"\s*\[([^\]]{3,40})\]", t)
+                if m and (_names_exactly(t, tgt) or _own_title_season(t, ser)):
+                    groups[m.group(1)] = groups.get(m.group(1), 0) + 1
+            for g in sorted(groups, key=lambda g: -groups[g])[:3]:
+                for r in _prowlarr_search(f"{g} {title}"):
+                    res.setdefault(r.get("title") or "", r)
+        except Exception as ex:
+            report["errors"].append(f"{title}: direct search failed: {telemetry.redact(ex)[:80]}")
+        picks = _direct_picks(list(res.values()), ser, missing, all_eps, tgt, failed, used)
+        sent, why = [], ""
+        if picks:
+            mine = int(ser["qualityProfileId"])
+            helper = _helper_profile(mine)
+            keep = json.loads(db.get_setting("profile_restore", "{}") or "{}")
+            db.set_setting("profile_restore", json.dumps(dict(keep, **{str(sid): mine})))   # noted before the switch
+            try:
+                http_pool.arr_req("sonarr", "PUT", "/api/v3/series/editor", payload={"seriesIds": [sid], "qualityProfileId": helper}, timeout=60)
+                for eid, r in sorted(picks.items(), key=lambda kv: (missing[kv[0]]["seasonNumber"], missing[kv[0]]["episodeNumber"]))[:left]:
+                    e = missing[eid]
+                    m = _re.match(r"\s*\[([^\]]{2,40})\]", r["title"])
+                    src = next((x for x in ("BDRip", "BluRay", "WEB-DL", "WEBRip", "HDTV", "DVD") if _re.search(x.replace("-", ".?"), r["title"], _re.I)), "DVD")
+                    res_p = next(iter(_re.findall(r"\b(\d{3,4}p)\b", r["title"])), "480p")
+                    name = f"[{m.group(1) if m else 'Hunter'}] {title} - S{int(e['seasonNumber']):02d}E{int(e['episodeNumber']):02d} [{src} {res_p}]"
+                    ok, rej, _ = _push("sonarr", dict(r, title=name), {"tvdbId": ser.get("tvdbId")})
+                    if ok:
+                        full = f"{name}  (released as: {r['title']})"
+                        sent.append(full)
+                        _log(f"sonarr:ep:{eid}", f"{title} S{int(e['seasonNumber']):02d}E{int(e['episodeNumber']):02d}", now, full, "found on Prowlarr by its number, any version")
+                    else:
+                        why = why or "; ".join(rej)[:160]
+            finally:
+                restore_profiles()
+        left -= len(sent)
+        _log(key, f"{title} (direct search)", now, sent[0] if sent else None,
+             f"{len(sent)} episode(s) found on Prowlarr by number" if sent else f"nothing usable among {len(res)} result(s)" + (f"; Sonarr: {why}" if why else ""))
+        (report["sent"] if sent else report["missed"]).append(f"{title} (direct search): {len(sent)} episode(s)")
+
+
 def fill_missing(now, report):
     """Missing episodes nothing in your profile can fill: take any decent version, so the show isn't empty. Sonarr
     upgrades it later when something your profile prefers appears.
@@ -2914,6 +3049,11 @@ def run(force=False):
             fill_missing(now, report)
         except Exception as ex:
             report["errors"].append(f"Any version: {str(ex)[:120]}")
+        config.set_state(progress="Release Hunter: episodes only Prowlarr finds...")
+        try:
+            direct_fill(now, report)
+        except Exception as ex:
+            report["errors"].append(f"Direct search: {str(ex)[:120]}")
     if config.ANIME_RADARR_URL and budget > 0:
         config.set_state(progress="Release Hunter: looking for missing movies...")
         try:

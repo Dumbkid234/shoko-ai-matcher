@@ -685,6 +685,28 @@ hunter.mappings.MAPPINGS = _FM()
 hunter.http_pool.shoko_req = lambda m, p, **k: {"Title": "Kinnikuman", "Titles": []} if "1930" in p else {"Title": "Kinnikuman: Scramble For The Throne", "Titles": [{"Name": "Kinnikuman"}, {"Name": "Muscle"}]}
 check("season titles from the mapping", hunter._season_titles({"tvdbId": 990848, "title": "Kinnikuman", "seasons": [{"seasonNumber": n} for n in (0, 1, 2)]}), {parser.norm_title("Kinnikuman: Scramble For The Throne"): 2})
 hunter.mappings.MAPPINGS, hunter.http_pool.shoko_req, config.ttl_cached = _mm, _sq, _tc
+# ---- v10.163: the direct route
+_ds = {"id": 7, "title": "Kinnikuman", "year": 1983, "qualityProfileId": 4, "seasons": [{"seasonNumber": 1}, {"seasonNumber": 2}]}
+_de = [{"id": 100 + n, "seasonNumber": 1, "episodeNumber": n, "absoluteEpisodeNumber": n, "airDate": "1984-01-01"} for n in range(1, 51)] + [{"id": 200 + n, "seasonNumber": 2, "episodeNumber": n, "absoluteEpisodeNumber": 137 + n, "airDate": "1992-01-01"} for n in range(1, 11)]
+_dm = {e["id"]: e for e in _de if e["id"] in (127, 145, 210)}
+_dr = lambda t, mb=300, **k: dict({"title": t, "size": mb * 1e6, "protocol": "usenet", "downloadUrl": "u"}, **k)
+_ost, hunter._season_titles, _tc = hunter._season_titles, lambda ser: {"kinnikuman scramble for the throne": 2}, config.ttl_cached
+config.ttl_cached = lambda k, t, f: f()
+_na, hunter._named_for_another = hunter._named_for_another, lambda *a: False
+_got = hunter._direct_picks([_dr("[HnG Muscle Subs] Kinnikuman 027 (DVD) [38EF2686]"), _dr("[HnG Muscle Subs] Kinnikuman 027 (DVD-x264) [87AFB86A]", 200), _dr("Kinnikuman - 045 RAW"), _dr("[HnG Muscle Subs] Kinnikuman 045 (DVD) [ACDA1C1E]"),
+    _dr("[Project Z Scans] Kinnikuman: Scramble For The Throne Episode 10"), _dr("Kinnikuman Nisei 27"), _dr("[HnG Muscle Subs] Kinnikuman 046 (DVD)"), _dr("Kinnikuman.Perfect.Origin.Arc.S01E10.1080p")], _ds, _dm, _de, {"title": "Kinnikuman", "alt_titles": []}, hunter._Names([]), set())
+check("direct picks by number", {i: r["title"][:52] for i, r in sorted(_got.items())}, {127: "[HnG Muscle Subs] Kinnikuman 027 (DVD) [38EF2686]", 145: "[HnG Muscle Subs] Kinnikuman 045 (DVD) [ACDA1C1E]", 210: "[Project Z Scans] Kinnikuman: Scramble For The Thron"})
+hunter._season_titles, config.ttl_cached, hunter._named_for_another = _ost, _tc, _na
+_st2, _cl2 = {"profile_restore": '{"7": 4}'}, []
+_gs, _ss = hunter.db.get_setting, hunter.db.set_setting
+hunter.db.get_setting = lambda k, d=None: _st2.get(k, d); hunter.db.set_setting = lambda k, v: _st2.__setitem__(k, v)
+hunter.http_pool.arr_req = lambda a, m, p, **k: (_cl2.append(k.get("payload")), {"qualityProfileId": 4})[1]
+check("the show gets its own profile back", [hunter.restore_profiles(), _st2["profile_restore"], _cl2[0]["qualityProfileId"]], [True, "{}", 4])
+hunter.db.get_setting, hunter.db.set_setting = _gs, _ss
+_ko, config.DB_PATH = config.DB_PATH, _tf2.mkdtemp() + "/k.db"
+audit.keep_file("/a/Uncut 12.mkv", "you asked"); audit.http_pool.arr_req = lambda a, m, p, **k: {"path": "/a/Uncut 12.mkv" if p.endswith("/5") else "/a/other.mkv"}
+check("the keep list", [audit._is_kept("sonarr", 5), audit._is_kept("sonarr", 6)], [True, False])
+config.DB_PATH = _ko
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()
