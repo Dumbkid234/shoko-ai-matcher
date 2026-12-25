@@ -4,12 +4,15 @@ posters.py looks for the AniDB artwork in a larger copy. Where that leaves a sma
 picks other official artwork, for a whole show at once so that every season gets its own and none repeats.
 
 Sites rarely say reliably which season a poster is for, so each candidate has to be proven to belong to the entry:
-  1. it is listed under a season that is this entry's alone (TMDB's season, or TheTVDB's on fanart.tv);
+  1. it is listed under a season that is this entry's alone, and the entry is that one season (TMDB cuts Naruto into story arcs);
   2. it is a film's own, or the show's while the show has only this one TV entry;
   3. it shows the same picture as the entry's own cover on AniDB, AniList or Kitsu (they have one page per season),
      whatever season it is listed under.
 And it is out when it shows the same picture as ANOTHER entry's own cover, or as a poster another entry already uses.
 Only proven posters are applied by themselves; a poster of the right show without proof is a suggestion to review.
+
+What the lists prove, the eye checks (look.py): about one listed poster in six is another show's, one arc's, a disc cover or an
+advert. Only the same picture as the entry's own cover needs no second look. Without the model's eye the rest are suggestions.
 
 Among the proven ones: no title logo first, then the sites' votes, then resolution. Nothing under MIN_W x MIN_H counts.
 """
@@ -18,7 +21,7 @@ import math
 import os
 import time
 
-from . import config, db, http_pool, imgsig, posters
+from . import config, db, http_pool, imgsig, look, posters
 
 MIN_W, MIN_H = 1000, 1400            # fanart.tv's posters are 1000x1426, TMDB's up to 2000x3000
 SHARP_W, FULL_W = 1400, 2000
@@ -108,20 +111,26 @@ def proof(cand, sig, entry, entries, own, covers):
     if cand.get("listed"):
         o = own.get(cand["listed"])
         if o == entry["sid"]:
+            site = cand["listed"][0]
+            if sum(1 for x in entry["seasons"] if x[0] == site and x[1] > 0) > 1:
+                return None        # the entry is several of the site's seasons: this is the poster of one arc of it
             return f"listed for {cand['season']}, which is only this entry"
         if o is not None or cand["listed"] not in entry["seasons"]:
             return None            # another entry's season
         return ""
+    if entry["tv"] and cand.get("show"):   # of the site's show, not of the whole franchise: Naruto and Shippuden are two shows there
+        mine = [e["sid"] for e in entries if e["tv"] and cand["show"] in e["shows"]]
+        return "the show's, and this is its only TV entry" if mine == [entry["sid"]] else "" if entry["sid"] in mine else None
     if entry["tv"] and sum(1 for e in entries if e["tv"]) == 1:
         return "the show's, and this is its only TV entry"
     return "" if entry["tv"] else None
 
 
 def order(c):
-    """Best first: no title logo, sharp (1400+ wide), then votes, then size."""
+    """Best first: no title logo, not voted down, sharp (1400+ wide), then votes, then size."""
     lang = str(c.get("lang") or "").lower()
     clean = not posters.has_text(c)
-    return (clean, int(c.get("w") or 0) >= SHARP_W, lang == "ja", round(c.get("votes") or 0, 1), min(int(c.get("w") or 0), FULL_W))
+    return (clean, not 0 < float(c.get("votes") or 0) < 1, int(c.get("w") or 0) >= SHARP_W, lang == "ja", round(c.get("votes") or 0, 1), min(int(c.get("w") or 0), FULL_W))
 
 
 def big_enough(c):
@@ -143,7 +152,8 @@ def _entry(sid, aid):
     if rec.get("tvdb_id") and rec.get("tvdb_season"):
         seasons.add(("tvdb", int(rec["tvdb_season"])))
     typ = str((animedb.by_id(anidb_id=int(aid)) or {}).get("type") or "").upper()
-    return {"sid": int(sid), "aid": int(aid), "name": ser.get("Name") or f"#{sid}", "seasons": seasons, "tvdb": rec.get("tvdb_id"),
+    cover = next((posters._probe_url(i) for i in posters.series_posters(sid) if i["source"].lower() == "anidb"), None)
+    return {"sid": int(sid), "aid": int(aid), "cover": cover, "name": ser.get("Name") or f"#{sid}", "seasons": seasons, "tvdb": rec.get("tvdb_id"),
             "tv": typ in ("TV", "ONA") or (not typ and int((((ser.get("Sizes") or {}).get("Total") or {}).get("Episodes")) or 0) > 3),
             "shows": [int(x) for x in t.get("Show") or []], "films": [int(x) for x in t.get("Movie") or []]}
 
@@ -170,7 +180,7 @@ def _covers(e):
 def candidates(entries):
     out = []
     for show in sorted({s for e in entries for s in e["shows"]}):
-        out += _tmdb_images(f"/tv/{show}", "TMDB, the show")
+        out += [dict(c, show=show) for c in _tmdb_images(f"/tv/{show}", "TMDB, the show")]
         for site, n in sorted({s for e in entries for s in e["seasons"] if s[0] == f"tmdb:{show}" and s[1] > 0}):
             out += _tmdb_images(f"/tv/{show}/season/{n}", f"TMDB season {n}", (site, n))
     for e in entries:
@@ -190,6 +200,23 @@ def candidates(entries):
         elif c.get("listed") and not seen[k].get("listed"):
             seen[k].update(listed=c["listed"], season=c["season"])   # known as a season's is worth more than as the show's
     return uniq
+
+
+LOOKS = 5              # candidates looked at per entry before it is left as it is
+
+
+def seen_good(c, e, why, left):
+    """The eye's opinion on a candidate. -> True, False, or None when it can't look (or has looked often enough)"""
+    if why.startswith("the same picture"):
+        return True
+    if not e.get("cover"):
+        return None
+    if left.get(e["sid"], LOOKS) <= 0:
+        return False
+    left[e["sid"]] = left.get(e["sid"], LOOKS) - 1
+    part = len({s for s in e["seasons"] if s[1] > 1}) > 0
+    r = look.judge(c["key"], e["cover"], c.get("preview") if "tmdb.org" in str(c.get("preview")) else c["url"], e["name"], e["aid"], part)
+    return None if r is None else look.passes(r, part)
 
 
 def pick_show(entries, wanted, shown, per_entry=60):
@@ -212,14 +239,19 @@ def pick_show(entries, wanted, shown, per_entry=60):
                 continue
             pairs.append((bool(why), order(c), e["sid"], c, why))
     pairs.sort(key=lambda p: (p[0], p[1]), reverse=True)
-    out, used = {}, {sid: list(v) for sid, v in shown.items()}
+    out, used, left, by = {}, {sid: list(v) for sid, v in shown.items()}, {}, {e["sid"]: e for e in entries}
     for certain, _, sid, c, why in pairs:
         have = out.get(sid)
         if have and (len(have["alternatives"]) >= 3 or c["key"] == have["best"]["key"]):
             continue
         others = {k: v for k, v in used.items() if k != sid}
-        if posters._repeats(sigs[c["key"]], others):
+        if posters._repeats(sigs[c["key"]], others) or c["key"] in by[sid].get("rejected", ()):
             continue
+        if not have and certain:
+            good = seen_good(c, by[sid], why, left)
+            if good is False:
+                continue
+            certain = good is True
         item = dict(c, alt=True, certain=certain, why=why, sim=None, text=posters.has_text(c), upload=True, v6=True, available=True)
         if have:
             have["alternatives"].append(item)
@@ -267,6 +299,45 @@ def start():
     return run(PER_RUN, minutes=TURN_MIN)
 
 
+def take_down(sid, d, key):
+    """A poster this picker applied turned out wrong: back to the entry's own cover, never that one again"""
+    posters._clear_preferred(sid, True)
+    d["rejected"] = sorted(set(d.get("rejected") or []) | {key})
+    for k in ("applied", "synced", "sync_missing", "looked"):
+        d.pop(k, None)
+    d["picked_at"] = 0
+    with db.db_conn() as c:
+        c.execute("UPDATE poster_upgrades SET status='none', detail_json=?, updated_at=CURRENT_TIMESTAMP WHERE series_id=?", (json.dumps(d), int(sid)))
+
+
+def recheck(aids, until):
+    """Posters this picker applied on the lists' word alone, before it could see: looked at now. -> how many were taken down"""
+    if not look.available():
+        return 0
+    with db.db_conn() as c:
+        todo = [(int(r["series_id"]), r["name"], json.loads(r["detail_json"] or "{}")) for r in c.execute("SELECT * FROM poster_upgrades WHERE status='applied'")]
+    down = []
+    for sid, name, d in todo:
+        a = d.get("applied") or {}
+        if not d.get("auto") or d.get("looked") or not a.get("why") or a["why"].startswith("the same picture") or sid not in aids or time.time() > until:
+            continue
+        config.set_state(progress=f"Posters: looking at the poster of {name}")
+        e = _entry(sid, aids[sid])
+        good = seen_good(a, e, a["why"], {})
+        if good is None:
+            continue
+        if good:
+            with db.db_conn() as c:
+                c.execute("UPDATE poster_upgrades SET detail_json=? WHERE series_id=?", (json.dumps(dict(d, looked=1)), sid))
+        else:
+            take_down(sid, d, a["key"])
+            down.append(sid)
+            config.diag_log("POSTERS", f"'{name}': the poster listed for it isn't a good one ({a.get('season')}), taken down")
+    if down:
+        posters.sync_jellyfin(down, mark=False)
+    return len(down)
+
+
 def run(limit=400, only=None, dry=False, hold=False, minutes=0):
     """Pick posters for up to `limit` entries, whole shows at a time. -> (ok, message) or, dry, the picks"""
     posters._ensure_tables()
@@ -285,8 +356,12 @@ def run(limit=400, only=None, dry=False, hold=False, minutes=0):
             return False
         return dry or hold or now - int(json.loads(r["detail_json"] or "{}").get("picked_at") or 0) > posters.RECHECK_DAYS * 86400
     todo = [s for s in (only or sorted(aids)) if s in aids and due(s)]
+    if not only:   # those whose poster was taken down first
+        todo.sort(key=lambda s: not json.loads(rows[s]["detail_json"] or "{}").get("rejected"))
     done, picks, n, errors = set(), {}, 0, 0
     began = time.time()
+    if minutes and not dry:
+        recheck(aids, began + minutes * 30)   # half of the turn at most
     for sid in todo:
         if sid in done or n >= limit or (minutes and time.time() - began > minutes * 60) or (hold and len(picks) >= PREVIEW):
             continue
@@ -298,7 +373,7 @@ def run(limit=400, only=None, dry=False, hold=False, minutes=0):
         n += len(wanted)
         config.set_state(progress=f"Posters: best poster for {names.get(sid)} ({n}/{len(todo)})")
         try:
-            entries = [_entry(x, aids[x]) for x in fam]
+            entries = [dict(_entry(x, aids[x]), rejected=set(json.loads(rows[x]["detail_json"] or "{}").get("rejected") or []) if x in rows else set()) for x in fam]
             shown = posters._shown_by([x for x in fam if x not in wanted], pending=False)
             got = pick_show(entries, wanted, shown)
         except Exception as ex:

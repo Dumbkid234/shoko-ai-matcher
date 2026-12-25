@@ -218,6 +218,14 @@ _ew = jobs._ensure_worker; jobs._ensure_worker = lambda: None
 jobs.submit("t", "T", len); jobs.submit("t", "T", len, "forced"); jobs.submit("t", "T", len)
 check("a job asked for by hand replaces the waiting one", jobs._pending.pop("t")["args"], ("forced",)); jobs._ensure_worker = _ew
 check("only the show's name in common", [hunter.audit._only_show_words(x, y, ["The Disastrous Life of Saiki K.", "Saiki Kusuo no Psi-nan"]) for x, y in (("Saiki Kusuo no Sainan ONA", "Reawakening Saiki Kusuo"), ("Saiki Kusuo Final Arc", "Final Arc"), ("Final Arc", "Final Arc"), ("Beach", "School"))], [True, False, False, False])
+from matcher import look, posterpick
+_a = {"printed": "", "mark": "none", "same_show": "yes", "live_action": False, "who": "main characters", "clear": True, "score": 8}
+check("a look at the poster", [look.passes(dict(_a, **x), p) for x, p in (({}, False), ({"same_show": "no"}, False), ({"mark": "arc or episode"}, False), ({"mark": "season or part"}, False), ({"mark": "season or part"}, True),
+    ({"who": "side character"}, False), ({"score": 2}, False), ({"live_action": True}, False), ({"clear": False}, False), ({"mark": "title"}, False))], [True, False, False, False, True, False, False, False, False, True])
+_n = {"sid": 1, "tv": True, "shows": [46260], "seasons": {("tmdb:46260", 1), ("tmdb:46260", 2)}}; _sh = {"sid": 2, "tv": True, "shows": [31910], "seasons": {("tmdb:31910", 1)}}
+_ow = posterpick.owners([_n, _sh]); _pr = lambda c, e, es=(_n, _sh): posterpick.proof(c, {}, e, list(es), _ow, {})
+check("one arc is no proof", [_pr({"listed": ("tmdb:46260", 1), "season": "TMDB season 1"}, _n), bool(_pr({"listed": ("tmdb:31910", 1), "season": "TMDB season 1"}, _sh))], [None, True])
+check("the show's own poster", [bool(_pr({"show": 46260}, _n)), _pr({"show": 46260}, _sh), _pr({"show": 46260}, _n, (_n, dict(_n, sid=3)))], [True, None, ""])
 check("title beats number", [hunter._titled_as_another("One-Punch.Man.S00E03.The.Overly-Complicated.Ninja.1080p", e, _ns, "One-Punch Man") for e in _ns] + [hunter._titled_as_another("One-Punch.Man.S00E03.1080p", e, _ns, "One-Punch Man") for e in _ns], [True, False, False, False])
 check("numbered elsewhere", [hunter._numbered_elsewhere(t, {"episodeNumber": 1, "title": x}) for t, x in (("[MMWEB].Saiki.Kusuo.no.Sainan.-.Shidou.Hen.-.06.[1080p.AVC][Multi-Audio]", "Saiki Kusuo no Sainan ONA"),
     ("[X] Show Lost Memory - 01 [1080p]", "Lost Memory Case"), ("[X] Initial D Battle Stage - 3 [480p]", "Battle Stage 3"), ("[X] Show Lost Memory [1080p]", "Lost Memory Case"), ("Chobits S01Recap 18.5 Minoru And Yuzuki Chat[Virus123][Bluray]", "Minoru and Yuzuki Chat"))], [True, False, False, False, False])
