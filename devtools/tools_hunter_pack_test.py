@@ -217,6 +217,7 @@ from matcher import jobs
 _ew = jobs._ensure_worker; jobs._ensure_worker = lambda: None
 jobs.submit("t", "T", len); jobs.submit("t", "T", len, "forced"); jobs.submit("t", "T", len)
 check("a job asked for by hand replaces the waiting one", jobs._pending.pop("t")["args"], ("forced",)); jobs._ensure_worker = _ew
+check("only the show's name in common", [hunter.audit._only_show_words(x, y, ["The Disastrous Life of Saiki K.", "Saiki Kusuo no Psi-nan"]) for x, y in (("Saiki Kusuo no Sainan ONA", "Reawakening Saiki Kusuo"), ("Saiki Kusuo Final Arc", "Final Arc"), ("Final Arc", "Final Arc"), ("Beach", "School"))], [True, False, False, False])
 check("title beats number", [hunter._titled_as_another("One-Punch.Man.S00E03.The.Overly-Complicated.Ninja.1080p", e, _ns, "One-Punch Man") for e in _ns] + [hunter._titled_as_another("One-Punch.Man.S00E03.1080p", e, _ns, "One-Punch Man") for e in _ns], [True, False, False, False])
 check("numbered elsewhere", [hunter._numbered_elsewhere(t, {"episodeNumber": 1, "title": x}) for t, x in (("[MMWEB].Saiki.Kusuo.no.Sainan.-.Shidou.Hen.-.06.[1080p.AVC][Multi-Audio]", "Saiki Kusuo no Sainan ONA"),
     ("[X] Show Lost Memory - 01 [1080p]", "Lost Memory Case"), ("[X] Initial D Battle Stage - 3 [480p]", "Battle Stage 3"), ("[X] Show Lost Memory [1080p]", "Lost Memory Case"), ("Chobits S01Recap 18.5 Minoru And Yuzuki Chat[Virus123][Bluray]", "Minoru and Yuzuki Chat"))], [True, False, False, False, False])

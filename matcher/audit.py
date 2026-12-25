@@ -1244,6 +1244,14 @@ def _audit_single_shoko_file_vs_arr(shoko_file, arr_idx, mapping_idx, cache, ign
     return hits
 
 
+def _only_show_words(a, b, show_titles):
+    """Two episode titles have nothing in common but the show's own name: 'Saiki Kusuo no Sainan ONA' (2013) and 'Reawakening
+    Saiki Kusuo' (2019) passed for the same episode, so the wrong file was never noticed. -> bool"""
+    split = lambda t: {w for w in parser.norm_title(t or "").split() if len(w) >= 3}
+    shared = split(a) & split(b)
+    return bool(shared) and split(a) != split(b) and shared <= set().union(*[split(t) for t in show_titles])
+
+
 def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping_idx, cache, ignored_titles):
     fid = int(shoko_file["ID"])
     filename = os.path.basename(rel_path.replace("\\", "/"))
@@ -1343,6 +1351,9 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
                 _sh_t_norm = parser.norm_title(shoko_ep.get("title"))
                 _s00_standalone = (s_arr == 0 and (_sh_t_norm in ("music video", "complete movie", "ova", "oad", "tv special", "movie", "special", "episode 1", "episode s1") or bool(re.match(r"^(ova|oad|movie|special|episode|music\s+video)\s*\d*$", _sh_t_norm))))
                 title_same = parser.titles_genuinely_match(aep.get("title"), shoko_ep.get("title")) or (_s00_standalone and parser.titles_genuinely_match(aep.get("title"), shoko_series_name))
+                if (title_same and expected_tvdb_slots and arr_dt and shoko_dt and abs((arr_dt - shoko_dt).days) > 180
+                        and _only_show_words(aep.get("title"), shoko_ep.get("title"), [arr_hint.get("title")] + list(arr_hint.get("alt_titles") or []))):
+                    title_same = False
                 ep_num_same = shoko_ep.get("number") in (e_arr, aep.get("absolute"), aep.get("scene_episode"), aep.get("scene_absolute"))
                 if shoko_dt and arr_dt:
                     gap = abs((arr_dt - shoko_dt).days)
