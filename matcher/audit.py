@@ -1000,7 +1000,11 @@ def scan_arr_queues():
                     sev, rsn = evaluate_grab_rules("radarr", rel, title, target_year=parent.get("year"), target_ids={"tmdb_id": parent.get("tmdbId"), "imdb_id": parent.get("imdbId")}, movie_meta=parent) if parent and rel else ("", "")
                     tlbl = f"{title} ({parent.get('year') or '?'})"
 
-                if not sev and parent and rel and not (arr_type == "sonarr" and cont_special):
+                own_title = False
+                if not sev and arr_type == "sonarr" and parent and rel and eps:
+                    from . import hunter as _h
+                    own_title = {_h._own_title_season(rel, parent)} == {int(e.get("season") or 0) for e in eps}
+                if not sev and parent and rel and not own_title and not (arr_type == "sonarr" and cont_special):
                     seasons = None
                     if arr_type == "sonarr" and parent.get("id"):
                         try:

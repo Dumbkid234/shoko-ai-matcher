@@ -3396,6 +3396,9 @@ def _release_is_series(rec, cache):
     if not ser:
         return ""
     rel = rec.get("title") or ""
+    own, sn = _own_title_season(rel, ser), (rec.get("episode") or {}).get("seasonNumber")
+    if own and sn in (None, own):
+        return "same"   # the season's own title ('Scramble for the Throne'): the model called it another show and two finished packs were thrown away
     try:
         p = http_pool.arr_req("sonarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(rel)}", timeout=30) or {}
     except Exception:

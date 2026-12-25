@@ -707,6 +707,12 @@ _ko, config.DB_PATH = config.DB_PATH, _tf2.mkdtemp() + "/k.db"
 audit.keep_file("/a/Uncut 12.mkv", "you asked"); audit.http_pool.arr_req = lambda a, m, p, **k: {"path": "/a/Uncut 12.mkv" if p.endswith("/5") else "/a/other.mkv"}
 check("the keep list", [audit._is_kept("sonarr", 5), audit._is_kept("sonarr", 6)], [True, False])
 config.DB_PATH = _ko
+_ost, hunter._season_titles = hunter._season_titles, lambda ser: {"kinnikuman scramble for the throne": 2}
+hunter.http_pool.arr_req = lambda *a, **k: {}
+_rv = lambda sn: hunter._release_is_series({"title": "[Z] Kinnikuman - Scramble for the Throne - Episodes 21-25", "seriesId": 7, "episode": {"seasonNumber": sn}}, {7: {"id": 7, "title": "Kinnikuman", "_anidb": []}})
+_lv, hunter.llm_agent.verify_suspicious_queue_grab = hunter.llm_agent.verify_suspicious_queue_grab, lambda *a, **k: ("blatant", "another show")
+check("the season's own title is this show", [_rv(2), _rv(1)], ["same", "other"])
+hunter._season_titles, hunter.llm_agent.verify_suspicious_queue_grab = _ost, _lv
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()
