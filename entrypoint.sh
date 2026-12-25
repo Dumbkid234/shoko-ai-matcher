@@ -73,8 +73,11 @@ PY
         [ -f "$LLAMA_MODEL" ] || { sleep 600; continue; }
       fi
       echo "[entrypoint] Starting bundled llama.cpp server: $(basename "$LLAMA_MODEL") on 127.0.0.1:${LLAMA_PORT:-8081}"
+      # a vision file next to the model (mmproj*.gguf) lets it look at posters; kept off the graphics card, Jellyfin needs that
+      VISION=""
+      for f in "$(dirname "$LLAMA_MODEL")"/mmproj*.gguf; do [ -f "$f" ] && VISION="--mmproj $f --no-mmproj-offload"; done
       # shellcheck disable=SC2086
-      LD_LIBRARY_PATH=/opt/llama-cpp:/usr/lib/ollama/cuda_v12 /opt/llama-cpp/llama-server -m "$LLAMA_MODEL" \
+      LD_LIBRARY_PATH=/opt/llama-cpp:/usr/lib/ollama/cuda_v12 /opt/llama-cpp/llama-server -m "$LLAMA_MODEL" $VISION \
         --alias "$(basename "$LLAMA_MODEL" .gguf)" --jinja --gpu-layers 99 --parallel 1 \
         --host 127.0.0.1 --port "${LLAMA_PORT:-8081}" ${LLAMA_ARGS:-} > /tmp/llama-server.log 2>&1 || true
       echo "[WARN] llama.cpp server stopped (see /tmp/llama-server.log); restarting in 15 s"
