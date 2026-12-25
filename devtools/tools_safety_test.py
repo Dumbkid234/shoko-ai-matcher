@@ -713,6 +713,7 @@ _rv = lambda sn: hunter._release_is_series({"title": "[Z] Kinnikuman - Scramble 
 _lv, hunter.llm_agent.verify_suspicious_queue_grab = hunter.llm_agent.verify_suspicious_queue_grab, lambda *a, **k: ("blatant", "another show")
 check("the season's own title is this show", [_rv(2), _rv(1)], ["same", "other"])
 hunter._season_titles, hunter.llm_agent.verify_suspicious_queue_grab = _ost, _lv
+check("direct route: failures per episode", ("_sent_and_failed(f\"sonarr:ep:{eid}\")" in _in.getsource(hunter.direct_fill), "miss=not sent" in _in.getsource(hunter.direct_fill), "a b" in hunter._Names(hunter._Names() | hunter._Names(["A.B"]))), (True, True, True))
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()

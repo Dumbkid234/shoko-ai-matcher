@@ -2345,7 +2345,11 @@ def direct_fill(now, report):
         ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or ser
         title, all_eps = ser.get("title") or "", http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or []
         tgt = {"title": title, "alt_titles": [a.get("title") for a in ser.get("alternateTitles") or []] + _main_titles(tvdb_id=ser.get("tvdbId")), "tvdb_id": ser.get("tvdbId")}
-        failed, used, res = _sent_and_failed(key), _imported_titles(sid), {}
+        used, res, failed = _imported_titles(sid), {}, _Names()
+        for eid in missing:   # broken copies are remembered per episode: the other version of it is next ('DVD' / 'DVD-x264')
+            failed |= _sent_and_failed(f"sonarr:ep:{eid}")
+        failed = _Names(failed)
+        failed.families = raw_families()
         try:
             for r in _prowlarr_search(title):
                 res.setdefault(r.get("title") or "", r)
@@ -2384,8 +2388,8 @@ def direct_fill(now, report):
             finally:
                 restore_profiles()
         left -= len(sent)
-        _log(key, f"{title} (direct search)", now, sent[0] if sent else None,
-             f"{len(sent)} episode(s) found on Prowlarr by number" if sent else f"nothing usable among {len(res)} result(s)" + (f"; Sonarr: {why}" if why else ""))
+        _log(key, f"{title} (direct search)", now, None,   # no 'sent' mark: looked at again tomorrow, when some have failed
+             f"{len(sent)} episode(s) found on Prowlarr by number" if sent else f"nothing usable among {len(res)} result(s)" + (f"; Sonarr: {why}" if why else ""), miss=not sent)
         (report["sent"] if sent else report["missed"]).append(f"{title} (direct search): {len(sent)} episode(s)")
 
 
