@@ -835,6 +835,13 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
     return msg
 
 
+def _own_name_grab(title, download_id):
+    """Sent by the specials search under the special's own anime name: 'Tonikaku Kawaii Joshikou-hen' is a spin-off of its own,
+    and also Tonikawa's specials 2 and 3. The name differs on purpose; the file's hash still says whether it is right. -> bool"""
+    from . import ova
+    return bool(ova.grab_for(title, download_id))
+
+
 def handle_arr_grab_webhook(body):
     rel_obj = body.get("release") or {}
     release_title = str(rel_obj.get("releaseTitle") or body.get("sourceTitle") or "").strip()
@@ -869,6 +876,8 @@ def handle_arr_grab_webhook(body):
     else:
         return "Grab ignored (unrecognized payload)"
 
+    if sev and arr_type == "sonarr" and _own_name_grab(rel_obj.get("releaseTitle") or body.get("sourceTitle"), download_id):
+        sev = ""
     if not sev:
         print(f"[GRAB-OK] {arr_type}: {title} <- {release_title[:90]}")
         return f"Grab OK: {title}"
@@ -1068,6 +1077,8 @@ def scan_arr_queues():
                 if not sev and arr_type == "sonarr" and parent and rel and eps:
                     from . import hunter as _h
                     own_title = {_h._own_title_season(rel, parent)} == {int(e.get("season") or 0) for e in eps}
+                if arr_type == "sonarr" and _own_name_grab(r0.get("title"), dl_id):
+                    sev, own_title = "", True
                 if not sev and parent and rel and not own_title and not (arr_type == "sonarr" and cont_special):
                     seasons = None
                     if arr_type == "sonarr" and parent.get("id"):

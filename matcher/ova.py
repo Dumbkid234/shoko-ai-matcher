@@ -26,12 +26,31 @@ def _table(c):
     c.execute("CREATE TABLE IF NOT EXISTS ova_grabs (name TEXT PRIMARY KEY, anidb_id INTEGER, series_id INTEGER, episodes TEXT, total INTEGER, at INTEGER)")
 
 
-def grab_for(title):
+def _sent_as(download_id):
+    """The name a download was sent under: a torrent shows its own name in the queue ('Tonikaku Kawaii Joshikou-hen S01 ...'),
+    Sonarr's grab record keeps the one it was sent with"""
+    def _get():
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?downloadId={urllib.parse.quote(str(download_id))}&eventType=1&pageSize=5", timeout=30) or {}
+        return next((r.get("sourceTitle") for r in (h.get("records") if isinstance(h, dict) else h) or [] if r.get("sourceTitle")), "")
+    try:
+        return config.ttl_cached(f"ova_sent:{download_id}", 3600, _get)
+    except Exception:
+        return ""
+
+
+def grab_for(title, download_id=None):
     """What a download was sent for by this module, or None. -> {anidb_id, series_id, episodes: {number: Sonarr episode id}, total}"""
     try:
         with db.db_conn() as c:
             _table(c)
-            r = c.execute("SELECT * FROM ova_grabs WHERE name=?", (parser.norm_title(title or ""),)).fetchone()
+            if not c.execute("SELECT 1 FROM ova_grabs LIMIT 1").fetchone():
+                return None
+            find = lambda t: c.execute("SELECT * FROM ova_grabs WHERE name=?", (parser.norm_title(t),)).fetchone() if t else None
+            r = find(title)
+        if not r and download_id:
+            sent = _sent_as(download_id)
+            with db.db_conn() as c:
+                r = c.execute("SELECT * FROM ova_grabs WHERE name=?", (parser.norm_title(sent),)).fetchone() if sent else None
     except Exception:
         return None
     return dict(r, episodes={int(k): int(v) for k, v in json.loads(r["episodes"]).items()}) if r else None
@@ -431,11 +450,15 @@ def file_number(name, own, total):
     return no if 0 < no <= total else None
 
 
+# what else a disc holds, numbered from 1 as well: 'Utawarerumono Special - Picture Drama 01'
+_SIDE = re.compile(r"\b(?:picture drama|drama cd|audio drama|interview|commentary|nc ?(?:op|ed)|creditless|menu|preview|trailer|promo|making of)", re.I)
+
+
 def plan(items, grab, own):
     """-> [(file, Sonarr episode id)], or [] when the files can't be told apart"""
     from . import hunter
     vids = [i for i in items if str(i.get("path") or "").lower().endswith(hunter._VIDEO) and int(i.get("size") or 0) > 8e6
-            and not hunter._RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(i["path"])))[0])]
+            and not hunter._RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(i["path"])))[0]) and not _SIDE.search(os.path.basename(str(i["path"])))]
     if not vids:
         return []
     top = max(int(v["size"]) for v in vids)
@@ -463,7 +486,7 @@ def import_grabs():
         dl = x.get("downloadId")
         if not dl or dl in seen or not (x.get("trackedDownloadState") == "importBlocked" or (x.get("trackedDownloadState") == "importPending" and x.get("statusMessages"))):
             continue
-        g = grab_for(x.get("title"))
+        g = grab_for(x.get("title"), dl)
         if not g:
             continue
         seen.add(dl)
