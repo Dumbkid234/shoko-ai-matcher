@@ -1560,6 +1560,8 @@ def scheduler_loop():
         try:
             jobs.submit("scan", "Scheduled scan", run_scan, False)
             jobs.submit("rearm", "Re-arm missed re-downloads", audit.restore_missed_researches)
+            from . import jf_seasons
+            jobs.submit("jf_seasons", "Jellyfin seasons with another season's name", jf_seasons.run)
             if db.get_setting("auto_sort_groups", "false").lower() == "true":
                 from . import groups as _groups
                 # the AI review that Auto-Sort's 95%+ verdicts come from: once a day (cached cases cost nothing), then sort
