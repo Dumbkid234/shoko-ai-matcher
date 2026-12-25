@@ -228,6 +228,10 @@ check("one arc is no proof", [_pr({"listed": ("tmdb:46260", 1), "season": "TMDB 
 check("the show's own poster", [bool(_pr({"show": 46260}, _n)), _pr({"show": 46260}, _sh), _pr({"show": 46260}, _n, (_n, dict(_n, sid=3)))], [True, None, ""])
 check("a part's name on it", [look.names_a_part(t, n) for t, n in (("Initial D Fifth Stage", "Initial D"), ("Initial D Fourth Stage", "Initial D: Fourth Stage"), ("D.Gray-man", "D.Gray-man"), ("NARUTO SAISON 3", "Naruto"), ("Volume 8", "Blast of Tempest"), ("Revue Starlight", "Revue Starlight"), ("Party of Partners", "X"))], [True, False, False, True, True, False, False])
 check("a stray season", [bool(_pr({"show": 46260}, x, (_n, {"sid": 7, "tv": True, "shows": [46260], "seasons": {("tmdb:46260", 4)}}))) for x in (_n,)], [True])
+from matcher import jf_seasons
+_sea = [{"Id": i, "SeriesName": "Naruto", "IndexNumber": n, "ProviderIds": {"Shoko Series": p}} for i, n, p in (("a", 1, "193"), ("b", 11, "3105"), ("c", 15, "3105"), ("d", 0, "3105"), ("e", 7, "195"))]
+_eps = [{"SeasonId": i, "Path": f"/v/Naruto S01E001 [Shoko Series={x}] [Shoko File=9].mkv"} for i, x in (("a", 193), ("b", 3390), ("c", 3105), ("d", 2976))]
+check("seasons with another's name", jf_seasons.stale(_sea, _eps), [("b", "Naruto", 11, 3390)])
 check("title beats number", [hunter._titled_as_another("One-Punch.Man.S00E03.The.Overly-Complicated.Ninja.1080p", e, _ns, "One-Punch Man") for e in _ns] + [hunter._titled_as_another("One-Punch.Man.S00E03.1080p", e, _ns, "One-Punch Man") for e in _ns], [True, False, False, False])
 check("numbered elsewhere", [hunter._numbered_elsewhere(t, {"episodeNumber": 1, "title": x}) for t, x in (("[MMWEB].Saiki.Kusuo.no.Sainan.-.Shidou.Hen.-.06.[1080p.AVC][Multi-Audio]", "Saiki Kusuo no Sainan ONA"),
     ("[X] Show Lost Memory - 01 [1080p]", "Lost Memory Case"), ("[X] Initial D Battle Stage - 3 [480p]", "Battle Stage 3"), ("[X] Show Lost Memory [1080p]", "Lost Memory Case"), ("Chobits S01Recap 18.5 Minoru And Yuzuki Chat[Virus123][Bluray]", "Minoru and Yuzuki Chat"))], [True, False, False, False, False])
