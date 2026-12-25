@@ -213,6 +213,10 @@ def _slow(v, c, r, x0, y0, x1, y1, gw=12, gh=18):
             o.append(round(t / w, 6))
     return o
 check("resample", [[round(x, 6) for x in imgsig._resample(_m, 24, 35, *b)] == _slow(_m, 24, 35, *b) for b in ((0, 0, 24, 35), (0.72, 1.05, 23.28, 32.9))], [True, True])
+from matcher import jobs
+_ew = jobs._ensure_worker; jobs._ensure_worker = lambda: None
+jobs.submit("t", "T", len); jobs.submit("t", "T", len, "forced"); jobs.submit("t", "T", len)
+check("a job asked for by hand replaces the waiting one", jobs._pending.pop("t")["args"], ("forced",)); jobs._ensure_worker = _ew
 check("title beats number", [hunter._titled_as_another("One-Punch.Man.S00E03.The.Overly-Complicated.Ninja.1080p", e, _ns, "One-Punch Man") for e in _ns] + [hunter._titled_as_another("One-Punch.Man.S00E03.1080p", e, _ns, "One-Punch Man") for e in _ns], [True, False, False, False])
 check("numbered elsewhere", [hunter._numbered_elsewhere(t, {"episodeNumber": 1, "title": x}) for t, x in (("[MMWEB].Saiki.Kusuo.no.Sainan.-.Shidou.Hen.-.06.[1080p.AVC][Multi-Audio]", "Saiki Kusuo no Sainan ONA"),
     ("[X] Show Lost Memory - 01 [1080p]", "Lost Memory Case"), ("[X] Initial D Battle Stage - 3 [480p]", "Battle Stage 3"), ("[X] Show Lost Memory [1080p]", "Lost Memory Case"), ("Chobits S01Recap 18.5 Minoru And Yuzuki Chat[Virus123][Bluray]", "Minoru and Yuzuki Chat"))], [True, False, False, False, False])

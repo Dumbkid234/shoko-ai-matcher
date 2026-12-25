@@ -31,6 +31,8 @@ def submit(key, label, fn, *args, **kwargs):
     with _cv:
         if key in _pending:
             pos = list(_pending).index(key) + 1
+            if args or kwargs:   # asked for by hand (a forced hunt): the waiting one, which might skip itself, does as asked
+                _pending[key].update(fn=fn, args=args, kwargs=kwargs)
             return False, f"Already queued: {_pending[key]['label']} (position {pos})."
         ahead_job = _running or (next(iter(_pending.values())) if _pending else None)
         _pending[key] = {"key": key, "label": label, "fn": fn, "args": args, "kwargs": kwargs, "queued_at": time.time()}
