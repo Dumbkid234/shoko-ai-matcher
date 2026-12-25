@@ -262,4 +262,10 @@ def _fp(path, timeout=60):
 freeleech._prowlarr = _fp
 check("a freeleech is asked once", [freeleech.run(int(time.time()))["asked"], freeleech.run(int(time.time()))["asked"], len(_asked)], [2, 0, 2])
 freeleech.limited, freeleech._prowlarr, freeleech._gaps = _fs
+_nn = lambda t, own, total=1, years=(): ova.numbers(t, {hunter.parser.norm_title(x) for x in own}, total, years)
+check("names with something put in", [_nn("Mahou no Tenshi Creamy Mami: Long Goodbye  Season 1 (BD 1080p) [Inka-Subs]", ["Mahou no Tenshi Creamy Mami: Long Goodbye"], 1, {1985}), _nn("[Inka-Subs] Magical Angel Creamy Mami S01  - The Long Goodbye", ["Magical Angel Creamy Mami: Long Goodbye"]),
+    _nn("[M74] Mazinger Z vs. Devilman (BD 720p) [8465C3E3]-Chamele0n", ["Mazinger-Z Vs. Devilman"]), _nn("[X] 1973 Mazinger Z Tai Devilman [BD 1920x804]", ["Mazinger Z Tai Devilman"], 1, {1973}), _nn("Macross Flash Back 2012 (BDRip 1440x1080p x265 HEVC FLAC 2.0)[sxales]", ["Macross Flash Back 2012"], 1, {1987}),
+    _nn("[GJ.Y] Demon Slayer (Kimetsu no Yaiba) - Tsuzumi Mansion Arc (B-Global 1920x1080 HEVC AAC MKV) [5043F8FA]", ["Demon Slayer: Kimetsu no Yaiba - Tsuzumi Mansion Arc"]), _nn("Mobile.Suit.Gundam.SEED.Destiny.Special.Edition.IV.The.Cost.of.Freedom.2007.1080p.BluRay.FLAC.2.0.x264-Kitsune", ["Mobile Suit Gundam SEED DESTINY Special Edition IV: The Cost of Freedom"], 1, {2007}),
+    _nn("Rurouni Kenshin Season 1 (2012) (BD 1080p)", ["Rurouni Kenshin Seisouhen"]), _nn("Mazinger.Z.Tai.Devilman.1980.720p", ["Mazinger Z Tai Devilman"], 1, {1973})], [(1, 1)] * 7 + [None, None])
+check("a heading several specials share", [ova.heading([f"The Endless Odyssey: {x}" for x in "abc"], "Space Pirate Captain Harlock"), ova.heading(["OVA: a", "OVA: b", "OVA: c"], "X"), ova.heading(["The Endless Odyssey: a"], "X")], ["Space Pirate Captain Harlock The Endless Odyssey", None, None])
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
