@@ -1351,7 +1351,7 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
                 _sh_t_norm = parser.norm_title(shoko_ep.get("title"))
                 _s00_standalone = (s_arr == 0 and (_sh_t_norm in ("music video", "complete movie", "ova", "oad", "tv special", "movie", "special", "episode 1", "episode s1") or bool(re.match(r"^(ova|oad|movie|special|episode|music\s+video)\s*\d*$", _sh_t_norm))))
                 title_same = parser.titles_genuinely_match(aep.get("title"), shoko_ep.get("title")) or (_s00_standalone and parser.titles_genuinely_match(aep.get("title"), shoko_series_name))
-                if (title_same and expected_tvdb_slots and arr_dt and shoko_dt and abs((arr_dt - shoko_dt).days) > 180
+                if (title_same and s_arr == 0 and expected_tvdb_slots and arr_dt and shoko_dt and abs((arr_dt - shoko_dt).days) > 180
                         and _only_show_words(aep.get("title"), shoko_ep.get("title"), [arr_hint.get("title")] + list(arr_hint.get("alt_titles") or []))):
                     title_same = False
                 ep_num_same = shoko_ep.get("number") in (e_arr, aep.get("absolute"), aep.get("scene_episode"), aep.get("scene_absolute"))
