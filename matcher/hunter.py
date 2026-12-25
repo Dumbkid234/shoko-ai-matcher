@@ -1342,6 +1342,16 @@ def _imported_titles(sid):
 MISNUMBERED_MIN = 3
 
 
+_RE_NUMBERED_TITLE = _re.compile(r"\b(?:season|staffel|saison|sezon|temporada|series|part|cour|stage|ova|ovas|oad|ona|movie|specials?|final|second|third|fourth|ii|iii|iv|"
+                                 r"s\d+|\d+(?:st|nd|rd|th)|\d+(?:ki|wei))\b|\b\d+$")
+
+
+def _title_of_its_own(n):
+    """A name that can't be read as the show plus an episode number: 'darker than black 2' would make episode 2 of season 1
+    look like season 2. Short or numbered names are left to the ordinary rules. -> bool"""
+    return len(n.split()) >= 2 and len(n) >= 10 and not _RE_NUMBERED_TITLE.search(n)
+
+
 def _season_titles(ser):
     """Titles that belong to one season only: AniDB has 'Kinnikuman: Scramble for the Throne' (1991) as an anime of its
     own, TheTVDB as Kinnikuman's season 2. A season counts when its first episode is an AniDB entry's episode 1 and that
@@ -1368,7 +1378,7 @@ def _season_titles(ser):
                         names.setdefault(n, set()).add((sn, first))
             many = len({e[0] for e in entry.values()}) == len(entry)   # two seasons of one entry: its name says neither
             return {n: next(iter(v))[0] for n, v in names.items()
-                    if many and len(v) == 1 and next(iter(v))[1] == 1 and next(iter(v))[0] != min(entry) and n not in base and len(n.split()) >= 2}
+                    if many and len(v) == 1 and next(iter(v))[1] == 1 and next(iter(v))[0] != min(entry) and n not in base and _title_of_its_own(n)}
         except Exception as ex:
             print(f"[WARN] Season titles of '{ser.get('title')}': {str(ex)[:100]}")
             return {}
