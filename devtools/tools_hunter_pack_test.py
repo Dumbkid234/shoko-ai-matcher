@@ -252,4 +252,14 @@ check("only its videos", freeleech.videos([{"title": "Kinnikuman Season 1 (DVD 4
 hunter.audit._sonarr_title_library = _tl; hunter.config.DB_PATH = __import__("tempfile").mkdtemp() + "/f.db"; hunter._ensure_table()
 hunter._log("sonarr:fill:1:1", "A S01 (any version)", int(time.time())); hunter._log("sonarr:ova:7", "A: Extra", int(time.time())); hunter._log("sonarr:ep:5", "A S01E01", int(time.time()), "sent")
 check("woken", [freeleech.wake(["sonarr:fill:1:1", "sonarr:ep:5"], ["A: "]), [hunter._due(k, int(time.time())) for k in ("sonarr:fill:1:1", "sonarr:ova:7")], hunter._last_hunt("sonarr:ep:5") > 0], [2, [True, True], True])
+hunter.db.init_db(); _fs = (freeleech.limited, freeleech._prowlarr, freeleech._gaps); _asked = []
+freeleech.limited = lambda: [(29, "B")]; freeleech._gaps = lambda now: [("s1", {"title": "A", "alt_titles": []}, ["sonarr:fill:1:1"], []), ("s2", {"title": "B", "alt_titles": []}, [], [])]
+def _fp(path, timeout=60):
+    if "history" in path:
+        t0 = time.time(); z = lambda a: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 - a))
+        return [{"date": z(90000 + i), "successful": True, "data": {"queryResults": "82"}} for i in range(30)] + [{"date": z(60), "successful": True, "data": {"queryResults": "182"}}]
+    _asked.append(path); return []
+freeleech._prowlarr = _fp
+check("a freeleech is asked once", [freeleech.run(int(time.time()))["asked"], freeleech.run(int(time.time()))["asked"], len(_asked)], [2, 0, 2])
+freeleech.limited, freeleech._prowlarr, freeleech._gaps = _fs
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
