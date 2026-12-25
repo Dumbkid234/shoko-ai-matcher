@@ -7,7 +7,7 @@ for t in safety hunter_pack; do
   echo "$r" | tail -1
   echo "$r" | tail -1 | grep -q "failures: 0$" || { echo "$r"; echo "NOT RELEASED"; exit 1; }
 done
-git add -A && git commit -qm "$1"; git push -q origin test-v10.14 || exit 1
+git add -A; git commit -qm "$1"; git push -q origin test-v10.14 || exit 1
 echo "test sha $(git rev-parse HEAD)"
 git checkout -q main && git fetch -q && git reset -q --hard origin/main && git checkout test-v10.14 -- matcher README.md Dockerfile entrypoint.sh && git commit -qm "$1" && git push -q origin main
 M=$(git rev-parse HEAD); git checkout -q test-v10.14
