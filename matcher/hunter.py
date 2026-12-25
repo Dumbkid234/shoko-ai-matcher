@@ -1403,6 +1403,24 @@ def _season_entry(ser, sn, known):
     return out.pop() if len(out) == 1 else None
 
 
+def own_entries(tvdb):
+    """The seasons of a show that no mapping list knows and AniDB has as an anime of their own. -> {AniDB id: season}"""
+    def _load():
+        ser = next((x for x in clients.sonarr_series_list() if int(x.get("tvdbId") or 0) == int(tvdb)), None)
+        if not ser:
+            return {}
+        mappings.MAPPINGS.refresh_if_needed()
+        hits = {sn: {int(h[0]) for h in mappings.MAPPINGS.resolve_episode(tvdb_id=int(tvdb), season=sn, episode=1, media_type="show") or []}
+                for sn in sorted({int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []} - {0})}
+        known = {a for v in hits.values() for a in v}
+        return {a: sn for a, sn in ((_season_entry(ser, sn, known), sn) for sn, v in hits.items() if not v and known) if a}
+    try:
+        return config.ttl_cached(f"own_entries:{int(tvdb)}", 86400, _load)
+    except Exception as ex:
+        print(f"[WARN] Seasons of TVDB {tvdb} that are an anime of their own: {str(ex)[:100]}")
+        return {}
+
+
 def _season_titles(ser):
     """Titles that belong to one season only: AniDB has 'Kinnikuman: Scramble for the Throne' (1991) as an anime of its
     own, TheTVDB as Kinnikuman's season 2. A season counts when its first episode is an AniDB entry's episode 1 and that

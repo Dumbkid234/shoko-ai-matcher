@@ -114,6 +114,14 @@ def _sonarr_title_library():
     return config.ttl_cached("sonarr_title_library", 600, _build)
 
 
+def _own_season(tvdb, aid):
+    """The season of this show that is this AniDB entry, where no mapping list says so. -> season or None"""
+    if not tvdb or not aid:
+        return None
+    from . import hunter
+    return hunter.own_entries(tvdb).get(int(aid))
+
+
 _RE_NO_SHOW_TITLE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*(?:\d{1,4}\s*[.\-:]\s*(?=[^\W\d_]|[(\[\'])|ep(?:isode)?\b|e\d|s\d+(?:e|ova|oad|sp)|sp\d|ova\b|oad\b|special\b|movie\b)", re.I)
 
 
@@ -1324,7 +1332,9 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
         same_special = bool(shoko_ep) and any(
             int(a.get("season") or 0) == 0 and evidence.meaningful_title(shoko_ep.get("title"))
             and parser.titles_genuinely_match(shoko_ep.get("title"), a.get("title") or "") for a in (arr_hint.get("episodes") or []))
-        if (arr_tmdb and shoko_tmdb_shows and int(arr_tmdb) not in shoko_tmdb_shows and not _tvdb_folded(shoko_ep, shoko_series_name, arr_hint)
+        # Getter Robo's season 2 is 'Getter Robo G', a show of its own for AniDB and TMDB: 15 right files were to be deleted
+        own_season = _own_season(arr_tvdb, shoko_aid)
+        if (arr_tmdb and shoko_tmdb_shows and int(arr_tmdb) not in shoko_tmdb_shows and not own_season and not _tvdb_folded(shoko_ep, shoko_series_name, arr_hint)
                 and not same_special):
             if mapping_idx.anidb_matches_external(shoko_aid, tvdb_id=arr_tvdb, tmdb_id=arr_tmdb, imdb_id=arr_hint.get("imdb_id")) is not True:
                 severity = "blatant"
@@ -1336,6 +1346,8 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
             s_arr, e_arr = int(aep.get("season") or 0), int(aep.get("episode") or 0)
             # Check AniBridge exact reverse mapping (eliminates false positives on split-cours & known date shifts!)
             ab_matches = mapping_idx.resolve_anidb_to_tvdb(shoko_aid, shoko_ep["type"], shoko_ep.get("number"), tvdb_id=arr_tvdb)
+            if own_season and shoko_ep["type"] == "Episode" and shoko_ep.get("number"):
+                ab_matches = [(None, own_season, [int(shoko_ep["number"])])]
             for _, ab_s, ab_eps in ab_matches:
                 for ab_e in ab_eps:
                     expected_tvdb_slots.append((ab_s, ab_e))
