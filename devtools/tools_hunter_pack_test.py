@@ -182,7 +182,7 @@ _ns = [{"id": 3, "seasonNumber": 0, "episodeNumber": 3, "title": "The Disciple W
 check("number in brackets", [ova.file_number(x, {"ah my goddess ova"}, 5) for x in ("Ah! My Goddess OVA [03] aac ITA ENG JAP sub ITA ENG by Salvo.mkv", "[G] Ah! My Goddess OVA [04v2][1280x720].mkv", "Ah! My Goddess OVA [07].mkv")], [3, 4, None])
 check("title beats number", [hunter._titled_as_another("One-Punch.Man.S00E03.The.Overly-Complicated.Ninja.1080p", e, _ns, "One-Punch Man") for e in _ns] + [hunter._titled_as_another("One-Punch.Man.S00E03.1080p", e, _ns, "One-Punch Man") for e in _ns], [True, False, False, False])
 check("numbered elsewhere", [hunter._numbered_elsewhere(t, {"episodeNumber": 1, "title": x}) for t, x in (("[MMWEB].Saiki.Kusuo.no.Sainan.-.Shidou.Hen.-.06.[1080p.AVC][Multi-Audio]", "Saiki Kusuo no Sainan ONA"),
-    ("[X] Show Lost Memory - 01 [1080p]", "Lost Memory Case"), ("[X] Initial D Battle Stage - 3 [480p]", "Battle Stage 3"), ("[X] Show Lost Memory [1080p]", "Lost Memory Case"))], [True, False, False, False])
+    ("[X] Show Lost Memory - 01 [1080p]", "Lost Memory Case"), ("[X] Initial D Battle Stage - 3 [480p]", "Battle Stage 3"), ("[X] Show Lost Memory [1080p]", "Lost Memory Case"), ("Chobits S01Recap 18.5 Minoru And Yuzuki Chat[Virus123][Bluray]", "Minoru and Yuzuki Chat"))], [True, False, False, False, False])
 _lt = animedb.lookup_title; animedb.lookup_title = lambda t, limit=8: [{"anidb_id": 9}] if t == "Magi: Sinbad no Bouken (TV)" else []
 check("own names (TV)", sorted(ova.own_names(5, ["Magi: Sinbad no Bouken", "Magi: Sinbad no Bouken OVA"], ["Magi"])), ["magi sinbad no bouken ova"])
 animedb.lookup_title = _lt

@@ -1531,6 +1531,9 @@ def _numbered_elsewhere(t, ep):
     n = parser.parse_anime_filename(t or "").get("episode")
     if not n or _RE_S00.search(_re.sub(r"(?i)\b(?!S00E)\w+", " ", t or "")):
         return False
+    words = audit._title_tokens(ep.get("title") or "")
+    if len(words) >= 3 and words <= audit._title_tokens(_re.sub(r"\[[^\]]*\]", " ", t)):
+        return False   # the whole title is there: 'Gurren Lagann 06 - There are Some Things I Just Have to See!!'
     return int(n) not in {1, int(ep.get("episodeNumber") or 0)} | {int(x) for x in _re.findall(r"\d+", ep.get("title") or "")}
 
 
