@@ -1905,7 +1905,7 @@ def _other_year(title, year):
     return bool(ys and year and all(abs(y - int(year)) > 1 for y in ys))
 
 
-_RE_DISC = _re.compile(r"\b(?:BDMV|ISO|full[\s._-]*disc|untouched|COMPLETE[\s._-]*BLU-?RAY|BD(?:25|50|66|100))\b|\bBlu-?ray\W+(?:AVC|HEVC|VC-?1|MPEG-?2)\b(?!\W*(?:Opus|AAC|DDP|E-?AC-?3))", _re.I)
+_RE_DISC = _re.compile(r"\b(?:BDMV|ISO|full[\s._-]*disc|untouched|COMPLETE[\s._-]*BLU-?RAY|BD(?:25|50|66|100))\b|\bBlu-?ray\W+(?:AVC|HEVC|VC-?1|MPEG-?2)\b(?!.*\b(?:Opus|AAC|DDP|E-?AC-?3))", _re.I)
 MAX_GB_PER_MIN = 0.4          # a 1080p remux runs ~0.25-0.35 GB a minute
 
 

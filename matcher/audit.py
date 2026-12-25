@@ -250,6 +250,12 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                 ser = next((x for x in clients.sonarr_series_list() if int(x.get("tvdbId") or 0) == int(target_ids["tvdb_id"])), None)
                 if ser and _h._own_title_season(rel, ser) in {int(e.get("season") or 0) for e in eps}:
                     hits = []
+                elif ser and ser.get("id"):
+                    # a season runs for years: 'Pokemon Horizons' (2023) is still right for its 2026 episodes
+                    sns = {int(e.get("season") or 0) for e in eps}
+                    years |= {int(str(e.get("airDate"))[:4]) for e in config.ttl_cached(
+                        f"sonarr_eps:{int(ser['id'])}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(ser['id'])}", timeout=60) or [])
+                        if int(e.get("seasonNumber") or 0) in sns and str(e.get("airDate") or "")[:4].isdigit()}
             if hits and years and nt not in tnorm and not any(abs(int(h["year"]) - y) <= 1 for h in hits for y in years):
                 blatant.append(f"Release is named for another anime: '{hits[0]['title']}' ({hits[0]['year']}), not "
                                f"{target_title} episodes from {min(years)}")
