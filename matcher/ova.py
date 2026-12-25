@@ -18,7 +18,7 @@ WAIT_DAYS = 14           # out this long before any version is taken
 _KIND = re.compile(r"\b(?:ovas?|oads?|onas?|specials?|sp|movie|the movie)\b", re.I)
 _PACK = re.compile(r"\b(?:complete|batch|collection|box|pack|series|ovas|all episodes|episodes)\b", re.I)
 # groups that release without subtitles (your profile scores them -10000 too), and posts that say their subtitles aren't English
-_NO_SUBS = re.compile(r"\b(?:Moozzi2|ReinForce|Snow-?Raws|Ohys-?Raws|Leopard-?Raws|raws?)\b|\bnon[\W_]*eng(?:lish)?\b", re.I)
+_NO_SUBS = re.compile(r"\b(?:Moozzi2|ReinForce|Snow-?Raws|Ohys-?Raws|Leopard-?Raws|UCCUSS|raws?)\b|\bnon[\W_]*eng(?:lish)?\b", re.I)
 _LATIN = re.compile(r"^[\x20-\x7e\u00c0-\u024f\u2010-\u2027\u00b7~]+$")
 
 
@@ -87,7 +87,7 @@ def names(aid):
     return e, out
 
 
-def own_names(aid, titles, show_names):
+def own_names(aid, titles, show_names, show_year=0):
     """The normalised titles nothing else has: not the show's own name, no other anime's title or synonym ('Future Diary' is
     the OVA's title and the TV show's), and long enough to mean something. -> set"""
     from . import animedb
@@ -95,8 +95,9 @@ def own_names(aid, titles, show_names):
     out = set()
     for t in titles:
         n = parser.norm_title(t)
-        if n in show or len(n) < 8 or len(n.split()) < 2:
-            continue
+        y = re.search(r"^(.+) ((?:19|20)\d\d)$", n)
+        if n in show or len(n) < 8 or len(n.split()) < 2 or (y and y.group(1) in show and (not show_year or int(y.group(2)) == int(show_year))):
+            continue   # 'Haikyuu 2014' is the TV show, 'Drifters 2017' isn't the 2016 one
         if any(int(h.get("anidb_id") or 0) != int(aid) for h in animedb.lookup_title(t, limit=8)):
             continue
         out.add(n)
@@ -175,6 +176,8 @@ def pick(res, own, total, missing, minutes, years, skip):
         t, size = r.get("title") or "", int(r.get("size") or 0)
         if skip(t) or not (r.get("downloadUrl") or r.get("magnetUrl")) or not hunter._alive(r) or hunter._foreign_only(t) or hunter._not_a_video(t) or hunter._RE_BUNDLE.search(t):
             continue
+        if re.search(r"\+\s*(?:the\s+)?(?:ovas?|oads?|specials?|movies?|sp)\b", t.replace(".", " "), re.I):
+            continue   # the season with its OVAs: both count from 1 ('Air Gear + OVAs')
         if _NO_SUBS.search(t) or re.search(r"\bAV1\b", t, re.I) or hunter._RE_SUBS_ONLY.search(t):
             continue
         num = numbers(t, own, total, years)
@@ -266,7 +269,7 @@ def fill(now, report, dry=False):
             continue   # films go to Radarr (route_film)
         label = f"{ser.get('title')}: {titles[0] if titles else aid}"
         show_names = [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or [] if a.get("seasonNumber") in (None, -1)]
-        own = own_names(aid, titles, show_names)
+        own = own_names(aid, titles, show_names, int(ser.get("year") or 0))
         ask = [t for t in titles if parser.norm_title(t) in own]
         if len(ask) > TITLES_PER_ENTRY:   # two different names, not two spellings of one
             far = min(ask[1:], key=lambda t: len(set(parser.norm_title(t).split()) & set(parser.norm_title(ask[0]).split())))

@@ -173,6 +173,11 @@ check("own-name single file is no pack", _pk(_q("[S] Kimi ga Nozomu Eien Next Se
 check("own-name spelling", [ova._is_own(hunter.parser.norm_title(a), {hunter.parser.norm_title(b)}) for a, b in (("Hoozuki no Reitetsu OVA", "Hozuki no Reitetsu OAD"), ("Shokugeki no Soma OVA", "Shokugeki no Souma OADs"),
     ("Yamamoto Yohko II", "Yamamoto Yohko I"), ("Yozakura Quartet Hana no Uta", "Yozakura Quartet Hoshi no Umi"), ("THE IDOLMSTER SHINY FESTA", "The Idolmaster: Shiny Festa"))], [True, True, False, False, True])
 check("no subtitles", [bool(ova._NO_SUBS.search(t)) for t in ("[Moozzi2] Magic Knight Rayearth OVA-03 [DVD]", "Next Season ~ 04 [non!english!subs]", "[project-gxs] Ranma OVA - 06", "[Kulot] Drawing 01")], [True, True, False, False])
+check("own-name season with OVAs", _pk(_q("[J] Kimi ga Nozomu Eien Next Season + OVAs [Batch]"), _q("[J] Kimi ga Nozomu Eien Next Season.+.OVA.[Batch]")), [])
+from matcher import animedb
+_lt = animedb.lookup_title; animedb.lookup_title = lambda t, limit=8: [{"anidb_id": 5}] + ([{"anidb_id": 9}] if t == "Shared Name" else [])
+check("own names", [sorted(ova.own_names(5, ["Haikyuu 2014", "Haikyuu 2017", "Haikyuu OVA", "Haikyuu!!", "Shared Name", "OVA"], ["Haikyuu!!", "Haikyuu"], 2014))], [["haikyuu 2017", "haikyuu ova"]])
+animedb.lookup_title = _lt
 check("sent name", ova.sent_name("[Lunar] Kimi ga Nozomu Eien 1-4 (BDRip 720p)", "Rumbling Hearts", [4, 3]), "[Lunar] Rumbling Hearts - S00E03E04 [BDRip 720p]")
 check("only score or quality", [hunter._only_score_or_quality(x, {"customFormatScore": s}) for x, s in (
     (["Custom Formats  have score 0 below Series profile minimum 100", "Unknown is not wanted in profile"], 0), (["Custom Formats AV1 have score -10000 below Series profile minimum 100"], -10000),
