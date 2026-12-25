@@ -665,6 +665,16 @@ check("move first, then the proven duplicate", [_d1[0], _d1[3].get("audit_keys")
 _bry = {"title": "Much Ado About Nothing", "airDateUtc": "2014-09-24T00:00:00Z", "seasonNumber": 0, "episodeNumber": 1, "series": {"title": "Brynhildr in the Darkness", "alternateTitles": [{"title": "Gokukoku no Brynhildr"}]}}
 _bm = lambda t: hunter._special_match(t, _bry, False, "Brynhildr in the Darkness")
 check("another show's special of the same title", [_bm(x) for x in ("[ToonsHub] Kizuna Much Ado About Nothing (2001) 1080p OV WEB-DL", "[ToonsHub] Kizuna Much Ado About Nothing 1080p", "[A] Much Ado About Nothing (2001)", "[A] Much Ado About Nothing (2014) [BD]", "[A] Gokukoku no Brynhildr - Much Ado About Nothing [BD]", "Much Ado About Nothing 1080p")], [False, False, False, True, True, True])
+_ost, hunter._season_titles = hunter._season_titles, lambda ser: {"kinnikuman scramble for the throne": 2} if ser else {}
+_kt = ["[Saiko]Kinnikuman Scramble for The Throne 05[x265-HEVC-W2X-Dualsubs].mkv", "[Project Z Scans - Saiko No Fansub] Kinnikuman: Scramble for the Throne Episodes 1-20 (v2 Batch)", "Kinnikuman.Scramble.for.The.Throne.22", "[Project Z Scans, Saiko No Fansub] Kinnikuman - Scramble for the Throne - Episodes 21-25", "[HnG Muscle Subs] Kinnikuman 045 (DVD) [ACDA1C1E]"]
+check("a season's own title", [(hunter._own_title_season(t, {"id": 1}), hunter._own_title_number(t)) for t in _kt], [(2, (5, 5)), (2, (1, 20)), (2, (22, 22)), (2, (21, 25)), (None, (45, 45))])
+_ke = [{"id": 100 * s + n, "seasonNumber": s, "episodeNumber": n} for s in (1, 2) for n in range(1, 31)]
+_kr = [{"title": t, "size": 4e8 * (20 if "1-20" in t else 5 if "21-25" in t else 1), "customFormatScore": 0, "rejections": ["Custom Formats  have score 0 below Series profile minimum 100", "Episode wasn't requested: 1x5"]} for t in _kt]
+_kp = hunter._own_title_picks(_kr, 2, {n: 1 for n in range(1, 31)}, _ke, {"id": 1}, set(), lambda r, n: True, 50)
+check("own-title packs before singles", [len(_kp), _kp[0][1][0], len(_kp[0][1]), _kp[1][1]], [2, 201, 20, [221, 222, 223, 224, 225]])
+_kf = [{"path": f"/d/[Saiko]Kinnikuman Scramble for The Throne {n:02d}[x265].mkv", "size": 3e8, "episodes": [{"id": 100 + n}], "rejections": [{"reason": "Existing file"}]} for n in (5, 6)]
+check("own-title files", [hunter._number_own_title(_kf, {205: {"seasonNumber": 2, "episodeNumber": 5}, 206: {"seasonNumber": 2, "episodeNumber": 6}}, {"id": 1}), [v["episodes"][0]["id"] for v in _kf]], [True, [205, 206]])
+hunter._season_titles = _ost
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()
