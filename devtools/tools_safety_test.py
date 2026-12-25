@@ -680,6 +680,12 @@ _adb.longer_titles = lambda t, limit=80: [{"type": "TV", "anidb_id": a, "episode
 hunter.config.ttl_cached = lambda k, t, f: [{"seasonNumber": 2, "episodeNumber": n, "airDate": "1975-05-15"} for n in range(1, 40)]; hunter.http_pool.shoko_req = lambda m, p, **k: {"AirDate": "1975-05-15" if p.endswith("1271") else "1975-10-05"}
 check("a season AniDB has as its own anime", [hunter._season_entry({"id": 1, "title": "Getter Robo"}, 2, k) for k in ({955}, {955, 1271})], [1271, None])
 _adb.longer_titles, hunter.config.ttl_cached, hunter.http_pool.shoko_req = _sv
+_so = (hunter.clients.sonarr_series_list, hunter.mappings.MAPPINGS, hunter._season_entry, hunter.config.ttl_cached)
+hunter.config.ttl_cached = lambda k, t, f: f(); hunter.clients.sonarr_series_list = lambda: [{"id": 1, "tvdbId": 112641, "title": "Getter Robo", "seasons": [{"seasonNumber": n} for n in range(4)]}]
+hunter.mappings.MAPPINGS = type("M", (), {"refresh_if_needed": lambda self: None, "resolve_episode": lambda self, season=0, **k: [(955, "Episode", [1], "x")] if season == 1 else []})()
+hunter._season_entry = lambda ser, sn, known: {2: 1271}.get(sn)
+check("the guard knows such a season", [hunter.audit._own_season(112641, x) for x in (1271, 955, 9, None)] + [hunter.audit._own_season(5, 1271)], [2, None, None, None, None])
+hunter.clients.sonarr_series_list, hunter.mappings.MAPPINGS, hunter._season_entry, hunter.config.ttl_cached = _so
 check("own-title files", [hunter._number_own_title(_kf, {205: {"seasonNumber": 2, "episodeNumber": 5}, 206: {"seasonNumber": 2, "episodeNumber": 6}}, {"id": 1}), [v["episodes"][0]["id"] for v in _kf]], [True, [205, 206]])
 hunter._season_titles = _ost
 check("names that aren't just a number", [hunter._title_of_its_own(x) for x in ("kinnikuman scramble for the throne", "darker than black 2", "season 2", "dog days 3rd", "guu ova", "aya enishi", "dr stone stone wars", "x 2")], [True, False, False, False, False, True, True, False])
