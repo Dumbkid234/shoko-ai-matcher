@@ -1342,6 +1342,127 @@ def _imported_titles(sid):
 MISNUMBERED_MIN = 3
 
 
+_RE_NUMBERED_TITLE = _re.compile(r"\b(?:season|staffel|saison|sezon|temporada|series|part|cour|stage|ova|ovas|oad|ona|movie|specials?|final|second|third|fourth|ii|iii|iv|"
+                                 r"s\d+|\d+(?:st|nd|rd|th)|\d+(?:ki|wei))\b|\b\d+$")
+
+
+def _title_of_its_own(n):
+    """A name that can't be read as the show plus an episode number: 'darker than black 2' would make episode 2 of season 1
+    look like season 2. Short or numbered names are left to the ordinary rules. -> bool"""
+    return len(n.split()) >= 2 and len(n) >= 10 and not _RE_NUMBERED_TITLE.search(n)
+
+
+def _season_titles(ser):
+    """Titles that belong to one season only: AniDB has 'Kinnikuman: Scramble for the Throne' (1991) as an anime of its
+    own, TheTVDB as Kinnikuman's season 2. A season counts when its first episode is an AniDB entry's episode 1 and that
+    entry isn't season 1's. -> {normalised title: season}"""
+    tvdb = int((ser or {}).get("tvdbId") or 0)
+    if not tvdb:
+        return {}
+    def _load():
+        try:
+            mappings.MAPPINGS.refresh_if_needed()
+            entry = {}
+            for sn in sorted({int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []} - {0}):
+                hit = {(int(h[0]), int(h[2][0])) for h in mappings.MAPPINGS.resolve_episode(tvdb_id=tvdb, season=sn, episode=1, media_type="show") or []
+                       if h[1] == "Episode" and h[2]}
+                if len(hit) == 1:
+                    entry[sn] = next(iter(hit))
+            base = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]}
+            names = {}
+            for sn, (aid, first) in entry.items():
+                a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{aid}", timeout=15) or {}
+                for t in {x.get("Name") or "" for x in a.get("Titles") or []} | {a.get("Title") or ""}:
+                    n = parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", t))
+                    if n:
+                        names.setdefault(n, set()).add((sn, first))
+            many = len({e[0] for e in entry.values()}) == len(entry)   # two seasons of one entry: its name says neither
+            return {n: next(iter(v))[0] for n, v in names.items()
+                    if many and len(v) == 1 and next(iter(v))[1] == 1 and next(iter(v))[0] != min(entry) and n not in base and _title_of_its_own(n)}
+        except Exception as ex:
+            print(f"[WARN] Season titles of '{ser.get('title')}': {str(ex)[:100]}")
+            return {}
+    return config.ttl_cached(f"season_titles:{tvdb}", 86400, _load)
+
+
+def _own_title_season(t, ser):
+    """The season a release's name says by its own title: 'Kinnikuman Scramble for The Throne 05' -> 2, else None"""
+    names = _season_titles(ser)
+    if not names:
+        return None
+    flat = _re.sub(r"\[[^\]]*\]", " ", str(t or "")).replace("_", " ")
+    if _re.search(r"\bS\d{1,2}(?:E\d+)?\b", flat, _re.I):
+        return None   # it gives a season number itself
+    n = parser.norm_title(_re.sub(r"\([^)]*\)", " ", flat.replace(".", " ")))
+    hit = {sn for name, sn in names.items() if n == name or n.startswith(name + " ")}
+    return next(iter(hit)) if len(hit) == 1 else None
+
+
+def _own_title_number(t):
+    """(first, last) of the episodes such a release names, or None: 'Throne 05[x265-...]', 'Episodes 1-20 (v2 Batch)'"""
+    flat = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", str(t or "")).replace("_", " ").replace(".", " ")
+    rng = _episode_range(flat)
+    if rng:
+        return rng
+    flat = _re.sub(r"\b(?:x26[45]|h ?26[45]|\d{3,4}p|(?:8|10) ?bits?|(?:mkv|mp4|avi)\b)", " ", flat, flags=_re.I)
+    nums = _re.findall(r"(?<![\w])0*(\d{1,3})(?:v\d)?(?=\s|$)", flat)
+    return (int(nums[0]), int(nums[0])) if len(nums) == 1 and int(nums[0]) else None
+
+
+def _own_title_picks(res, sn, missing, all_eps, ser, clean, guard_ok, max_gb):
+    """Releases named by the season's own title, counted from its episode 1, for the open episodes: packs that fill the
+    most first, then single episodes. -> [(release, [episode ids])]"""
+    by_no = {int(e.get("episodeNumber") or 0): e for e in all_eps if int(e.get("seasonNumber") or 0) == sn}
+    cands = []
+    for r in res:
+        t = r.get("title") or ""
+        if _own_title_season(t, ser) != sn or _foreign_only(t) or _re.search(r"\braws?\b", t, _re.I):
+            continue
+        num = _own_title_number(t)
+        if not num or num[1] not in by_no or int(r.get("size") or 0) < 40e6 * (num[1] - num[0] + 1) or int(r.get("size") or 0) / 1e9 > max_gb:
+            continue
+        rej = [x for x in _reasons(r, pack=True) if not _re.search(r"episode wasn't requested|wrong season|unknown|unable to identify|not wanted in|existing file|smaller than minimum", x or "", _re.I)]
+        if int(r.get("customFormatScore") or 0) < 0 or any(not _RE_CF_MIN.search(x or "") for x in rej):
+            continue
+        cands.append((r, num))
+    out, left = [], set(missing)
+    while cands:
+        gain = lambda c: len(left & set(range(c[1][0], c[1][1] + 1)))
+        best = max(cands, key=lambda c: (gain(c),) + _any_rank(c[0]))
+        cands.remove(best)
+        nums = left & set(range(best[1][0], best[1][1] + 1))
+        if not nums:
+            break
+        if not guard_ok(best[0], nums):
+            continue
+        out.append((best[0], [int(by_no[n]["id"]) for n in sorted(nums)]))
+        left -= nums
+    return out
+
+
+def _number_own_title(items, eps, ser):
+    """The files of such a release: Sonarr reads 'Scramble for The Throne 05' as season 1 episode 5. When every video
+    says that season by its title and one number, that is the season's episode. -> bool"""
+    sns = {int(e.get("seasonNumber") or 0) for e in eps.values()}
+    vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 40e6]
+    if len(sns) != 1 or not vids:
+        return False
+    sn, by_no, got = next(iter(sns)), {int(e.get("episodeNumber") or 0): (i, e) for i, e in eps.items()}, []
+    for v in vids:
+        name = os.path.splitext(os.path.basename(str(v["path"])))[0]
+        num = _own_title_number(name)
+        if _own_title_season(name, ser) != sn or not num or num[0] != num[1]:
+            return False
+        got.append(num[0])
+    if len(set(got)) != len(got):
+        return False
+    for v, n in zip(vids, got):
+        i, e = by_no.get(n, (None, None))
+        v["episodes"] = [{"id": i, "seasonNumber": sn, "episodeNumber": n, "hasFile": e.get("hasFile"), "monitored": e.get("monitored", True)}] if i else []
+        v["rejections"] = [] if i else [{"reason": "Existing file: not one of the episodes this was grabbed for"}]
+    return True
+
+
 def _misnumbered(t, series, sn):
     """A group whose season numbers aren't TVDB's for this show: the DragsterPS 'Saint Seiya S02' files are 1986
     episodes 16-41 and its 'S03E01' is episode 32, so 16 of them were removed from the Asgard season as second copies
@@ -1941,6 +2062,8 @@ def _other_anime(rel_title, ser, season=None):
     wrong too. -> bool"""
     if season is not None and _misnumbered(rel_title, ser, season):
         return True
+    if season is not None and int(season) > 0 and _own_title_season(rel_title, ser) not in (None, int(season)):
+        return True   # 'Kinnikuman Scramble for The Throne 04' is season 2's, though Sonarr reads S01E04
     try:
         from . import animedb
     except Exception:
@@ -2011,7 +2134,7 @@ def _any_rank(r):
     return (int(r.get("customFormatScore") or 0), int(r.get("qualityWeight") or 0), int(r.get("seeders") or 0), int(r.get("size") or 0))
 
 
-FILL_RULES = "10.150"
+FILL_RULES = "10.162"
 
 
 def _one_file(t):
@@ -2329,6 +2452,15 @@ def fill_missing(now, report):
                 if parts:
                     picks += parts
                     why = (why + " + " if why else "") + f"{len(parts)} pack(s) of a stretch of the season"
+        # 6. the season under a title of its own, counted from 1 (Kinnikuman S02 = 'Scramble for the Throne')
+        got = _numbers_of(picks, missing)
+        still = {n: e for n, e in missing.items() if n not in got}
+        if still:
+            all_eps = config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])
+            named = _own_title_picks(res, sn, still, all_eps, ser, clean, guard_ok, gb_left)
+            if named:
+                picks += named
+                why = (why + " + " if why else "") + f"{len(named)} release(s) under this season's own title"
         if not picks:
             _log(key, label, now, None, f"nothing usable in any version ({len(res)} result(s))")
             report["missed"].append(f"{label}: nothing usable in any version")
@@ -3517,6 +3649,8 @@ def import_blocked_regular():
             if whole:
                 eps = own
                 filled = {i for i, e in eps.items() if e.get("hasFile")}
+        if not whole and r0.get("seriesId"):
+            whole = _number_own_title(items, eps, http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(r0['seriesId'])}", timeout=30) or {})
         before = _imported_before(dl)
         items = [i for i in items if os.path.basename(str(i.get("path") or "")) not in before]
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6
