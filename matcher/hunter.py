@@ -1285,7 +1285,9 @@ def _sonarr_wanted():
     return items
 
 
-_RE_AUX_POST = _re.compile(r"\.(?:mkv|mp4|avi)\.\d{3}\b|\.(?:ass|srt|ssa|sup|idx|sub|nfo|par2|sfv|nzb|txt|jpe?g|png)\b[\"')\]]*\s*(?:yEnc)?\s*$|\[\d+/\d+\]\s*-\s*\"[^\"]*\.(?:ass|srt|ssa|sup|nfo|par2|sfv)\"", _re.I)
+# '[01/37] - "....mkv.001"' is one part of a post; '[01+19] - ... .mkv.001' is a whole episode named after its first part:
+# 130 of those are in the library
+_RE_AUX_POST = _re.compile(r"\[\d+/\d+\].*\.(?:mkv|mp4|avi)\.\d{3}\b|\.(?:ass|srt|ssa|sup|idx|sub|nfo|par2|sfv|nzb|txt|jpe?g|png)\b[\"')\]]*\s*(?:yEnc)?\s*$|\[\d+/\d+\]\s*-\s*\"[^\"]*\.(?:ass|srt|ssa|sup|nfo|par2|sfv)\"", _re.I)
 _RE_PROMO = _re.compile(r"\b(?:trailers?|teasers?|gag\s*sub|PV\d*|CM\d*|promo(?:tional)?\s+video|preview)\b", _re.I)
 
 
@@ -1903,7 +1905,7 @@ def _other_year(title, year):
     return bool(ys and year and all(abs(y - int(year)) > 1 for y in ys))
 
 
-_RE_DISC = _re.compile(r"\b(?:BDMV|ISO|full[\s._-]*disc|untouched|COMPLETE[\s._-]*BLU-?RAY|BD(?:25|50|66|100))\b|\bBlu-?ray\W+(?:AVC|HEVC|VC-?1|MPEG-?2)\b", _re.I)
+_RE_DISC = _re.compile(r"\b(?:BDMV|ISO|full[\s._-]*disc|untouched|COMPLETE[\s._-]*BLU-?RAY|BD(?:25|50|66|100))\b|\bBlu-?ray\W+(?:AVC|HEVC|VC-?1|MPEG-?2)\b(?!\W*(?:Opus|AAC|DDP|E-?AC-?3))", _re.I)
 MAX_GB_PER_MIN = 0.4          # a 1080p remux runs ~0.25-0.35 GB a minute
 
 
@@ -1921,13 +1923,25 @@ _RE_UNKNOWN_SERIES = _re.compile(r"^unknown series", _re.I)
 # made for viewers of another language, with no English: '[Leg: Shin Seiki Animes]' (Portuguese subtitles),
 # 'Goldorak.S01E70.MULTi.1080p.WEBRip' (French scene: MULTi = French + Japanese audio, French subtitles only)
 _RE_FOREIGN_ONLY = _re.compile(r"\b(?:leg|legendad[oa]s?|legendas|dublad[oa]|vostfr|vosta|vosi|sub[\s._-]?(?:esp|ita|french|fra?|ptbr|pt)|"
-                               r"castellano|latino|pt[\s._-]?br|vff|vfq|vfi|vf2|truefrench|french|german|multi(?![\s._-]?(?:audio|subs?|lang)))\b|"
+                               r"castellano|latino|pt[\s._-]?br|vff|vfq|vfi|vf2|truefrench|multi(?![\s._-]?(?:audio|subs?|lang)))\b|"
+                               r"\b(?:french|german)(?=[\s._-]*(?:\d{3,4}p|web|blu-?ray|bd|dvd|hdtv|dl\b|subs?\b|dub|[xh]\.?26|aac|ac3|e?ac-?3|flac|[\])]|$))|"
                                r"\bsub\b.*-fw$", _re.I)   # group FW: French web releases, 'SUB' = French subtitles
 _RE_ENGLISH = _re.compile(r"\b(?:eng(?:lish)?|en|dual[\s._-]?audio|multi[\s._-]?subs?|multisub)\b", _re.I)
 
 
+# groups whose MULTi has English in it (all of these are in the library with English subtitles)
+_RE_MULTI_ENGLISH = _re.compile(r"\bmulti\b.*(?:demihuman|nandesuka|toonshub|sylvar|varyg|smurf|flugel)", _re.I)
+
+
 def _foreign_only(t):
-    return bool(_RE_FOREIGN_ONLY.search(t or "")) and not _RE_ENGLISH.search(t or "")
+    """'Really Is Sakamoto a Pervert? Sera's French Revolution' is an episode title: the word counts only next to the
+    technical tags. What slips through is caught after import (subcheck: no English subtitles). -> bool"""
+    m = _RE_FOREIGN_ONLY.search(t or "")
+    if not m or _RE_ENGLISH.search(t or ""):
+        return False
+    return not (m.group(0).lower() == "multi" and _RE_MULTI_ENGLISH.search(t))
+
+
 _RE_YEAR = _re.compile(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)")
 
 

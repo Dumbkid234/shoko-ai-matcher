@@ -240,6 +240,16 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             years = {int(target_year or 0)} | {int(str(e.get("air_date") or "0")[:4] or 0) for e in eps}
             years.discard(0)
             tnorm = {parser.norm_title(target_title or "")}   # aliases may name a later season's anime: years decide
+            # its own year settles it ('Kino no Tabi (2017)'), and so does the title of one of the show's seasons
+            # ('Yamato yo Towa ni - Rebel 3199' is Star Blazers 2199 season 4)
+            said = {int(y) for y in re.findall(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?![\dp])", rel)}
+            if hits and years and any(abs(a - b) <= 1 for a in said for b in years):
+                hits = []
+            if hits and (target_ids or {}).get("tvdb_id"):
+                from . import hunter as _h
+                ser = next((x for x in clients.sonarr_series_list() if int(x.get("tvdbId") or 0) == int(target_ids["tvdb_id"])), None)
+                if ser and _h._own_title_season(rel, ser) in {int(e.get("season") or 0) for e in eps}:
+                    hits = []
             if hits and years and nt not in tnorm and not any(abs(int(h["year"]) - y) <= 1 for h in hits for y in years):
                 blatant.append(f"Release is named for another anime: '{hits[0]['title']}' ({hits[0]['year']}), not "
                                f"{target_title} episodes from {min(years)}")

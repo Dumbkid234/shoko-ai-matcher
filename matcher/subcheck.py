@@ -32,16 +32,23 @@ def tools():
 
 
 def tracks(path):
-    """-> (has a subtitle track, audio languages, minutes)"""
-    p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type:stream_tags=language:format=duration", "-of", "json", path],
+    """-> (has a subtitle track, audio languages, minutes). A track counts unless its own label says it is another
+    language: a French or Portuguese one is no help."""
+    p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type:stream_tags=language,title:format=duration", "-of", "json", path],
                        capture_output=True, timeout=120)
     d = json.loads(p.stdout or b"{}")
     st = d.get("streams") or []
     if not any(s.get("codec_type") == "video" for s in st):
         raise RuntimeError("no video track could be read")
-    return (any(s.get("codec_type") == "subtitle" for s in st),
+    return (any(readable(s.get("tags") or {}) for s in st if s.get("codec_type") == "subtitle"),
             [str((s.get("tags") or {}).get("language") or "und").lower() for s in st if s.get("codec_type") == "audio"],
             float((d.get("format") or {}).get("duration") or 0) / 60)
+
+
+def readable(tags):
+    """A subtitle track you can read: tagged English, named English, or not saying. -> bool"""
+    lang, name = str(tags.get("language") or "").lower(), str(tags.get("title") or "").lower()
+    return lang in ("", "und", "mul", "zxx", "mis", "en", "eng", "enm") or lang.startswith("en-") or "eng" in name
 
 
 def english_line(text):
@@ -92,7 +99,7 @@ def check(path):
             return "yes", "burned into the picture"
     if hits or len(fr) < 25:
         return "unsure", f"{hits} line(s) in {len(fr)} frames"
-    return "no", f"no subtitle track, no English audio, no English text in {len(fr)} frames"
+    return "no", f"no subtitle track you can read, no English audio, no English text in {len(fr)} frames"
 
 
 def _recent():

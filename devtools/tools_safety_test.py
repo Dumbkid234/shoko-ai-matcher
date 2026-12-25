@@ -735,6 +735,9 @@ _kx = [{"path": f"/d/[Saiko]Kinnikuman Scramble for The Throne {n:02d}[x265].mkv
 _ost, hunter._season_titles = hunter._season_titles, lambda ser: {"kinnikuman scramble for the throne": 2}
 hunter._number_own_title(_kx, {205: {"seasonNumber": 2, "episodeNumber": 5}}, {"id": 1}); hunter._season_titles = _ost
 check("a pack file nobody asked for is left out, not a blocker", bool(hunter._RE_PER_FILE.search(_kx[1]["rejections"][0]["reason"])), True)
+check("language words in titles", [hunter._foreign_only(t) for t in ("Haven't.You.Heard.I'm.Sakamoto.S01E07.Really.Is.Sakamoto.a.Pervert.Sera's.French.Revolution.1080p.BluRay", "Show.S01.FRENCH.1080p.WEB", "Goldorak.S01E70.MULTi.1080p.WEBRip", "KonoSuba.S01E01.1080p.BluRay.Opus2.0.MULTi-DemiHuman", "Show S01E02 German DL 1080p", "Show VOSTFR 01")], [False, True, True, False, True, True])
+check("a post named after its first part", [hunter._not_a_video(t) for t in ("[HorribleSubs] Bakuon!! - 06 [1080p] [01+19] - [HorribleSubs] Bakuon!! - 06 [1080p].mkv.001", '[D] Dr.Stone [1/9] - "00 - Eve.ass"')], [False, True])
+check("subtitles you can read", [_sc.readable(x) for x in ({"language": "eng"}, {}, {"language": "fre"}, {"language": "por", "title": "English (fansub)"}, {"language": "jpn"})], [True, True, False, True, False])
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()
