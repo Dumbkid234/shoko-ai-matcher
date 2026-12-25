@@ -18,7 +18,7 @@ WAIT_DAYS = 14           # out this long before any version is taken
 _KIND = re.compile(r"\b(?:ovas?|oads?|onas?|specials?|sp|movie|the movie)\b", re.I)
 _PACK = re.compile(r"\b(?:complete|batch|collection|box|pack|series|ovas|all episodes|episodes)\b", re.I)
 # groups that release without subtitles (your profile scores them -10000 too), and posts that say their subtitles aren't English
-_NO_SUBS = re.compile(r"\b(?:Moozzi2|ReinForce|Snow-?Raws|Ohys-?Raws|Leopard-?Raws|Lv\.?1|raws?)\b|\bnon[\W_]*eng(?:lish)?\b", re.I)
+_NO_SUBS = re.compile(r"\b(?:Moozzi2|ReinForce|Snow-?Raws|Ohys-?Raws|Leopard-?Raws|raws?)\b|\bnon[\W_]*eng(?:lish)?\b", re.I)
 _LATIN = re.compile(r"^[\x20-\x7e\u00c0-\u024f\u2010-\u2027\u00b7~]+$")
 
 
