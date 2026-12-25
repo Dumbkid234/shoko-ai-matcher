@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.parse
 
-from . import animedb, llm_agent, clients, config, db, evidence, http_pool, jobs, mappings, origin, parser
+from . import animedb, arrs, clients, config, db, evidence, http_pool, jobs, llm_agent, mappings, origin, parser
 
 _RE_TARGET_SLOT = re.compile(r"Actually belongs in Sonarr S(\d+)E(\d+)", re.I)
 _RE_SHOKO_ED2K_LBL = re.compile(r"Shoko ED2K:\s*.+?\|\s*(Episode|Special|Credits|Trailer|Parody|Other)\s+(\d+)\s*-\s*(.*?)\s*\[([0-9-]*)\]\s*\|\|", re.I)
@@ -596,7 +596,7 @@ def shield_protected():
         if protected_show(s.get("tvdbId")):
             ids = [int(e["id"]) for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}", timeout=60) or [] if e.get("hasFile") and e.get("monitored")]
             if ids:
-                http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ids, "monitored": False}, timeout=60)
+                arrs.monitor(ids, False)
                 n += len(ids)
     return n
 
@@ -767,7 +767,7 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
         # and while the episode is still monitored it grabs the same wrong release again (Moriarty OVA 1/2 came back
         # two minutes after being deleted)
         try:
-            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ep_ids, "monitored": False}, timeout=15)
+            arrs.monitor(ep_ids, False)
             early_unmon = True
         except Exception as ex:
             print(f"[WARN] Unmonitor before delete failed ({fid}): {ex}")
@@ -803,7 +803,7 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
         time.sleep(2)   # let the *Arr finish its own delete handling first
         try:
             if arr_type == "sonarr":
-                http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": was_monitored, "monitored": True}, timeout=15)
+                arrs.monitor(was_monitored, True)
             else:
                 http_pool.arr_req("radarr", "PUT", "/api/v3/movie/editor", payload={"movieIds": was_monitored, "monitored": True}, timeout=15)
         except Exception as ex:
@@ -821,7 +821,7 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
     unmon_str = f" + unmonitored ({len(ep_ids)} ep)" if early_unmon else ""
     if unmonitor and arr_type == "sonarr" and ep_ids:
         try:
-            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ep_ids, "monitored": False}, timeout=15)
+            arrs.monitor(ep_ids, False)
             unmon_str = f" + unmonitored ({len(ep_ids)} ep)"
         except Exception as ex:
             unmon_str = f" (unmonitor failed: {ex})"
@@ -1191,7 +1191,7 @@ def rescue_stuck_queue_item(audit_key):
             })
         if not files_payload:
             raise RuntimeError("Could not confidently map any files in this stuck download — use Sonarr Manual Import")
-        http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files_payload}, timeout=25)
+        arrs.manual_import("sonarr", files_payload)
     else:
         qs = urllib.parse.urlencode({"downloadId": dl_id, **({"movieId": int(parent_id)} if parent_id else {})})
         items = http_pool.arr_req("radarr", "GET", f"/api/v3/manualimport?{qs}", timeout=25) or []
@@ -1212,7 +1212,7 @@ def rescue_stuck_queue_item(audit_key):
             })
         if not files_payload:
             raise RuntimeError("No valid movie files found in stuck download")
-        http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files_payload}, timeout=25)
+        arrs.manual_import("radarr", files_payload)
 
     with db.db_conn() as c:
         c.execute("UPDATE arr_audits SET status='rescued', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (audit_key,))
@@ -2053,26 +2053,6 @@ def undo_sonarr_remap(history_id):
         config.audit_lock.release()
 
 
-def audit_single_file_id(file_id):
-    """Fast 1-file Stage 2 ED2K audit triggered immediately on Shoko SignalR FileMatched event."""
-    try:
-        mappings.MAPPINGS.refresh_if_needed()
-        full_f = http_pool.shoko_req("GET", f"/api/v3/File/{int(file_id)}?include=XRefs&include=AbsolutePaths", timeout=10)
-        if not full_f or not full_f.get("ID"):
-            return 0
-        arr_idx = clients.ArrIndex(load_history=True)
-        cache = clients.ScanCache()
-        ignored = _ignored_audit_titles()
-        hits = _audit_single_shoko_file_vs_arr(full_f, arr_idx, mappings.MAPPINGS, cache, ignored)
-        cnt = sum(1 for h in hits if upsert_arr_audit(**h))
-        if cnt:
-            config.diag_log("SIGNALR_AUDIT", f"FileMatched #{file_id} flagged {cnt} *Arr mismatch(es) in <1s!")
-        return cnt
-    except Exception as e:
-        print(f"[WARN] Single-file audit #{file_id} failed: {e}")
-        return 0
-
-
 # Actions that move files / wait on Sonarr commands: run them through the job queue
 HEAVY_AI_ACTIONS = {"remap_show", "cross_series_move"}
 
@@ -2179,7 +2159,7 @@ def restore_missed_researches():
                 if not ep:
                     continue
                 if not ep.get("hasFile") and not ep.get("monitored"):
-                    http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(ep["id"])], "monitored": True}, timeout=15)
+                    arrs.monitor([int(ep["id"])], True)
                     http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "EpisodeSearch", "episodeIds": [int(ep["id"])]}, timeout=15)
                     fixed.append(f"{r['title']} {slot}")
             else:
@@ -2936,7 +2916,7 @@ def execute_approved_ai_task(task_key):
             # a special with an absolute number: Sonarr's search only finds the regular episode of that number again
             msgs.append(delete_arr_bad_file(atype, tg["arr_file_id"], audit_key=tg["audit_key"], trigger_search=not by_hunter, blocklist=not by_hunter))
             if by_hunter:
-                http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": by_hunter, "monitored": True}, timeout=15)
+                arrs.monitor(by_hunter, True)
         if stale:
             msgs.append(f"kept {len(stale)} file(s): the 'valid copy' they duplicate is gone now")
         with db.db_conn() as c:
@@ -2951,7 +2931,7 @@ def execute_approved_ai_task(task_key):
             mon = [int(e["id"]) for e in eps if e.get("episodeFileId") == int(ef_id) and e.get("monitored")]
             out = fn()
             if mon:
-                http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": mon, "monitored": True}, timeout=15)
+                arrs.monitor(mon, True)
             return out
         msgs = []
         for up in payload.get("upgrades") or []:

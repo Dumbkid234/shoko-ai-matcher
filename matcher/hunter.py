@@ -19,7 +19,7 @@ import re as _re
 import time
 import urllib.parse
 
-from . import audit, clients, config, db, http_pool, llm_agent, mappings, ova, parser, telemetry
+from . import arrs, audit, clients, config, db, http_pool, llm_agent, mappings, ova, parser, telemetry
 
 SEARCH_BUDGET = 120           # Prowlarr searches per run (each one queries every enabled indexer)
 MOVIE_SHARE = 0.25            # of them kept for Radarr: with 2,000 episodes missing the shows used all of them every run,
@@ -38,6 +38,12 @@ def _ensure_table():
 
 
 def _prowlarr_search(query, movie=False):
+    """Prowlarr's results for one search. The same words are asked by several passes of one run: remembered for 20 minutes."""
+    key = f"prowlarr:{int(movie)}:{' '.join(str(query).lower().split())}"
+    return list(config.ttl_cached(key, 1200, lambda: _prowlarr_ask(query, movie)))
+
+
+def _prowlarr_ask(query, movie=False):
     cats = ["2000"] if movie else ["5000", "5070"]
     qs = urllib.parse.urlencode([("query", query), ("type", "search"), ("limit", "1000")] + [("categories", c) for c in cats])
     res = http_pool.http_json("GET", f"{config.PROWLARR_URL}/api/v1/search?{qs}", headers={"X-Api-Key": config.PROWLARR_KEY}, timeout=120)
@@ -53,7 +59,7 @@ class _Names(set):
     The Miracle...' and as 'Mob.Psycho.100.Reigen-The.Miracle...', and was sent four times."""
     @staticmethod
     def _key(t):
-        return _re.sub(r"[\W_]+", "", str(t or "").lower())
+        return _re.sub(r"[\W_]+", "", arrs.bare_release(t).lower())
 
     def __contains__(self, t):
         k = self._key(t)
@@ -62,7 +68,7 @@ class _Names(set):
 
 def _family(t):
     """A release name without its numbers: 'WingmanR.S01E33-2B1C' and 'WingmanR.S01E38-2B1C' are one uploader's set."""
-    return " ".join(_re.sub(r"\d+", "#", _re.sub(r"\.(?:mkv|mp4|avi)$", "", str(t or "").lower())).replace("_", " ").replace(".", " ").split())
+    return " ".join(_re.sub(r"\d+", "#", arrs.bare_release(t).lower()).replace("_", " ").replace(".", " ").split())
 
 
 def raw_families():
@@ -86,8 +92,7 @@ def _sent_and_failed(key):
         c.execute("CREATE TABLE IF NOT EXISTS hunt_failed (item_key TEXT, title TEXT, at INTEGER NOT NULL, PRIMARY KEY (item_key, title))")
         r = c.execute("SELECT pushed_title, pushed_at FROM hunt_log WHERE item_key=?", (key,)).fetchone()
     if r and r["pushed_title"] and r["pushed_at"] and _failed_since(key, int(r["pushed_at"])):
-        m = _re.search(r"\(released as: (.*)\)$", r["pushed_title"])
-        names = {r["pushed_title"].split("  (released as:")[0]} | ({m.group(1)} if m else set())
+        names = set(arrs.sent_names(r["pushed_title"]))
         with db.db_conn() as c:
             c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,?)", [(key, t, now) for t in names])
     with db.db_conn() as c:
@@ -122,18 +127,26 @@ def _gone(key, r, now):
     if not r["pushed_title"] or not r["pushed_at"] or now - int(r["pushed_at"]) < GONE_AFTER_H * 3600:
         return False
     if not str(r["result"] or "").startswith("covered by"):   # a pack sent for another episode isn't this one's failure
-        m = _re.search(r"\(released as: (.*)\)$", r["pushed_title"])
         with db.db_conn() as c:
             c.execute("CREATE TABLE IF NOT EXISTS hunt_failed (item_key TEXT, title TEXT, at INTEGER NOT NULL, PRIMARY KEY (item_key, title))")
             c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,?)",
-                          [(key, t, now) for t in {r["pushed_title"].split("  (released as:")[0]} | ({m.group(1)} if m else set())])
+                          [(key, t, now) for t in set(arrs.sent_names(r["pushed_title"]))])
     return True
 
 
-def _due(key, now, missing=False):
-    """missing: the item has no file and nothing of it is in the queue."""
+def _log_rows():
+    """The whole hunt log at once, for looking up thousands of items. -> {item key: row}"""
     with db.db_conn() as c:
-        r = c.execute("SELECT * FROM hunt_log WHERE item_key=?", (key,)).fetchone()
+        return {r["item_key"]: r for r in c.execute("SELECT * FROM hunt_log")}
+
+
+def _due(key, now, missing=False, rows=None):
+    """missing: the item has no file and nothing of it is in the queue. rows: the log, when it was read already"""
+    if rows is not None:
+        r = rows.get(key)
+    else:
+        with db.db_conn() as c:
+            r = c.execute("SELECT * FROM hunt_log WHERE item_key=?", (key,)).fetchone()
     if not r:
         return True
     if str(r["result"] or "").startswith("deferred:"):
@@ -911,14 +924,14 @@ def route_film(show, e, dry=False):
         if not own:
             return None
         if not dry and e.get("monitored") and not e.get("hasFile"):
-            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(e["id"])], "monitored": False}, timeout=30)
+            arrs.monitor([int(e["id"])], False)
             config.diag_log("FILMS", f"'{show.get('title')}' S00E{int(e['episodeNumber']):02d} '{e.get('title')}' is already in your library "
                                      f"(Shoko: '{own.get('title')}', same air date and length): special unmonitored, nothing downloaded")
         return "owned"
     if _shoko_files_for_aid(film["aid"]):
         # already in the library outside Sonarr/Radarr (a hand-added pack): nothing to download
         if not dry and e.get("monitored") and not e.get("hasFile"):
-            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(e["id"])], "monitored": False}, timeout=30)
+            arrs.monitor([int(e["id"])], False)
             config.diag_log("FILMS", f"'{show.get('title')}' S00E{int(e['episodeNumber']):02d} '{e.get('title')}' is already in your library "
                                      f"outside Sonarr/Radarr: special unmonitored, nothing downloaded")
         return "owned"
@@ -927,7 +940,7 @@ def route_film(show, e, dry=False):
         if not have:
             _add_to_radarr(film)
         if e.get("monitored") and not e.get("hasFile"):
-            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(e["id"])], "monitored": False}, timeout=30)
+            arrs.monitor([int(e["id"])], False)
         config.diag_log("FILMS", f"'{show.get('title')}' S00E{int(e['episodeNumber']):02d} '{e.get('title')}' is the film '{film['title']}': "
                                  + ("already in Radarr" if have else "added to Radarr (searching)") + "; Sonarr's special unmonitored")
     return "in_radarr" if have else "added"
@@ -1214,13 +1227,13 @@ def monitor_specials(dry=False):
                 examples.append(label)
             newly.append((e["id"], s["id"], label))
         if ids and not dry:
-            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ids, "monitored": True}, timeout=60)
+            arrs.monitor(ids, True)
     if not dry and newly:
         with db.db_conn() as c:
             c.executemany("INSERT OR IGNORE INTO specials_log (episode_id, series_id, label, monitored_at) VALUES (?,?,?,?)",
                           [(i, sid, lb, now) for i, sid, lb in newly])
     if undo and not dry:
-        http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": undo, "monitored": False}, timeout=60)
+        arrs.monitor(undo, False)
         with db.db_conn() as c:
             c.executemany("INSERT OR IGNORE INTO specials_log (episode_id, monitored_at, searched_at) VALUES (?,?,?)", [(i, now, now) for i in undo])
             c.executemany("UPDATE specials_log SET note='unmonitored again (in Radarr, or an extra)' WHERE episode_id=?", [(i,) for i in undo])
@@ -1593,6 +1606,16 @@ def _other_season_anime(t, series, sn, cache):
     return cache[key]
 
 
+def _missing_first(order, missing):
+    """Four shows with something missing for each show that only has upgrades: 1,300 possible upgrades took more than half
+    of every run's searches while episodes you don't have waited. -> the same shows in a new order"""
+    gaps, rest, out = [x for x in order if missing(x)], [x for x in order if not missing(x)], []
+    while gaps or rest:
+        out += gaps[:4] + rest[:1]
+        gaps, rest = gaps[4:], rest[1:]
+    return out
+
+
 def hunt_sonarr(budget, now, report):
     queued = set()
     try:
@@ -1601,25 +1624,22 @@ def hunt_sonarr(budget, now, report):
     except Exception:
         pass
     cutoff_dt = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - _DAY))
-    by_series = {}
+    by_series, rows = {}, _log_rows()
     for kind, ep in _sonarr_wanted():
         if kind == "cutoff" and audit.protected_show((ep.get("series") or {}).get("tvdbId")):
             continue   # a show whose files stay as they are: no upgrades
         if not ep.get("monitored") or int(ep["id"]) in queued or not ep.get("airDateUtc") or ep["airDateUtc"] > cutoff_dt:
             continue
-        if not _due(f"sonarr:ep:{ep['id']}", now, missing=kind == "missing"):
+        if not _due(f"sonarr:ep:{ep['id']}", now, missing=kind == "missing", rows=rows):
             continue
         by_series.setdefault(int(ep["seriesId"]), []).append((kind, ep))
     # a show whose sent download failed goes first (a copy is known to exist: The Tatami Galaxy's film waited a run
     # behind never-hunted shows); then oldest hunted first, so every series gets its turn
-    def _retry(sid):
-        for _, e in by_series[sid]:
-            with db.db_conn() as c:
-                r = c.execute("SELECT pushed_at FROM hunt_log WHERE item_key=?", (f"sonarr:ep:{e['id']}",)).fetchone()
-            if r and r["pushed_at"] and now - int(r["pushed_at"]) < 3 * _DAY:
-                return True   # sent recently yet due again: its download failed
-        return False
-    order = sorted(by_series, key=lambda sid: (not _retry(sid), min(_last_hunt(f"sonarr:ep:{e['id']}") for _, e in by_series[sid])))
+    def _turn_of(sid):
+        logged = [rows.get(f"sonarr:ep:{e['id']}") for _, e in by_series[sid]]
+        retry = any(r and r["pushed_at"] and now - int(r["pushed_at"]) < 3 * _DAY for r in logged)   # sent recently yet due again
+        return not retry, min(int(r["last_hunt"] or 0) if r else 0 for r in logged)
+    order = _missing_first(sorted(by_series, key=_turn_of), lambda sid: any(k == "missing" for k, _ in by_series[sid]))
     lib = audit._sonarr_title_library()
     for sid in order:
         if budget <= 0:
@@ -1762,7 +1782,7 @@ def hunt_sonarr(budget, now, report):
                     ok, rej, res = True, [], {}
                 if ok:
                     sent_title = send["title"]
-                    pushed = sent_title + (f"  (released as: {r['title']})" if send is not r else "")
+                    pushed = arrs.pushed_as(sent_title, r["title"])
                     why = "sent to Sonarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
                     break
                 why = "Sonarr rejected: " + "; ".join(rej)[:200]
@@ -1784,7 +1804,7 @@ def hunt_sonarr(budget, now, report):
                     ok, rej = False, [str(ex)[:80]]
                 if ok:
                     sent_title = send["title"]
-                    pushed = sent_title + (f"  (released as: {r['title']})" if send is not r else "")
+                    pushed = arrs.pushed_as(sent_title, r["title"])
                     why = "below your minimum score, taken because nothing better exists"
                 else:
                     why = "Sonarr rejected: " + "; ".join(rej)[:200]
@@ -2180,16 +2200,6 @@ def _other_anime(rel_title, ser, season=None):
     return bool(mine) and not (rel_ids & mine)
 
 
-def _profile_score(title, series_id):
-    """Sonarr's own custom-format score for a name it couldn't number (no score came with the search result):
-    '[ScarletNeko] Puni Puni Poemy [480p][AV1]' scores -10000 on your profile. -> int or None"""
-    try:
-        p = http_pool.arr_req("sonarr", "GET", f"/api/v3/parse?title={urllib.parse.quote(title)}", timeout=30) or {}
-        return int(p.get("customFormatScore")) if p.get("customFormatScore") is not None else None
-    except Exception:
-        return None
-
-
 def _pack_score_ok(title, ser):
     """An unnumbered pack's profile score isn't negative, or its only penalty is one you accept as a last resort (AV1)."""
     try:
@@ -2444,12 +2454,7 @@ def direct_fill(now, report):
         picks = _direct_picks(list(res.values()), ser, missing, all_eps, tgt, failed, used)
         sent, why = [], ""
         if picks:
-            mine = int(ser["qualityProfileId"])
-            helper = _helper_profile(mine)
-            keep = json.loads(db.get_setting("profile_restore", "{}") or "{}")
-            db.set_setting("profile_restore", json.dumps(dict(keep, **{str(sid): mine})))   # noted before the switch
-            try:
-                http_pool.arr_req("sonarr", "PUT", "/api/v3/series/editor", payload={"seriesIds": [sid], "qualityProfileId": helper}, timeout=60)
+            with ova.any_version(ser):
                 for eid, r in sorted(picks.items(), key=lambda kv: (missing[kv[0]]["seasonNumber"], missing[kv[0]]["episodeNumber"]))[:left]:
                     e = missing[eid]
                     m = _re.match(r"\s*\[([^\]]{2,40})\]", r["title"])
@@ -2458,13 +2463,11 @@ def direct_fill(now, report):
                     name = f"[{m.group(1) if m else 'Hunter'}] {title} - S{int(e['seasonNumber']):02d}E{int(e['episodeNumber']):02d} [{src} {res_p}]"
                     ok, rej, _ = _push("sonarr", dict(r, title=name), {"tvdbId": ser.get("tvdbId")})
                     if ok:
-                        full = f"{name}  (released as: {r['title']})"
+                        full = arrs.pushed_as(name, r["title"])
                         sent.append(full)
                         _log(f"sonarr:ep:{eid}", f"{title} S{int(e['seasonNumber']):02d}E{int(e['episodeNumber']):02d}", now, full, "found on Prowlarr by its number, any version")
                     else:
                         why = why or "; ".join(rej)[:160]
-            finally:
-                restore_profiles()
         left -= len(sent)
         _log(key, f"{title} (direct search)", now, None,   # no 'sent' mark: looked at again tomorrow, when some have failed
              f"{len(sent)} episode(s) found on Prowlarr by number" if sent else f"nothing usable among {len(res)} result(s)" + (f"; Sonarr: {why}" if why else ""), miss=not sent)
@@ -3064,7 +3067,7 @@ def hunt_radarr(budget, now, report):
             tries += 1
             ok, rej, res = (True, [], {}) if config.HUNT_DRY_RUN else _push("radarr", send, {"tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId")})
             if ok:
-                pushed = send["title"] + (f"  (released as: {r['title']})" if send is not r else "")
+                pushed = arrs.pushed_as(send["title"], r["title"])
                 why = "sent to Radarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
                 break
             why = "Radarr rejected: " + "; ".join(rej)[:200]
@@ -3115,60 +3118,52 @@ def run(force=False):
     db.set_setting("hunt_last_run", str(now))
     budget = int(db.get_setting("hunt_budget", str(SEARCH_BUDGET)) or SEARCH_BUDGET)
     report = {"searched": [], "sent": [], "missed": [], "errors": [], "fallback_left": FALLBACK_SEARCHES}
-    if config.ANIME_SONARR_URL:
-        config.set_state(progress="Release Hunter: missing episodes that are already in your folders...")
-        try:
-            from . import adopt
-            found = [(t, r["episodes"]) for t, r in adopt.adopt_strays() if r["episodes"]]
-            if found:
-                report["on_disk"] = [f"{t}: {n} file(s)" for t, n in found]
-                time.sleep(30)   # Sonarr moves them in; nothing it just got is searched for
+    sonarr, radarr = bool(config.ANIME_SONARR_URL), bool(config.ANIME_RADARR_URL)
+    movies = min(budget, max(1, int(budget * MOVIE_SHARE))) if radarr else 0
+    left = {"searches": movies}   # for films: their share, and what the shows didn't use
+
+    def on_disk():
+        from . import adopt
+        found = [(t, r["episodes"]) for t, r in adopt.adopt_strays() if r["episodes"]]
+        if found:
+            report["on_disk"] = [f"{t}: {n} file(s)" for t, n in found]
+            time.sleep(30)   # Sonarr moves them in; nothing it just got is searched for
+
+    def owned():
+        report["owned_specials"] = len(ova.mark_owned(now))
+
+    def shows():
+        left["searches"] = max(0, hunt_sonarr(budget - movies, now, report)) + movies
+
+    def films():
+        if left["searches"] > 0:
+            hunt_radarr(left["searches"], now, report)
+
+    def seadex():
+        from . import seadex_upgrade
+        sx = seadex_upgrade.run()
+        report["seadex"] = {k: v for k, v in sx.items() if k != "items"}
+        report["sent"] += [f"SeaDex upgrade: {i['release']} ({i['name']})" for i in sx["items"] if i["status"] in ("pushed", "would_push")]
+
+    report["seconds"] = {}
+    for name, doing, wanted, step in (
+            ("Files already on disk", "missing episodes that are already in your folders", sonarr, on_disk),
+            ("Specials you already have", "missing specials you already have", sonarr and not config.HUNT_DRY_RUN, owned),
+            ("Sonarr", "looking for missing episodes", sonarr, shows),
+            ("Any version", "any version for missing seasons nothing in your profile fills", sonarr, lambda: fill_missing(now, report)),
+            ("Specials under their own names", "specials under their own names", sonarr, lambda: ova.fill(now, report)),
+            ("Direct search", "episodes only Prowlarr finds", sonarr, lambda: direct_fill(now, report)),
+            ("Radarr", "looking for missing movies", radarr, films),
+            ("SeaDex", "comparing the library with SeaDex's best releases", db.get_setting("seadex_auto", "true").lower() == "true", seadex)):
+        if not wanted:
+            continue
+        config.set_state(progress=f"Release Hunter: {doing}...")
+        t = time.time()
+        try:   # each on its own: one that fails doesn't stop the others
+            step()
         except Exception as ex:
-            report["errors"].append(f"Files already on disk: {str(ex)[:120]}")
-    if config.ANIME_SONARR_URL and not config.HUNT_DRY_RUN:
-        config.set_state(progress="Release Hunter: missing specials you already have...")
-        try:
-            report["owned_specials"] = len(ova.mark_owned(now))
-        except Exception as ex:
-            report["errors"].append(f"Specials you already have: {str(ex)[:120]}")
-    config.set_state(progress="Release Hunter: looking for missing episodes...")
-    if config.ANIME_SONARR_URL:
-        try:
-            movies = min(budget, max(1, int(budget * MOVIE_SHARE))) if config.ANIME_RADARR_URL else 0
-            budget = max(0, hunt_sonarr(budget - movies, now, report)) + movies
-        except Exception as ex:
-            report["errors"].append(f"Sonarr: {str(ex)[:120]}")
-    if config.ANIME_SONARR_URL:
-        config.set_state(progress="Release Hunter: any version for missing seasons nothing in your profile fills...")
-        try:
-            fill_missing(now, report)
-        except Exception as ex:
-            report["errors"].append(f"Any version: {str(ex)[:120]}")
-        config.set_state(progress="Release Hunter: specials under their own names...")
-        try:
-            ova.fill(now, report)
-        except Exception as ex:
-            report["errors"].append(f"Specials under their own names: {str(ex)[:120]}")
-        config.set_state(progress="Release Hunter: episodes only Prowlarr finds...")
-        try:
-            direct_fill(now, report)
-        except Exception as ex:
-            report["errors"].append(f"Direct search: {str(ex)[:120]}")
-    if config.ANIME_RADARR_URL and budget > 0:
-        config.set_state(progress="Release Hunter: looking for missing movies...")
-        try:
-            budget = hunt_radarr(budget, now, report)
-        except Exception as ex:
-            report["errors"].append(f"Radarr: {str(ex)[:120]}")
-    if db.get_setting("seadex_auto", "true").lower() == "true":
-        config.set_state(progress="Release Hunter: comparing the library with SeaDex's best releases...")
-        try:
-            from . import seadex_upgrade
-            sx = seadex_upgrade.run()
-            report["seadex"] = {k: v for k, v in sx.items() if k != "items"}
-            report["sent"] += [f"SeaDex upgrade: {i['release']} ({i['name']})" for i in sx["items"] if i["status"] in ("pushed", "would_push")]
-        except Exception as ex:
-            report["errors"].append(f"SeaDex: {str(ex)[:120]}")
+            report["errors"].append(f"{name}: {str(ex)[:120]}")
+        report["seconds"][name] = round(time.time() - t)
     msg = (f"Release Hunter: searched {len(report['searched'])} show(s)/movie(s), sent {len(report['sent'])} release(s)"
            + (f", {len(report['errors'])} error(s)" if report["errors"] else ""))
     config.diag_log("HUNT", msg + (" | sent: " + " | ".join(report["sent"][:10]) if report["sent"] else ""))
@@ -3950,7 +3945,7 @@ def import_blocked_regular():
             continue
         claimed |= used
         claimed_by.add(parser.norm_title(r0.get("title") or ""))
-        http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": plan}, timeout=60)
+        arrs.manual_import("sonarr", plan)
         config.diag_log("QUEUE_DECIDE", f"Imported '{r0.get('title')}' ({len(plan)} file(s)"
                                         + (f"; {len(vids) - len(plan)} left out: already filled, or a special" if len(plan) < len(vids) else "")
                                         + "): Sonarr's reading of the files matches the "
@@ -4106,7 +4101,7 @@ def import_orphaned(days=5):
             continue
         files = [{"path": v["path"], "seriesId": sid, "episodeIds": [int(e["id"]) for e in v["episodes"]], "quality": v.get("quality"),
                   "languages": v.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "", "indexerFlags": 0} for v in vids]
-        http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
+        arrs.manual_import("sonarr", files)
         config.diag_log("QUEUE_DECIDE", f"Imported '{title}' ({len(files)} file(s)): finished download Sonarr had lost track of")
         done += 1
     return done
@@ -4221,7 +4216,7 @@ def resolve_film_duplicates(dry=False):
             if r_cf >= s_cf and r_res >= s_res:
                 out.append((label, f"Radarr keeps it (score {r_cf} vs {s_cf}, {r_res}p vs {s_res}p)"))
                 if not dry:
-                    http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(e["id"])], "monitored": False}, timeout=30)
+                    arrs.monitor([int(e["id"])], False)
                     audit._record_delete("sonarr", int(ef["id"]), None, f"{label}: Radarr's copy is at least as good")
                     audit.guard_delete("sonarr", int(ef['id']))
                     http_pool.arr_req("sonarr", "DELETE", f"/api/v3/episodefile/{int(ef['id'])}", timeout=60)
@@ -4262,7 +4257,7 @@ def resolve_series_duplicates(dry=False):
                 continue
             out.append((label, f"{other} keeps it"))
             if not dry:
-                http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(eps[0]["id"])], "monitored": False}, timeout=30)
+                arrs.monitor([int(eps[0]["id"])], False)
                 audit._record_delete("sonarr", fid, None, f"{label}: the same episode of its own series")
                 audit.guard_delete("sonarr", fid)
                 http_pool.arr_req("sonarr", "DELETE", f"/api/v3/episodefile/{fid}", timeout=120)
@@ -4450,7 +4445,7 @@ def resolve_cross_app_duplicates():
         eps = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}&seasonNumber=0", timeout=60) or []
                if e.get("episodeFileId") == ef[0]["id"]]
         if eps:
-            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [e["id"] for e in eps], "monitored": False}, timeout=30)
+            arrs.monitor([e["id"] for e in eps], False)
         audit._record_delete("sonarr", int(ef[0]["id"]), None, "the same file as Radarr's")
         audit.guard_delete("sonarr", int(ef[0]['id']))
         http_pool.arr_req("sonarr", "DELETE", f"/api/v3/episodefile/{int(ef[0]['id'])}", timeout=60)
@@ -4466,7 +4461,7 @@ def _note_radarr_duplicate(ep_id, radarr_title, rel_title):
     try:
         ep = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode/{int(ep_id)}", timeout=30) or {}
         if ep.get("monitored") and not ep.get("hasFile"):
-            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(ep_id)], "monitored": False}, timeout=30)
+            arrs.monitor([int(ep_id)], False)
             config.diag_log("SPECIALS", f"Unmonitored Sonarr's copy of '{radarr_title}' (Radarr has it); the download '{rel_title}' is "
                                         f"left blocked in Sonarr's queue for you to remove")
     except Exception as ex:
@@ -4500,7 +4495,7 @@ def _film_download_to_radarr(x, dl, ep, title):
             "files": [{"path": v["path"], "movieId": int(mv["id"]), "quality": qual, "languages": v.get("languages") or x.get("languages") or [],
                        "releaseGroup": v.get("releaseGroup") or "", "indexerFlags": 0}]}, timeout=60)
         if ep.get("monitored"):
-            http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(ep["id"])], "monitored": False}, timeout=30)
+            arrs.monitor([int(ep["id"])], False)
         # the files are Radarr's now: Sonarr's entry goes, the download client keeps them (seeding / Radarr's move)
         try:
             http_pool.arr_req("sonarr", "DELETE", f"/api/v3/queue/{int(x['id'])}?removeFromClient=false&blocklist=false", timeout=60)
@@ -4545,7 +4540,7 @@ def fix_blocked_imports():
             continue   # imported by its number in the special's own anime (ova.import_grabs)
         want = parser.norm_title(title)
         # Sonarr tidies the title it shows (':' becomes ' -'), so compare normalised names
-        ep_keys = {r["item_key"] for r in pushed if parser.norm_title((r["pushed_title"] or "").split("  (released as:")[0]) == want}
+        ep_keys = {r["item_key"] for r in pushed if parser.norm_title(arrs.sent_names(r["pushed_title"])[0]) == want}
         if len(ep_keys) == 1:
             ep_id = int(next(iter(ep_keys)).rsplit(":", 1)[1])
         else:
@@ -4627,7 +4622,7 @@ def fix_blocked_imports():
                 q0 = lambda v: v.get("quality") if ((v.get("quality") or {}).get("quality") or {}).get("id") else x.get("quality")
                 files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [i], "quality": q0(v), "languages": v.get("languages") or x.get("languages") or [],
                           "releaseGroup": v.get("releaseGroup") or "", "downloadId": dl, "indexerFlags": 0} for v, i in each]
-                http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
+                arrs.manual_import("sonarr", files)
                 config.diag_log("IMPORT", f"Imported {len(files)} specials of '{title}' file by file")
                 done += 1
                 continue
@@ -4653,7 +4648,7 @@ def fix_blocked_imports():
         files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [ep_id], "quality": quality,
                   "languages": v.get("languages") or x.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "",
                   "downloadId": dl, "indexerFlags": 0}]
-        http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
+        arrs.manual_import("sonarr", files)
         config.diag_log("IMPORT", f"Imported {os.path.basename(v['path'])} to the episode it was grabbed for ({title})")
         done += 1
     return done
@@ -4791,7 +4786,7 @@ def _hunter_sent_for(m, rec):
             r = c.execute("SELECT pushed_title FROM hunt_log WHERE item_key=? AND pushed_at > ?", (f"radarr:movie:{int(m['id'])}", int(time.time()) - 30 * _DAY)).fetchone()
         if not r or not r["pushed_title"]:
             return False
-        sent = parser.norm_title(r["pushed_title"].split("  (released as:")[0])
+        sent = parser.norm_title(arrs.sent_names(r["pushed_title"])[0])
         h = http_pool.arr_req("radarr", "GET", f"/api/v3/history/movie?movieId={int(m['id'])}", timeout=30) or []
         if not any(e.get("eventType") == "grabbed" and e.get("downloadId") == rec.get("downloadId") and parser.norm_title(e.get("sourceTitle") or "") == sent for e in h):
             return False
@@ -4872,7 +4867,7 @@ def fix_blocked_radarr():
                   "releaseGroup": v.get("releaseGroup") or "", "downloadId": x["downloadId"], "indexerFlags": 0} for v, c in plan]
         if any(not ((f["quality"] or {}).get("quality") or {}).get("id") for f in files):
             continue
-        http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
+        arrs.manual_import("radarr", files)
         config.diag_log("IMPORT", f"Radarr: imported '{x.get('title')}' to " + ", ".join(f"'{c.get('title')}'" for _, c in plan))
         done += 1
     return done

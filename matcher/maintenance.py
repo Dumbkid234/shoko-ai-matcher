@@ -30,6 +30,13 @@ def run(force=False):
             except Exception:
                 pass
     try:
+        from . import posters
+        n = posters.pack_old_sigs()
+        if n:
+            notes.append(f"{n} poster fingerprint(s) compressed")
+    except Exception as ex:
+        notes.append(f"fingerprints not compressed ({str(ex)[:80]})")
+    try:
         from . import animedb
         n = animedb.refresh_manami()
         if n:

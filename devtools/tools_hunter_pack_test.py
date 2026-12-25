@@ -183,6 +183,22 @@ check("number in brackets", [ova.file_number(x, {"ah my goddess ova"}, 5) for x 
 _he = [{"seasonNumber": 1, "episodeNumber": 6, "title": "Hellsing VI", "airDate": "2009-07-24", "hasFile": True}, {"seasonNumber": 1, "episodeNumber": 7, "title": "Hellsing VII", "airDate": "2009-12-23", "hasFile": False}]
 check("listed twice", [bool(ova.same_regular({"title": t, "airDate": d}, _he + [{"seasonNumber": 2, "episodeNumber": 6, "title": "Here Comes Jurai", "airDate": "1995-09-25", "hasFile": True}], ("Hellsing (2001)", "Hellsing Ultimate"))) for t, d in (("Hellsing Ultimate VI", "2009-07-24"), ("Hellsing Ultimate VII", "2009-12-23"), ("Hellsing Ultimate V", "2009-07-24"), ("Hellsing Ultimate VI", "2012-01-01"), ("The Dawn", "2009-07-24"), ("Hellsing Ultimate VI", None), ("Hellsing Ultimate VI (Extended Cut)", "2009-07-24"), ("Here Comes Jurai 2", "1995-09-25"), ("Here Comes Jurai", "1995-09-25"))], [True, False, False, False, False, False, False, False, True])
 check("picture dramas beside the OVAs", [i for _, i in ova.plan(_v("Utawarerumono OVA 2 [BD][958B18EB].mkv", "Utawarerumono OVA 1 [BD].mkv", "Utawarerumono Special - Picture Drama 01 [BD].mkv", "Utawarerumono OVA NCED1 [BD].mkv"), {"total": 3, "episodes": {1: 21, 2: 22, 3: 23}}, {"utawarerumono ova"})], [21, 22])
+check("generic OAD number", [ova.numbers(t, {"one punch man ova", "road to hero"}, n, {2015}, {"one punch man ova"}) for t, n in (("[SallySubs].One.Punch.Man-OAD.1.[BD.1080p.FLAC].[36EB1847]", 1), ("[X] One Punch Man OVA [1080p]", 1), ("[X] Road to Hero - 01 [1080p]", 1), ("[X] One Punch Man OVA 2", 3))], [None, (1, 1), (1, 1), (2, 2)])
+check("generic names", ova.generic({"one punch man ova", "road to hero"}, ["One-Punch Man"]), {"one punch man ova"})
+_b = {hunter.parser.norm_title("Seitokai Yakuindomo Bleep")}
+check("counts on from the season", [[i for _, i in ova.plan(_v(*f), g, _b, b)] for f, g, b in (
+    ([f"Seitokai Yakuindomo Bleep - {n} (DVD 480p).mkv" for n in (14, 15, 16)], {"total": 1, "episodes": {1: 9}}, [13, 26]),
+    ([f"Seitokai Yakuindomo Bleep - {n} (DVD 480p).mkv" for n in (15, 16)], {"total": 1, "episodes": {1: 9}}, [13, 26]),
+    ([f"Noragami OAD - 0{n} [WEB].mkv" for n in (1, 2, 3, 4)], {"total": 2, "episodes": {1: 5, 2: 6}}, [12]),
+    (["Kuro Ouji OVA Part A.mkv", "Kuro Ouji OVA Part B.mkv"], {"total": 1, "episodes": {1: 9}}, [12]))], [[9], [], [5, 6], []])
+from matcher import arrs, posters, config as _cfg
+check("sent names", [arrs.sent_names(x) for x in (arrs.pushed_as("A", "B (2001) [x]"), arrs.pushed_as("A", "A"), None)], [("A", "B (2001) [x]"), ("A", "A"), ("", "")])
+check("same upload with mkv behind it", ["[l] Gintama [x264 FLAC] mkv" in hunter._Names(["[l] Gintama [x264 FLAC].mkv"]), hunter._family("[l] Gintama [x264] mkv") == hunter._family("[l] Gintama [x264]")], [True, True])
+check("missing first", hunter._missing_first(list("aBcdefGhI"), str.islower), list("acdeBfhG") + ["I"])
+_s = {"w": 185, "map": [91.8, 93.6]}
+check("fingerprints", [posters._sig_load(posters._sig_pack(_s)), posters._sig_load('{"w": 1}')], [_s, {"w": 1}])
+_cfg._ttl_cache.clear(); _cfg.ttl_cached("old", -1, lambda: 1); _cfg._ttl_swept = -1e9; _cfg.ttl_cached("new", 60, lambda: 2)
+check("cache forgets", sorted(_cfg._ttl_cache), ["new"])
 check("title beats number", [hunter._titled_as_another("One-Punch.Man.S00E03.The.Overly-Complicated.Ninja.1080p", e, _ns, "One-Punch Man") for e in _ns] + [hunter._titled_as_another("One-Punch.Man.S00E03.1080p", e, _ns, "One-Punch Man") for e in _ns], [True, False, False, False])
 check("numbered elsewhere", [hunter._numbered_elsewhere(t, {"episodeNumber": 1, "title": x}) for t, x in (("[MMWEB].Saiki.Kusuo.no.Sainan.-.Shidou.Hen.-.06.[1080p.AVC][Multi-Audio]", "Saiki Kusuo no Sainan ONA"),
     ("[X] Show Lost Memory - 01 [1080p]", "Lost Memory Case"), ("[X] Initial D Battle Stage - 3 [480p]", "Battle Stage 3"), ("[X] Show Lost Memory [1080p]", "Lost Memory Case"), ("Chobits S01Recap 18.5 Minoru And Yuzuki Chat[Virus123][Bluray]", "Minoru and Yuzuki Chat"))], [True, False, False, False, False])

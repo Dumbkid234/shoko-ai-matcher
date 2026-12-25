@@ -14,7 +14,7 @@ import os
 import re
 import time
 
-from . import audit, clients, config, db, evidence, http_pool, parser
+from . import arrs, audit, clients, config, db, evidence, http_pool, parser
 
 
 def _rank(path, size, file_id=None):
@@ -318,7 +318,7 @@ def shoko_release_pass(dry=False):
                     by_hunter = _absolute_special(h) if wrong else []
                     if not dry and by_hunter:
                         audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False)
-                        http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": by_hunter, "monitored": True}, timeout=15)
+                        arrs.monitor(by_hunter, True)
                     elif not dry:
                         audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=wrong, blocklist=wrong, unmonitor=not wrong)
                     removed += 1

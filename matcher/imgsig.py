@@ -96,12 +96,6 @@ def _extend(v, t):
     return v - (1 << t) + 1 if t and v < (1 << (t - 1)) else v
 
 
-def jpeg_luma_dc(data):
-    """-> (width, height, cols, rows, block means) for the first (luma) component."""
-    d = jpeg_dc(data)
-    return d["w"], d["h"], d["cols"], d["rows"], d["vals"]
-
-
 def jpeg_dc(data):
     """Block means of every colour component: {'w','h','cols','rows','vals'} for luma (Y) plus 'chroma':
     [(cols, rows, vals) for Cb, Cr] (empty for grayscale). Chroma is usually subsampled (fewer blocks)."""
@@ -616,7 +610,3 @@ def _trimmed(p, q, frac=TRIM_FRAC):
         return 0.0
     return round(sum(x * y for x, y in zip(zp, zq)) / len(keep), 3)
 
-
-def similarity(a, b):
-    """Same artwork ~0.94+, different artwork stays under ~0.6 (see compare)."""
-    return compare(a, b)[0]

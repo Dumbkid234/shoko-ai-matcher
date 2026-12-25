@@ -7,7 +7,7 @@ import os
 import time
 import urllib.parse
 
-from . import config, db, http_pool, subcheck
+from . import arrs, config, db, http_pool, subcheck
 
 HOLD = ".rawhold"
 PER_STEP = 8
@@ -79,7 +79,7 @@ def _import_waiting(rows):
                   "languages": i.get("languages") or [], "releaseGroup": i.get("releaseGroup") or "", "downloadId": dl, "indexerFlags": 0}
                  for i in plan_import(items, mine)]
         if files:
-            http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
+            arrs.manual_import("sonarr", files)
             _SENT[dl] = time.time()
 
 
