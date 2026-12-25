@@ -74,12 +74,16 @@ PY
       fi
       echo "[entrypoint] Starting bundled llama.cpp server: $(basename "$LLAMA_MODEL") on 127.0.0.1:${LLAMA_PORT:-8081}"
       # a vision file next to the model (mmproj*.gguf) lets it look at posters; kept off the graphics card, Jellyfin needs that
+      # never more threads than this container may use: 16 on 8 made every answer several times slower
+      CPUS="$(nproc)"; THREADS=""
+      ASKED="$(printf '%s' " ${LLAMA_ARGS:-}" | sed -nE 's/.* (--threads|-t)[ =]([0-9]+).*/\2/p')"
+      if [ -n "$ASKED" ] && [ "$ASKED" -gt "$CPUS" ]; then THREADS="--threads $CPUS"; echo "[entrypoint] llama.cpp: $CPUS threads instead of $ASKED (all this container has)"; fi
       VISION=""
       for f in "$(dirname "$LLAMA_MODEL")"/mmproj*.gguf; do [ -f "$f" ] && VISION="--mmproj $f --no-mmproj-offload"; done
       # shellcheck disable=SC2086
       LD_LIBRARY_PATH=/opt/llama-cpp:/usr/lib/ollama/cuda_v12 /opt/llama-cpp/llama-server -m "$LLAMA_MODEL" $VISION \
         --alias "$(basename "$LLAMA_MODEL" .gguf)" --jinja --gpu-layers 99 --parallel 1 \
-        --host 127.0.0.1 --port "${LLAMA_PORT:-8081}" ${LLAMA_ARGS:-} > /tmp/llama-server.log 2>&1 || true
+        --host 127.0.0.1 --port "${LLAMA_PORT:-8081}" ${LLAMA_ARGS:-} $THREADS > /tmp/llama-server.log 2>&1 || true
       echo "[WARN] llama.cpp server stopped (see /tmp/llama-server.log); restarting in 15 s"
       sleep 15
     done
