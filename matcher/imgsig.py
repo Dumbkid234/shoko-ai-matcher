@@ -10,8 +10,12 @@ signature(bytes) -> {"w", "h", "grid"} where grid is a GW x GH brightness map (a
 similarity(sig_a, sig_b) -> Pearson correlation in [-1, 1], best over small symmetric/asymmetric crops so a
 poster with a slightly different crop or border still matches. Same artwork scores ~0.9+, different art < 0.6.
 """
+import functools
+import math
 import struct
 import zlib
+
+_dot = getattr(math, "sumprod", None) or (lambda a, b: sum(x * y for x, y in zip(a, b)))   # Python 3.12+ has it in C
 
 GW, GH = 12, 18          # signature grid (portrait posters)
 
@@ -329,15 +333,16 @@ def png_luma(data, max_side=96):
 
 
 # ------------------------------------------------------------------------------------- fingerprints
-def _resample(vals, cols, rows, x0, y0, x1, y1, gw=GW, gh=GH):
-    """Area-average the (cols x rows) map, cropped to [x0,x1) x [y0,y1) in cell units, onto gw x gh."""
+@functools.lru_cache(maxsize=4096)
+def _cells(cols, rows, x0, y0, x1, y1, gw, gh):
+    """Which map values make up each grid cell, and with what weight: the same for every picture of this shape"""
     out = []
     sx, sy = (x1 - x0) / gw, (y1 - y0) / gh
     for gy in range(gh):
         ya, yb = y0 + gy * sy, y0 + (gy + 1) * sy
         for gx in range(gw):
             xa, xb = x0 + gx * sx, x0 + (gx + 1) * sx
-            tot = wt = 0.0
+            idx, wts = [], []
             for yy in range(int(ya), min(rows, int(-(-yb // 1)))):
                 fy = min(yb, yy + 1) - max(ya, yy)
                 if fy <= 0:
@@ -345,10 +350,16 @@ def _resample(vals, cols, rows, x0, y0, x1, y1, gw=GW, gh=GH):
                 for xx in range(int(xa), min(cols, int(-(-xb // 1)))):
                     fx = min(xb, xx + 1) - max(xa, xx)
                     if fx > 0:
-                        tot += vals[yy * cols + xx] * fx * fy
-                        wt += fx * fy
-            out.append(tot / wt if wt else 0.0)
+                        idx.append(yy * cols + xx)
+                        wts.append(fx * fy)
+            tot = sum(wts)
+            out.append((tuple(idx), tuple(w / tot for w in wts) if tot else ()))
     return out
+
+
+def _resample(vals, cols, rows, x0, y0, x1, y1, gw=GW, gh=GH):
+    """Area-average the (cols x rows) map, cropped to [x0,x1) x [y0,y1) in cell units, onto gw x gh."""
+    return [_dot([vals[i] for i in idx], wts) if idx else 0.0 for idx, wts in _cells(cols, rows, x0, y0, x1, y1, gw, gh)]
 
 
 def _gif_lzw(data, min_code, npix):
@@ -565,14 +576,20 @@ def _colour(a, b, pa, pb):
     return c, (None if c >= COLOUR_MIN_CORR else "the colours differ")
 
 
+def _whole(m):
+    """The whole picture on the grid, worked out once per picture: one poster is compared with hundreds"""
+    if "_whole" not in m:
+        m["_whole"] = _z(_resample(m["map"], m["cols"], m["rows"], 0, 0, m["cols"], m["rows"]))
+    return m["_whole"]
+
+
 def compare(a, b):
     """-> (score, details). Score = best brightness correlation over small crops of either image; if both posters
     are colourful and their colour layout disagrees, the score is capped below the review threshold."""
-    za = _z(_resample(a["map"], a["cols"], a["rows"], 0, 0, a["cols"], a["rows"]))
-    zb = _z(_resample(b["map"], b["cols"], b["rows"], 0, 0, b["cols"], b["rows"]))
+    za, zb = _whole(a), _whole(b)
     if not za or not zb:
         return 0.0, {"luma": 0.0}
-    quick = sum(x * y for x, y in zip(za, zb)) / len(za)
+    quick = _dot(za, zb) / len(za)
     if quick < 0.4:
         return round(quick, 3), {"luma": round(quick, 3)}   # clearly different artwork: skip the crop search
     va, vb = a.get("_v") or _variants(a), b.get("_v") or _variants(b)
@@ -583,7 +600,7 @@ def compare(a, b):
     best, bp = -1.0, (None, None)
     for pa, p in va.items():
         for pb, q in vb.items():
-            v = sum(x * y for x, y in zip(p, q))
+            v = _dot(p, q)
             if v > best:
                 best, bp = v, (pa, pb)
     luma = round(best / n, 3)
@@ -608,5 +625,5 @@ def _trimmed(p, q, frac=TRIM_FRAC):
     zp, zq = _z([p[i] for i in keep]), _z([q[i] for i in keep])
     if not zp or not zq:
         return 0.0
-    return round(sum(x * y for x, y in zip(zp, zq)) / len(keep), 3)
+    return round(_dot(zp, zq) / len(keep), 3)
 

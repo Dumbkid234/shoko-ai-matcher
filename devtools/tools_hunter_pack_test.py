@@ -199,6 +199,20 @@ _s = {"w": 185, "map": [91.8, 93.6]}
 check("fingerprints", [posters._sig_load(posters._sig_pack(_s)), posters._sig_load('{"w": 1}')], [_s, {"w": 1}])
 _cfg._ttl_cache.clear(); _cfg.ttl_cached("old", -1, lambda: 1); _cfg._ttl_swept = -1e9; _cfg.ttl_cached("new", 60, lambda: 2)
 check("cache forgets", sorted(_cfg._ttl_cache), ["new"])
+from matcher import imgsig
+_m = [float((x * 7 + y * 13) % 97) for y in range(35) for x in range(24)]
+def _slow(v, c, r, x0, y0, x1, y1, gw=12, gh=18):
+    o, sx, sy = [], (x1 - x0) / gw, (y1 - y0) / gh
+    for gy in range(gh):
+        for gx in range(gw):
+            t = w = 0.0
+            for yy in range(r):
+                for xx in range(c):
+                    f = max(0, min(y0 + (gy + 1) * sy, yy + 1) - max(y0 + gy * sy, yy)) * max(0, min(x0 + (gx + 1) * sx, xx + 1) - max(x0 + gx * sx, xx))
+                    t += v[yy * c + xx] * f; w += f
+            o.append(round(t / w, 6))
+    return o
+check("resample", [[round(x, 6) for x in imgsig._resample(_m, 24, 35, *b)] == _slow(_m, 24, 35, *b) for b in ((0, 0, 24, 35), (0.72, 1.05, 23.28, 32.9))], [True, True])
 check("title beats number", [hunter._titled_as_another("One-Punch.Man.S00E03.The.Overly-Complicated.Ninja.1080p", e, _ns, "One-Punch Man") for e in _ns] + [hunter._titled_as_another("One-Punch.Man.S00E03.1080p", e, _ns, "One-Punch Man") for e in _ns], [True, False, False, False])
 check("numbered elsewhere", [hunter._numbered_elsewhere(t, {"episodeNumber": 1, "title": x}) for t, x in (("[MMWEB].Saiki.Kusuo.no.Sainan.-.Shidou.Hen.-.06.[1080p.AVC][Multi-Audio]", "Saiki Kusuo no Sainan ONA"),
     ("[X] Show Lost Memory - 01 [1080p]", "Lost Memory Case"), ("[X] Initial D Battle Stage - 3 [480p]", "Battle Stage 3"), ("[X] Show Lost Memory [1080p]", "Lost Memory Case"), ("Chobits S01Recap 18.5 Minoru And Yuzuki Chat[Virus123][Bluray]", "Minoru and Yuzuki Chat"))], [True, False, False, False, False])

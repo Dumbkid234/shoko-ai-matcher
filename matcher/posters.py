@@ -32,6 +32,7 @@ Applying sets Shoko's preferred poster (Shokofin passes the preferred image to J
 item's images in Jellyfin. Undo restores the previous poster. A poster you picked yourself is never touched.
 Works with Shoko v5 (preferred image = ID + Source) and v6 (image UIDs; AniList covers can be uploaded).
 """
+import concurrent.futures
 import json
 import os
 import re
@@ -143,6 +144,23 @@ def _sig(url):
     with db.db_conn() as c:
         c.execute("INSERT OR REPLACE INTO poster_sig (url, sig_json, at) VALUES (?, ?, ?)", (url, _sig_pack(s), int(time.time())))
     return s
+
+
+def fetch_sigs(urls, at_once=6):
+    """Fingerprints that are not known yet, several downloads at a time; what fails is tried again one by one later"""
+    urls = list(dict.fromkeys(urls))
+    with db.db_conn() as c:
+        known = {u for u in urls if c.execute("SELECT 1 FROM poster_sig WHERE url=?", (u,)).fetchone()}
+    new = [u for u in urls if u not in known]
+
+    def one(u):
+        try:
+            _sig(u)
+        except Exception:
+            pass
+    if len(new) > 1:
+        with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+            list(pool.map(one, new))
 
 
 def _probe_url(img):
