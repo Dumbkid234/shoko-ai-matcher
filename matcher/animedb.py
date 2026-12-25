@@ -147,6 +147,16 @@ def lookup_title(title, limit=8):
     return [_row(r) for r in rows]
 
 
+def longer_titles(title, limit=80):
+    """Entries whose title starts with this one and goes on: 'Getter Robo' -> Getter Robo G, Getter Robo Arc... -> [entry dict]"""
+    nt = parser.norm_title(title)
+    if len(nt) < 4 or not _ready():
+        return []
+    with db.db_conn() as c:
+        rows = c.execute("SELECT DISTINCT m.* FROM manami_titles t JOIN manami m ON m.id=t.mid WHERE t.norm>? AND t.norm<? LIMIT ?", (nt + " ", nt + "!", limit)).fetchall()
+    return [_row(r) for r in rows]
+
+
 def by_id(anidb_id=None, mal_id=None, anilist_id=None):
     if not _ready():
         return None

@@ -673,6 +673,13 @@ _kr = [{"title": t, "size": 4e8 * (20 if "1-20" in t else 5 if "21-25" in t else
 _kp = hunter._own_title_picks(_kr, 2, {n: 1 for n in range(1, 31)}, _ke, {"id": 1}, set(), lambda r, n: True, 50)
 check("own-title packs before singles", [len(_kp), _kp[0][1][0], len(_kp[0][1]), _kp[1][1]], [2, 201, 20, [221, 222, 223, 224, 225]])
 _kf = [{"path": f"/d/[Saiko]Kinnikuman Scramble for The Throne {n:02d}[x265].mkv", "size": 3e8, "episodes": [{"id": 100 + n}], "rejections": [{"reason": "Existing file"}]} for n in (5, 6)]
+check("own-title whole season", [[i[0], i[-1], len(i)] for _, i in hunter._own_title_picks([dict(_kr[0], title="Kinnikuman Scramble for the Throne  Season 1 [H264]", size=9e9, fullSeason=True, rejections=["Unknown Series"])], 2, {n: 1 for n in range(1, 31)}, _ke, {"id": 1}, set(), lambda r, n: True, 50)], [[201, 230, 30]])
+from matcher import animedb as _adb
+_sv = (_adb.longer_titles, hunter.config.ttl_cached, hunter.http_pool.shoko_req)
+_adb.longer_titles = lambda t, limit=80: [{"type": "TV", "anidb_id": a, "episodes": n, "year": y} for a, n, y in ((1271, 39, 1975), (1910, 50, 1991), (9, 39, 1975))]
+hunter.config.ttl_cached = lambda k, t, f: [{"seasonNumber": 2, "episodeNumber": n, "airDate": "1975-05-15"} for n in range(1, 40)]; hunter.http_pool.shoko_req = lambda m, p, **k: {"AirDate": "1975-05-15" if p.endswith("1271") else "1975-10-05"}
+check("a season AniDB has as its own anime", [hunter._season_entry({"id": 1, "title": "Getter Robo"}, 2, k) for k in ({955}, {955, 1271})], [1271, None])
+_adb.longer_titles, hunter.config.ttl_cached, hunter.http_pool.shoko_req = _sv
 check("own-title files", [hunter._number_own_title(_kf, {205: {"seasonNumber": 2, "episodeNumber": 5}, 206: {"seasonNumber": 2, "episodeNumber": 6}}, {"id": 1}), [v["episodes"][0]["id"] for v in _kf]], [True, [205, 206]])
 hunter._season_titles = _ost
 check("names that aren't just a number", [hunter._title_of_its_own(x) for x in ("kinnikuman scramble for the throne", "darker than black 2", "season 2", "dog days 3rd", "guu ova", "aya enishi", "dr stone stone wars", "x 2")], [True, False, False, False, False, True, True, False])

@@ -1384,6 +1384,25 @@ def _title_of_its_own(n):
     return len(n.split()) >= 2 and len(n) >= 10 and not _RE_NUMBERED_TITLE.search(n)
 
 
+def _season_entry(ser, sn, known):
+    """No mapping list knows Getter Robo's seasons 2 to 4: AniDB has 'Getter Robo G' (39 episodes from May 15, 1975) as an
+    anime of its own. The one TV entry with the show's name, as many episodes as the season and the same first day (a week
+    either way). -> AniDB id or None"""
+    eps = [e for e in config.ttl_cached(f"sonarr_eps:{int(ser['id'])}", 600, lambda: http_pool.arr_req(
+        "sonarr", "GET", f"/api/v3/episode?seriesId={int(ser['id'])}", timeout=60) or []) if int(e.get("seasonNumber") or 0) == sn]
+    first = next((e.get("airDate") for e in eps if int(e.get("episodeNumber") or 0) == 1), None)
+    if not first or len(eps) < 2:
+        return None
+    from . import animedb
+    day, out = lambda d: calendar.timegm(time.strptime(d[:10], "%Y-%m-%d")) / _DAY, set()
+    for x in animedb.longer_titles(_re.sub(r"\s*\(\d{4}\)\s*$", "", ser.get("title") or "")):
+        if x.get("type") == "TV" and x.get("anidb_id") and int(x["anidb_id"]) not in known and int(x.get("episodes") or 0) == len(eps) and abs(int(x.get("year") or 0) - int(first[:4])) <= 1:
+            air = (http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(x['anidb_id'])}", timeout=15) or {}).get("AirDate")
+            if air and abs(day(air) - day(first)) <= 7:
+                out.add(int(x["anidb_id"]))
+    return out.pop() if len(out) == 1 else None
+
+
 def _season_titles(ser):
     """Titles that belong to one season only: AniDB has 'Kinnikuman: Scramble for the Throne' (1991) as an anime of its
     own, TheTVDB as Kinnikuman's season 2. A season counts when its first episode is an AniDB entry's episode 1 and that
@@ -1400,6 +1419,10 @@ def _season_titles(ser):
                        if h[1] == "Episode" and h[2]}
                 if len(hit) == 1:
                     entry[sn] = next(iter(hit))
+                elif not hit and entry:
+                    aid = _season_entry(ser, sn, {e[0] for e in entry.values()})
+                    if aid:
+                        entry[sn] = (aid, 1)
             base = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]}
             names = {}
             for sn, (aid, first) in entry.items():
@@ -1450,7 +1473,8 @@ def _own_title_picks(res, sn, missing, all_eps, ser, clean, guard_ok, max_gb):
         t = r.get("title") or ""
         if _own_title_season(t, ser) != sn or _foreign_only(t) or _re.search(r"\braws?\b", t, _re.I):
             continue
-        num = _own_title_number(t)
+        # 'Getter Robo G  Season 1 [H264]': all of it, counted from 1 (BakaBT's titles get a 'Season 1' from Prowlarr)
+        num = (1, max(by_no or [0])) if r.get("fullSeason") and _re.search(r"\bSeason 1\b(?!\d)", t, _re.I) else _own_title_number(t)
         if not num or num[1] not in by_no or int(r.get("size") or 0) < 40e6 * (num[1] - num[0] + 1) or int(r.get("size") or 0) / 1e9 > max_gb:
             continue
         rej = [x for x in _reasons(r, pack=True) if not _re.search(r"episode wasn't requested|wrong season|unknown|unable to identify|not wanted in|existing file|smaller than minimum", x or "", _re.I)]
