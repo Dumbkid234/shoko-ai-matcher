@@ -1525,6 +1525,26 @@ def _misnumbered_groups(paths):
 _RE_S00 = _re.compile(r"\bS00E\d{1,3}\b|\b(?:special|OVA|OAD|ONA|movie|film|recap|picture\s+drama)\b", _re.I)
 
 
+def _numbered_elsewhere(t, ep):
+    """It carries an episode number that is neither 1, the special's own, nor in its title: 'Saiki Kusuo no Sainan - Shidou
+    Hen - 06' is episode 6 of the 2019 series, not the special 'Saiki Kusuo no Sainan ONA' of 2013. -> bool"""
+    n = parser.parse_anime_filename(t or "").get("episode")
+    if not n or _RE_S00.search(_re.sub(r"(?i)\b(?!S00E)\w+", " ", t or "")):
+        return False
+    words = audit._title_tokens(ep.get("title") or "")
+    if len(words) >= 3 and words <= audit._title_tokens(_re.sub(r"\[[^\]]*\]", " ", t)):
+        return False   # the whole title is there: 'Gurren Lagann 06 - There are Some Things I Just Have to See!!'
+    return int(n) not in {1, int(ep.get("episodeNumber") or 0)} | {int(x) for x in _re.findall(r"\d+", ep.get("title") or "")}
+
+
+def _titled_as_another(t, ep, specials, show_title):
+    """Its number says this special and its title says another one: 'One-Punch.Man.S00E03.The.Overly-Complicated.Ninja' went
+    to special 3 and to special 4, whose title it is. Numbers differ between lists, the title counts. -> bool"""
+    named = bool(parser.norm_title(show_title)) and parser.norm_title(show_title) in parser.norm_title(t)
+    return not _special_match(t, ep, named, show_title) and any(
+        _special_match(t, sp, named, show_title) for sp in specials if int(sp.get("id") or 0) != int(ep.get("id") or 0))
+
+
 def _special_release_ok(t, ep, specials, show_title):
     """Sonarr's mapping of a release onto a special (S00) is trusted only when the release says it is one (S00E10,
     'OVA', 'Special', 'Movie') or names this special by its title: '[Exiled-Destiny].Hell.Girl.Three.Vessels.Ep10'
@@ -1679,13 +1699,13 @@ def hunt_sonarr(budget, now, report):
                 # specials: by their own numbering (S00E03, an S00 pack) or by their title. A release whose title
                 # matches more than one special of the series is a pack or ambiguous: Sonarr must map it itself.
                 show_titles = [title] + [a.get("title") for a in series.get("alternateTitles") or []]
-                by_title = {id(r) for r in usable if _special_match(r["title"], ep, id(r) in mine_ids, title) and not _only_the_show(r["title"], ep, show_titles)
+                by_title = {id(r) for r in usable if _special_match(r["title"], ep, id(r) in mine_ids, title) and not _numbered_elsewhere(r["title"], ep) and not _only_the_show(r["title"], ep, show_titles)
                             and sum(1 for sp in specials if _special_match(r["title"], sp, id(r) in mine_ids, title)) == 1}
                 # by numbering (S00E06) only when the release is named for this show itself: '[hchcsen].Mobile.Suit.
                 # Gundam-san.S00E06' is Gundam-san's special 6, not Mobile Suit Gundam's 'The Impression of First Gundam'
                 # never by an absolute number alone: TVDB gives Iron-Blooded Orphans' 83-minute 'Urdr-Hunt' special the
                 # absolute number 26, and '[HorribleSubs] ... Iron-Blooded Orphans - 26' (season 2 episode 1) was sent for it
-                pool = ([r for r in mine if _covers(r["title"], ep) and id(r) not in other_show and _names_exactly(r["title"], tgt)
+                pool = ([r for r in mine if _covers(r["title"], ep) and not _titled_as_another(r["title"], ep, specials, title) and id(r) not in other_show and _names_exactly(r["title"], tgt)
                          and _special_release_ok(r["title"], ep, specials, title)]
                         + [r for r in usable if id(r) in by_title])
             else:
