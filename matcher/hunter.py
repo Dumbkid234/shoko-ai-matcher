@@ -3125,6 +3125,12 @@ def run(force=False):
                 time.sleep(30)   # Sonarr moves them in; nothing it just got is searched for
         except Exception as ex:
             report["errors"].append(f"Files already on disk: {str(ex)[:120]}")
+    if config.ANIME_SONARR_URL and not config.HUNT_DRY_RUN:
+        config.set_state(progress="Release Hunter: missing specials you already have...")
+        try:
+            report["owned_specials"] = len(ova.mark_owned(now))
+        except Exception as ex:
+            report["errors"].append(f"Specials you already have: {str(ex)[:120]}")
     config.set_state(progress="Release Hunter: looking for missing episodes...")
     if config.ANIME_SONARR_URL:
         try:

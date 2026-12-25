@@ -248,7 +248,7 @@ def sent_name(rel, show, sps):
     return f"[{g.group(1) if g else 'Hunter'}] {show} - S00" + "".join(f"E{n:02d}" for n in sorted(sps)) + f" [{src} {res}]"
 
 
-def _mark_owned(ser, aid, eps, log, now):
+def _mark_owned(ser, where, eps, log, now):
     from . import hunter
     ids = [int(e["id"]) for e in eps]
     if hunter.partly_monitored(ser):
@@ -256,7 +256,63 @@ def _mark_owned(ser, aid, eps, log, now):
     http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ids, "monitored": False}, timeout=30)
     for e in eps:
         log(f"sonarr:ep:{e['id']}", f"{ser.get('title')} S00E{int(e['episodeNumber']):02d}", now, None, "already in your library under its own name", miss=False)
-    config.diag_log("SPECIALS", f"'{ser.get('title')}' specials {', '.join(str(e['episodeNumber']) for e in eps)}: already in your library under their own name (AniDB {aid}); no longer looked for")
+    config.diag_log("SPECIALS", f"'{ser.get('title')}' specials {', '.join(str(e['episodeNumber']) for e in eps)}: already in your library ({where}); no longer looked for")
+
+
+# another cut has scenes of its own: a variant you want, never 'the same episode'
+_VARIANT = re.compile(r"\b(?:extended|uncut|uncensored|unrated|director|special (?:edition|version)|version|edition|cut|remaster(?:ed)?|recap)\b", re.I)
+
+
+def same_regular(ep, eps, shows=()):
+    """TheTVDB lists some episodes twice: 'Hellsing Ultimate VI' is a special of Hellsing and, as 'Hellsing VI', an episode of
+    Hellsing Ultimate. Out on the same day, every word of the regular title in the special's, and nothing more in it than words
+    of the shows' names. -> the regular episode with a file, or None"""
+    split = lambda t: set(parser.norm_title(t or "").split())
+    day, words, names_ = str(ep.get("airDate") or ""), split(ep.get("title")), set().union(*[split(x) for x in shows])
+    if not day or _VARIANT.search(ep.get("title") or ""):
+        return None
+    hit = [e for e in eps if int(e.get("seasonNumber") or 0) > 0 and str(e.get("airDate") or "") == day
+           and len(split(e.get("title"))) >= 2 and split(e.get("title")) <= words and words - split(e.get("title")) <= names_]
+    return hit[0] if len(hit) == 1 and hit[0].get("hasFile") else None
+
+
+def mark_owned(now, dry=False):
+    """Before anything is searched: missing specials you have already, as a regular episode or under their own anime's name.
+    They were downloaded, removed as duplicates and downloaded again. -> [(show, special, what it is)]"""
+    from . import hunter
+    wanted = [(k, e) for k, e in hunter._sonarr_wanted() if k == "missing" and int(e.get("seasonNumber") or 0) == 0 and e.get("monitored")]
+    out, series = [], {}
+    def show(sid):
+        if sid not in series:
+            series[sid] = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or {}
+        return series[sid]
+    by_show, gone = {}, set()
+    for _, e in wanted:
+        by_show.setdefault(int(e["seriesId"]), []).append(e)
+    everything = http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []
+    first = lambda t: (parser.norm_title(t or "").split() or [""])[0]
+    of = lambda i: config.ttl_cached(f"ova_eps:{i}", 900, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={i}", timeout=60) or [])
+    for sid, sps in by_show.items():
+        me = next((x for x in everything if int(x["id"]) == sid), {})
+        kin = [me] + [x for x in everything if int(x["id"]) != sid and len(first(x.get("title"))) >= 4 and first(x.get("title")) == first(me.get("title"))][:8]
+        twice = []
+        for e in sps:
+            r = next((r for x in kin for r in [same_regular(e, of(int(x["id"])), (me.get("title"), x.get("title")))] if r), None)
+            if r:
+                twice.append((e, r))
+        if twice and not hunter.partly_monitored(show(sid)):
+            gone |= {int(e["id"]) for e, _ in twice}
+            out += [(show(sid).get("title"), int(e["episodeNumber"]), f"S{int(r['seasonNumber']):02d}E{int(r['episodeNumber']):02d}") for e, r in twice]
+            if not dry:
+                _mark_owned(show(sid), "the same episode in a season", [e for e, _ in twice], hunter._log, now)
+    for (aid, sid), eps in entries(wanted, now).items():
+        have = config.ttl_cached(f"ova_held:{aid}", 3 * 3600, lambda a=aid: held(a))
+        mine = [e for n, e in eps.items() if n in have and int(e["id"]) not in gone and not _VARIANT.search(e.get("title") or "")]
+        if mine and not hunter.partly_monitored(show(sid)):
+            out += [(show(sid).get("title"), int(e["episodeNumber"]), f"AniDB {aid}") for e in mine]
+            if not dry:
+                _mark_owned(show(sid), f"AniDB {aid}", mine, hunter._log, now)
+    return out
 
 
 def fill(now, report, dry=False):
@@ -276,10 +332,10 @@ def fill(now, report, dry=False):
         eps, key = todo[(aid, sid)], f"sonarr:ova:{aid}"
         ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or {}
         have = held(aid)
-        own_already = [e for n, e in eps.items() if n in have]
+        own_already = [e for n, e in eps.items() if n in have and not _VARIANT.search(e.get("title") or "")]
         if own_already:
             if not dry:
-                _mark_owned(ser, aid, own_already, hunter._log, now)
+                _mark_owned(ser, f"AniDB {aid}", own_already, hunter._log, now)
             out.append((ser.get("title"), aid, f"owned: {sorted(n for n in eps if n in have)}"))
             eps = {n: e for n, e in eps.items() if n not in have}
         if not eps or hunter._language_gated("sonarr", ser.get("qualityProfileId")):
