@@ -3132,6 +3132,10 @@ def run(force=False):
     def owned():
         report["owned_specials"] = len(ova.mark_owned(now))
 
+    def freeleech():
+        from . import freeleech as fl
+        report["freeleech"] = fl.run(now)
+
     def shows():
         left["searches"] = max(0, hunt_sonarr(budget - movies, now, report)) + movies
 
@@ -3149,6 +3153,7 @@ def run(force=False):
     for name, doing, wanted, step in (
             ("Files already on disk", "missing episodes that are already in your folders", sonarr, on_disk),
             ("Specials you already have", "missing specials you already have", sonarr and not config.HUNT_DRY_RUN, owned),
+            ("Freeleech", "asking trackers that are freeleech now", sonarr and not config.HUNT_DRY_RUN, freeleech),
             ("Sonarr", "looking for missing episodes", sonarr, shows),
             ("Any version", "any version for missing seasons nothing in your profile fills", sonarr, lambda: fill_missing(now, report)),
             ("Specials under their own names", "specials under their own names", sonarr, lambda: ova.fill(now, report)),
