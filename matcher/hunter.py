@@ -19,7 +19,7 @@ import re as _re
 import time
 import urllib.parse
 
-from . import audit, clients, config, db, http_pool, llm_agent, mappings, parser, telemetry
+from . import audit, clients, config, db, http_pool, llm_agent, mappings, ova, parser, telemetry
 
 SEARCH_BUDGET = 120           # Prowlarr searches per run (each one queries every enabled indexer)
 MOVIE_SHARE = 0.25            # of them kept for Radarr: with 2,000 episodes missing the shows used all of them every run,
@@ -276,6 +276,19 @@ def _fallback_score(rej, res):
     sc = res.get("customFormatScore")
     sc = int(sc) if isinstance(sc, (int, float)) else min(scores)
     return sc if sc >= 0 else None
+
+
+def _only_score_or_quality(rej, res):
+    """Refused for nothing but the minimum score (not below 0: no raws, AV1 or other penalised formats) or a quality the
+    profile doesn't list ('Unknown', DVD). -> bool"""
+    score = (res or {}).get("customFormatScore")
+    if not rej or (isinstance(score, (int, float)) and score < 0):
+        return False
+    for r in rej:
+        m = _RE_CF_MIN.search(r or "")
+        if not (m and int(m.group(1)) >= 0) and not _re.search(r"^\S.{0,40} is not wanted in profile$", r or "", _re.I):
+            return False
+    return True
 
 
 _GATED = {}
@@ -1611,9 +1624,12 @@ def hunt_sonarr(budget, now, report):
             except Exception as ex:
                 report["errors"].append(f"Prowlarr search '{qn}': {str(ex)[:80]}")
         # specials are released under their own title: search a few of them by it
-        n_sp = 0
-        for kind, ep in eps:
-            if ep.get("seasonNumber") == 0 and kind == "missing" and len(_special_words(ep, title)) >= 2 and n_sp < SPECIAL_QUERIES and budget > 0:
+        n_sp, left_out = 0, set()
+        for kind, ep in sorted(eps, key=lambda x: _turn(f"sonarr:ep:{x[1]['id']}")):
+            if ep.get("seasonNumber") == 0 and kind == "missing" and len(_special_words(ep, title)) >= 2:
+                if n_sp >= SPECIAL_QUERIES or budget <= 0:
+                    left_out.add(int(ep["id"]))   # its turn comes next run: it is not marked as looked for
+                    continue
                 n_sp += 1
                 budget -= 1
                 qn = _special_query(ep.get("title"))
@@ -1680,7 +1696,7 @@ def hunt_sonarr(budget, now, report):
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
                            key=lambda r: _rank(r, seadex), reverse=True)
             pushed, why, sent_title = None, "nothing found on your indexers", ""
-            tries, fallback = 0, []
+            tries, fallback, any_ver = 0, [], []
             if len(report["sent"]) >= MAX_PUSHES:
                 break
             if special and _special_in_radarr(ep, title):
@@ -1733,7 +1749,25 @@ def hunt_sonarr(budget, now, report):
                 fs = _fallback_score(rej, res)
                 if fs is not None:
                     fallback.append((fs, _rank(r, seadex), send, r, res))
+                if special and _only_score_or_quality(rej, res) and not _foreign_only(r["title"]):
+                    any_ver.append((_rank(r, seadex), send, r))
             old_enough = str(ep.get("airDateUtc") or "9") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - FALLBACK_AFTER_DAYS * _DAY))
+            if (any_ver and not pushed and kind == "missing" and old_enough and not config.HUNT_DRY_RUN
+                    and db.get_setting("hunt_fallback", "true").lower() == "true" and not _language_gated("sonarr", series.get("qualityProfileId"))):
+                # the right special, refused only for a score of 0 against your minimum of 100: any version is better than
+                # none ('Princess Principal: Crown Handler Chapter 4' was refused like that on every search)
+                _, send, r = max(any_ver, key=lambda x: x[0])
+                try:
+                    with ova.any_version(dict(series, id=sid)):
+                        ok, rej, _ = _push("sonarr", send, {"tvdbId": series.get("tvdbId")})
+                except Exception as ex:
+                    ok, rej = False, [str(ex)[:80]]
+                if ok:
+                    sent_title = send["title"]
+                    pushed = sent_title + (f"  (released as: {r['title']})" if send is not r else "")
+                    why = "below your minimum score, taken because nothing better exists"
+                else:
+                    why = "Sonarr rejected: " + "; ".join(rej)[:200]
             if (not pushed and kind == "missing" and old_enough and report["fallback_left"] > 0 and not config.HUNT_DRY_RUN
                     and db.get_setting("hunt_fallback", "true").lower() == "true"
                     and not _language_gated("sonarr", series.get("qualityProfileId"))):
@@ -1779,6 +1813,8 @@ def hunt_sonarr(budget, now, report):
                 if got:
                     sent_title, pushed = got, got
                     why = "a special Sonarr couldn't number, found by its own title and grabbed onto this episode"
+            if special and not pushed and not cands and int(ep["id"]) in left_out:
+                why = "deferred: the show's other specials were searched first"
             if cands and not tries and not pushed:
                 why = f"{len(cands)} release(s) found, but Sonarr maps none of them to this episode"
             if config.HUNT_DRY_RUN and not pushed:
@@ -1788,7 +1824,7 @@ def hunt_sonarr(budget, now, report):
                     "sample_unnamed": [r.get("title") for r in results if r not in mine][:4],
                     "abs": ep.get("absoluteEpisodeNumber"), "season": ep.get("seasonNumber"), "episode": ep.get("episodeNumber"),
                     "ep_title": ep.get("title")})
-            _log(key, label, now, pushed, why)
+            _log(key, label, now, pushed, why, miss=not why.startswith("deferred:"))
             (report["sent"] if pushed else report["missed"]).append(f"{label}: {pushed or why}")
             if pushed:
                 # a season pack may cover the other wanted episodes too: don't push them again this run
@@ -2681,6 +2717,13 @@ def _season_size(series_id, season):
     return sum(1 for e in eps if e.get("seasonNumber") == season)
 
 
+def _turn(key):
+    """Whose turn it is among one show's specials: those left out last time first, then the longest waiting."""
+    with db.db_conn() as c:
+        r = c.execute("SELECT last_hunt, result FROM hunt_log WHERE item_key=?", (key,)).fetchone()
+    return (0 if not r or str(r["result"] or "").startswith("deferred:") else 1, int(r["last_hunt"] or 0) if r else 0)
+
+
 def _last_hunt(key):
     with db.db_conn() as c:
         r = c.execute("SELECT last_hunt FROM hunt_log WHERE item_key=?", (key,)).fetchone()
@@ -3075,6 +3118,11 @@ def run(force=False):
             fill_missing(now, report)
         except Exception as ex:
             report["errors"].append(f"Any version: {str(ex)[:120]}")
+        config.set_state(progress="Release Hunter: specials under their own names...")
+        try:
+            ova.fill(now, report)
+        except Exception as ex:
+            report["errors"].append(f"Specials under their own names: {str(ex)[:120]}")
         config.set_state(progress="Release Hunter: episodes only Prowlarr finds...")
         try:
             direct_fill(now, report)
@@ -3756,6 +3804,8 @@ def import_blocked_regular():
     done, claimed, claimed_by, series_cache = 0, set(), set(), {}
     for dl, rows in by_dl.items():
         r0 = rows[0]
+        if ova.grab_for(r0.get("title")):
+            continue   # imported by its number in the special's own anime (ova.import_grabs)
         msgs0 = " ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
         short = _sample_on_short(msgs0, r0.get("seriesId"))
         if (any(r.get("trackedDownloadState") not in (("importBlocked", "importPending") if short else ("importBlocked",)) for r in rows)
@@ -4465,6 +4515,8 @@ def fix_blocked_imports():
             continue
         handled.add(dl)
         title = x.get("title") or ""
+        if ova.grab_for(title):
+            continue   # imported by its number in the special's own anime (ova.import_grabs)
         want = parser.norm_title(title)
         # Sonarr tidies the title it shows (':' becomes ' -'), so compare normalised names
         ep_keys = {r["item_key"] for r in pushed if parser.norm_title((r["pushed_title"] or "").split("  (released as:")[0]) == want}

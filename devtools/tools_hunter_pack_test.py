@@ -150,4 +150,28 @@ check("packs of a stretch", sorted(x for _, i in _pp for x in i), [1, 2, 7, 8, 9
 check("a bare range is the first season", [bool(hunter._part_packs([_r(t, size=5e9)], sn, {n: {"id": n} for n in range(1, 40)}, _sr, {"title": "Getter Robo", "alt_titles": []}, (), set(), 100, lambda *a: True)) for t, sn in
       (("[Various Groups] Getter Robo 1 - 51", 1), ("[Various Groups] Getter Robo 1 - 51", 2), ("Getter Robo S02 1 - 39", 2))], [True, False, True])
 for _k, _v in _save.items(): setattr(hunter, _k, _v)
+# ---- v10.168: specials that are an anime of their own
+from matcher import ova
+_o = {"kimi ga nozomu eien next season", "el hazard the magnificent world", "magic knight rayearth ova", "seitokai yakuindomo bleep ova"}
+_o = {hunter.parser.norm_title(x) for x in _o}
+check("own-name numbers", [ova.numbers(t, _o, n, y) for t, n, y in (
+    ("[Lunar] Kimi ga Nozomu Eien Next Season - 03 [DVD][1A2B3C4D].mkv", 4, {2007}), ("[X] Kimi ga Nozomu Eien ~Next Season~ 01-04 (BD 1080p)", 4, {2007}),
+    ("El Hazard The Magnificent World S01E05 1080p BluRay x264-GRP", 7, {1995}), ("[A] El Hazard: The Magnificent World (1995) [Batch]", 7, {1995}),
+    ("El Hazard The Magnificent World S02E05 1080p", 7, {1995}), ("[A] El Hazard - The Magnificent World 01-13 [DVD]", 7, {1995}),
+    ("[A] Magic Knight Rayearth - 02 [DVD]", 3, {1997}), ("[A] Magic Knight Rayearth OVA - 02 [DVD]", 3, {1997}), ("Kimi ga Nozomu Eien - 03", 4, {2007}),
+    ("Kimi ga Nozomu Eien Next Season OVA 2 [480p]", 4, {2007}), ("El Hazard The Magnificent World (2020) - 02", 7, {1995}))],
+    [(3, 3), (1, 4), (5, 5), (1, 7), None, None, None, (2, 2), None, (2, 2), None])
+_v = lambda *n: [{"path": "/d/" + x, "size": 400e6} for x in n]
+_gr = {"total": 4, "episodes": {1: 11, 3: 13}}
+check("own-name files", [[i for _, i in ova.plan(_v(*f), g, _o)] for f, g in (
+    ([f"[L] Kimi ga Nozomu Eien Next Season - 0{n} [DVD].mkv" for n in (1, 2, 3, 4)] + ["[L] Kimi ga Nozomu Eien - NCOP1.mkv"], _gr),
+    (["Next Season.mkv"], _gr), (["a.mkv", "b.mkv"], _gr), (["x9f.mkv"], {"total": 1, "episodes": {1: 9}}), (["Show E01.mkv", "Show 1.mkv"], _gr))], [[11, 13], [], [], [9], []])
+_q = lambda t, **k: dict({"title": t, "size": 1.6e9, "protocol": "usenet", "downloadUrl": "x"}, **k)
+_pk = lambda *r: [(x["title"][:14], n) for x, n in ova.pick(list(r), _o, 4, {1, 2, 3}, 25, {2007}, lambda t: False)]
+check("own-name pack before singles", _pk(_q("[S] Kimi ga Nozomu Eien Next Season - 01 [480p]", size=3e8), _q("[P] Kimi ga Nozomu Eien Next Season 01-04 [480p]")), [("[P] Kimi ga No", [1, 2, 3])])
+check("own-name single file is no pack", _pk(_q("[S] Kimi ga Nozomu Eien Next Season [1080p]"), _q("Kimi ga Nozomu Eien Next Season [1A2B3C4D].mkv")), [])
+check("sent name", ova.sent_name("[Lunar] Kimi ga Nozomu Eien 1-4 (BDRip 720p)", "Rumbling Hearts", [4, 3]), "[Lunar] Rumbling Hearts - S00E03E04 [BDRip 720p]")
+check("only score or quality", [hunter._only_score_or_quality(x, {"customFormatScore": s}) for x, s in (
+    (["Custom Formats  have score 0 below Series profile minimum 100", "Unknown is not wanted in profile"], 0), (["Custom Formats AV1 have score -10000 below Series profile minimum 100"], -10000),
+    (["Custom Formats  have score 0 below Series profile minimum 100", "Release is blocklisted"], 0), (["English is not wanted in profile language list here and more words than a quality name has"], 0), ([], 0))], [True, False, False, False, False])
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")

@@ -1,0 +1,379 @@
+"""Specials that are an anime of their own on AniDB. TheTVDB files the 'El-Hazard: The Magnificent World' OVA as specials 5-11
+of another show, called 'Seventh Night: The World of Endless Adventure'; releases carry the OVA's own name and count from 1.
+So each such entry is searched by its own titles, taken as a pack or one by one, and its files go to the specials they are."""
+import contextlib
+import json
+import os
+import re
+import time
+import urllib.parse
+
+from . import config, db, http_pool, parser
+
+ENTRIES_PER_RUN = 40     # AniDB entries searched per run
+PUSHES_PER_RUN = 25
+TITLES_PER_ENTRY = 2     # names searched per entry
+WAIT_DAYS = 14           # out this long before any version is taken
+_KIND = re.compile(r"\b(?:ovas?|oads?|onas?|specials?|sp|movie|the movie)\b", re.I)
+_PACK = re.compile(r"\b(?:complete|batch|collection|box|pack|series|ovas|all episodes|episodes)\b", re.I)
+_LATIN = re.compile(r"^[\x20-\x7e\u00c0-\u024f\u2010-\u2027\u00b7~]+$")
+
+
+def _table(c):
+    c.execute("CREATE TABLE IF NOT EXISTS ova_grabs (name TEXT PRIMARY KEY, anidb_id INTEGER, series_id INTEGER, episodes TEXT, total INTEGER, at INTEGER)")
+
+
+def grab_for(title):
+    """What a download was sent for by this module, or None. -> {anidb_id, series_id, episodes: {number: Sonarr episode id}, total}"""
+    try:
+        with db.db_conn() as c:
+            _table(c)
+            r = c.execute("SELECT * FROM ova_grabs WHERE name=?", (parser.norm_title(title or ""),)).fetchone()
+    except Exception:
+        return None
+    return dict(r, episodes={int(k): int(v) for k, v in json.loads(r["episodes"]).items()}) if r else None
+
+
+def entries(wanted, now):
+    """The missing specials by AniDB entry. -> {(entry, series id): {number in the entry: Sonarr episode}}"""
+    from . import mappings
+    mappings.MAPPINGS.refresh_if_needed()
+    out, old = {}, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - WAIT_DAYS * 86400))
+    for kind, e in wanted:
+        if kind != "missing" or int(e.get("seasonNumber") or 0) or not e.get("monitored") or not "" < str(e.get("airDateUtc") or "") <= old:
+            continue
+        hits = mappings.MAPPINGS.resolve_episode(tvdb_id=(e.get("series") or {}).get("tvdbId"), season=0, episode=int(e["episodeNumber"]), media_type="show") or []
+        if len(hits) == 1 and hits[0][1] == "Episode" and len(hits[0][2]) == 1:
+            out.setdefault((int(hits[0][0]), int(e["seriesId"])), {})[int(hits[0][2][0])] = e
+    return out
+
+
+def held(aid):
+    """Numbers of the entry's episodes that have a file on disk, in any app's folder"""
+    try:
+        sid = int(http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}/Series", timeout=20)["IDs"]["ID"])
+        eps = http_pool.shoko_req("GET", f"/api/v3/Series/{sid}/Episode?pageSize=0&includeMissing=true&includeDataFrom=AniDB&includeFiles=true", timeout=60).get("List") or []
+    except Exception:
+        return set()
+    out = set()
+    for y in eps:
+        a = y.get("AniDB") or {}
+        if a.get("Type") in ("Episode", "Normal") and any(l.get("IsAccessible") for f in y.get("Files") or [] for l in f.get("Locations") or []):
+            out.add(int(a.get("EpisodeNumber") or 0))
+    return out
+
+
+def names(aid):
+    """-> (the entry from the offline database or {}, its titles in Latin letters, main one first)"""
+    from . import animedb
+    e = animedb.by_id(anidb_id=aid) or {}
+    found = [e.get("title") or ""] + list(e.get("synonyms") or [])
+    try:
+        a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}", timeout=15) or {}
+        e.setdefault("episodes", a.get("EpisodeCount"))
+        ts = [t for t in a.get("Titles") or [] if t.get("Language") in ("x-jat", "en")]
+        found = [a.get("Title") or ""] + [t["Name"] for t in ts if t.get("Type") in ("Main", "Official")] + found + [t["Name"] for t in ts]
+    except Exception:
+        pass
+    seen, out = set(), []
+    for t in found:
+        n = parser.norm_title(t)
+        if t and _LATIN.match(t) and n and n not in seen:
+            seen.add(n)
+            out.append(t)
+    return e, out
+
+
+def own_names(aid, titles, show_names):
+    """The normalised titles nothing else has: not the show's own name, no other anime's title or synonym ('Future Diary' is
+    the OVA's title and the TV show's), and long enough to mean something. -> set"""
+    from . import animedb
+    show = {parser.norm_title(re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in show_names}
+    out = set()
+    for t in titles:
+        n = parser.norm_title(t)
+        if n in show or len(n) < 8 or len(n.split()) < 2:
+            continue
+        if any(int(h.get("anidb_id") or 0) != int(aid) for h in animedb.lookup_title(t, limit=8)):
+            continue
+        out.add(n)
+    return out
+
+
+def _name_of(t):
+    """The name in front of numbers and tags, normalised"""
+    from . import hunter
+    flat = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", str(t or "")).replace("_", " ")
+    flat = re.sub(r"\.(?:mkv|mp4|avi|ogm)\b.*$", "", flat, flags=re.I)
+    flat = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", flat)
+    flat = re.split(r"\b(?:S\d{1,2}(?:E\d+)?|\d{3,4}p|BD(?:Rip)?|Blu-?ray|DVD(?:Rip)?|WEB(?:-?DL|Rip)?|HDTV|x26[45]|HEVC)\b", flat, maxsplit=1, flags=re.I)[0]
+    rng = hunter._episode_range(flat)
+    if rng:
+        flat = re.split(r"(?<!\d)0*%d\s*(?:-|~|to)\s*0*%d(?!\d)" % rng, flat, maxsplit=1)[0]
+    flat = re.sub(r"\b(?:episodes?|ep|vol(?:ume)?|complete|batch|collection)\b\.?\s*$", " ", flat.strip(" -~"), flags=re.I)
+    return parser.norm_title(flat.strip(" -~"))
+
+
+def numbers(t, own, total, years=()):
+    """(first, last) episode of the entry a release holds, when its name is one of the entry's own; else None"""
+    from . import hunter
+    n = _name_of(t)
+    if any(all(abs(int(y) - z) > 1 for z in years) for y in hunter._RE_YEAR.findall(re.sub(r"\b\d{3,4}x\d{3,4}\b", " ", t or ""))) and years:
+        return None
+    m = re.search(r"\bS(\d{1,2})(?:E(\d+))?\b", t or "", re.I)
+    if m and int(m.group(1)) > 1:
+        return None
+    forms = [(n, None)]
+    k = re.match(r"^(.*\S)\s+(?:ep(?:isode)? ?)?0*(\d{1,3})(?: ?v\d)?$", n)
+    if k:
+        forms.append((k.group(1), int(k.group(2))))
+    for name, no in forms:
+        bare = re.sub(r"\s+", " ", _KIND.sub(" ", name)).strip()
+        if name not in own and bare not in own:
+            continue
+        flat = re.sub(r"\[[^\]]*\]", " ", t or "")
+        rng = hunter._episode_range(flat)
+        if rng:
+            return rng if rng[1] <= total else None
+        if m and m.group(2):
+            no = int(m.group(2))
+        if no is not None:
+            return (no, no) if 0 < no <= total else None
+        return (1, total)
+    return None
+
+
+def pick(res, own, total, missing, minutes, years, skip):
+    """Releases for the missing numbers, the ones that fill most first. -> [(release, [numbers])]"""
+    from . import hunter
+    cands = []
+    for r in res:
+        t, size = r.get("title") or "", int(r.get("size") or 0)
+        if skip(t) or not (r.get("downloadUrl") or r.get("magnetUrl")) or not hunter._alive(r) or hunter._foreign_only(t) or hunter._not_a_video(t) or hunter._RE_BUNDLE.search(t):
+            continue
+        if re.search(r"\braws?\b|\bAV1\b", t, re.I) or hunter._RE_SUBS_ONLY.search(t):
+            continue
+        num = numbers(t, own, total, years)
+        if not num:
+            continue
+        if total > 1 and num == (1, total) and not hunter._episode_range(re.sub(r"\[[^\]]*\]", " ", t)) and not _PACK.search(t) and int(r.get("files") or 0) < total:
+            continue   # no number and nothing that says 'pack': Sonarr would put a single file on all of them
+        n = num[1] - num[0] + 1
+        if n > 1 and hunter._one_file(t) or size < 2.5e6 * minutes * n or size / 1e9 > hunter.MAX_GB_PER_MIN * minutes * n:
+            continue   # a whole-entry name on one episode's size is one unnumbered episode: nobody knows which
+        res_ = re.search(r"(2160|1080|720|576|480)p", t)
+        cands.append((r, num, (r.get("protocol") == "usenet" or int(r.get("seeders") or 0) >= 3, bool(hunter._RE_DUAL.search(t)),
+                               min(int(res_.group(1)), 1080) if res_ else 480, int(r.get("seeders") or 0))))
+    out, left = [], set(missing)
+    while cands and left:
+        best = max(cands, key=lambda c: (len(left & set(range(c[1][0], c[1][1] + 1))),) + c[2])
+        cands.remove(best)
+        got = sorted(left & set(range(best[1][0], best[1][1] + 1)))
+        if not got:
+            break
+        out.append((best[0], got))
+        left -= set(got)
+    return out
+
+
+@contextlib.contextmanager
+def any_version(ser):
+    """The show on the helper quality profile (no minimum score) while something is sent, then back on its own"""
+    from . import hunter
+    sid, mine = int(ser["id"]), int(ser["qualityProfileId"])
+    helper = hunter._helper_profile(mine)
+    keep = json.loads(db.get_setting("profile_restore", "{}") or "{}")
+    if mine != helper:
+        db.set_setting("profile_restore", json.dumps(dict(keep, **{str(sid): mine})))
+    try:
+        if mine != helper:
+            http_pool.arr_req("sonarr", "PUT", "/api/v3/series/editor", payload={"seriesIds": [sid], "qualityProfileId": helper}, timeout=60)
+        yield
+    finally:
+        hunter.restore_profiles()
+
+
+def sent_name(rel, show, sps):
+    """A name Sonarr reads as exactly these specials"""
+    g = re.match(r"\s*\[([^\]]{2,40})\]", rel) or re.search(r"-([A-Za-z0-9]{2,20})(?:\.mkv)?\s*$", rel)
+    src = next((x for x in ("BDRip", "BluRay", "WEB-DL", "WEBRip", "HDTV", "DVD") if re.search(x.replace("-", ".?"), rel, re.I)), "BluRay" if re.search(r"\bBD\b", rel) else "DVD")
+    res = next(iter(re.findall(r"\b(\d{3,4}p)\b", rel)), "480p")
+    return f"[{g.group(1) if g else 'Hunter'}] {show} - S00" + "".join(f"E{n:02d}" for n in sorted(sps)) + f" [{src} {res}]"
+
+
+def _mark_owned(ser, aid, eps, log, now):
+    from . import hunter
+    ids = [int(e["id"]) for e in eps]
+    if hunter.partly_monitored(ser):
+        return
+    http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ids, "monitored": False}, timeout=30)
+    for e in eps:
+        log(f"sonarr:ep:{e['id']}", f"{ser.get('title')} S00E{int(e['episodeNumber']):02d}", now, None, "already in your library under its own name", miss=False)
+    config.diag_log("SPECIALS", f"'{ser.get('title')}' specials {', '.join(str(e['episodeNumber']) for e in eps)}: already in your library under their own name (AniDB {aid}); no longer looked for")
+
+
+def fill(now, report, dry=False):
+    """One round. -> [(show, entry title, {release: numbers} or reason)]"""
+    from . import hunter, mappings
+    if not dry and (db.get_setting("hunt_fill_any", "true").lower() != "true" or config.HUNT_DRY_RUN or not hunter.restore_profiles()):
+        return []
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000", timeout=60) or {}
+    queued = {int(x["episodeId"]) for x in q.get("records") or [] if x.get("episodeId")}
+    todo = {k: {n: e for n, e in v.items() if int(e["id"]) not in queued} for k, v in entries(hunter._sonarr_wanted(), now).items()}
+    order = sorted((k for k in todo if todo[k] and (dry or hunter._due(f"sonarr:ova:{k[0]}", now, missing=True))),
+                   key=lambda k: (hunter._last_hunt(f"sonarr:ova:{k[0]}"), -len(todo[k])))
+    out, searched, sent = [], 0, 0
+    for aid, sid in order:
+        if searched >= ENTRIES_PER_RUN or sent >= PUSHES_PER_RUN:
+            break
+        eps, key = todo[(aid, sid)], f"sonarr:ova:{aid}"
+        ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or {}
+        have = held(aid)
+        own_already = [e for n, e in eps.items() if n in have]
+        if own_already:
+            if not dry:
+                _mark_owned(ser, aid, own_already, hunter._log, now)
+            out.append((ser.get("title"), aid, f"owned: {sorted(n for n in eps if n in have)}"))
+            eps = {n: e for n, e in eps.items() if n not in have}
+        if not eps or hunter._language_gated("sonarr", ser.get("qualityProfileId")):
+            continue
+        entry, titles = names(aid)
+        if str(entry.get("type") or "").upper() == "MOVIE" and config.ANIME_RADARR_URL:
+            continue   # films go to Radarr (route_film)
+        label = f"{ser.get('title')}: {titles[0] if titles else aid}"
+        show_names = [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or [] if a.get("seasonNumber") in (None, -1)]
+        own = own_names(aid, titles, show_names)
+        ask = [t for t in titles if parser.norm_title(t) in own][:TITLES_PER_ENTRY]
+        if not ask:
+            if not dry:
+                hunter._log(key, label, now, None, "no name of its own")
+            out.append((ser.get("title"), aid, "no name of its own"))
+            continue
+        searched += 1
+        res = {}
+        try:
+            for t in ask:
+                for r in hunter._prowlarr_search(re.sub(r"\s+", " ", re.sub(r"[^\w\s'&-]", " ", t)).strip()):
+                    res.setdefault(r.get("title") or "", r)
+        except Exception as ex:
+            report["errors"].append(f"{label}: {str(ex)[:80]}")
+            continue
+        used, failed = hunter._imported_titles(sid), hunter._Names()
+        for e in eps.values():
+            failed |= hunter._sent_and_failed(f"sonarr:ep:{e['id']}")
+        failed = hunter._Names(failed)
+        failed.families = hunter.raw_families()
+        total = max([int(entry.get("episodes") or 0)] + list(eps))
+        minutes = max([int(e.get("runtime") or 0) for e in eps.values()] + [int(entry.get("episode_minutes") or 0)]) or 24
+        years = {int(str(e.get("airDate") or "0")[:4] or 0) for e in eps.values()} | {int(entry.get("year") or 0)}
+        skip = lambda t: t in failed or hunter._norm_rel(t) in used or any("crc:" + m.upper() in used for m in hunter._RE_CRC.findall(t))
+        picks = pick(list(res.values()), own, total, set(eps), minutes, years - {0}, skip)
+        done, why = {}, ""
+        if picks and not dry:
+            with any_version(ser):
+                for r, nums in picks:
+                    if sent >= PUSHES_PER_RUN:
+                        break
+                    name = sent_name(r["title"], re.sub(r"\s*\(\d{4}\)\s*$", "", ser["title"]), [int(eps[n]["episodeNumber"]) for n in nums])
+                    ids = [int(eps[n]["id"]) for n in nums]
+                    if not hunter._sonarr_maps_to(name, sid, ids):
+                        name = sent_name(r["title"], ser["title"], [int(eps[n]["episodeNumber"]) for n in nums])
+                        if not hunter._sonarr_maps_to(name, sid, ids):
+                            why = "Sonarr can't read the show's name"
+                            continue
+                    with db.db_conn() as c:   # noted before it is sent: the import needs it
+                        _table(c)
+                        c.execute("INSERT OR REPLACE INTO ova_grabs VALUES (?,?,?,?,?,?)",
+                                  (parser.norm_title(name), aid, sid, json.dumps({n: int(eps[n]["id"]) for n in nums}), total, now))
+                    ok, rej, _ = hunter._push("sonarr", dict(r, title=name), {"tvdbId": ser.get("tvdbId")})
+                    if not ok:
+                        why = why or "; ".join(rej)[:160]
+                        continue
+                    sent += 1
+                    done[r["title"]] = nums
+                    for n in nums:
+                        hunter._log(f"sonarr:ep:{eps[n]['id']}", f"{ser.get('title')} S00E{int(eps[n]['episodeNumber']):02d}", now,
+                                    f"{name}  (released as: {r['title']})", "found under its own name, any version")
+        if not dry:
+            hunter._log(key, label, now, None, f"{sum(map(len, done.values()))} special(s) found under their own name" if done else f"nothing usable among {len(res)} result(s)" + (f"; {why}" if why else ""), miss=not done)
+            (report["sent"] if done else report["missed"]).append(f"{label}: {sum(map(len, done.values()))} special(s)")
+        out.append((ser.get("title"), titles[0], done if not dry else {r["title"]: n for r, n in picks} or f"nothing among {len(res)}"))
+    return out
+
+
+def file_number(name, own, total):
+    """The entry's episode a file is: by its name's own number; the only one of a one-episode entry. -> int or None"""
+    stem = os.path.splitext(os.path.basename(name))[0]
+    flat = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", stem).replace("_", " ")
+    flat = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", flat)
+    m = re.search(r"\bS\d{1,2}E(\d{1,3})\b", flat, re.I) or re.search(r"\b(?:ep(?:isode)?|ova|oad|vol(?:ume)?|night|act)\.? ?#?0*(\d{1,3})\b", flat, re.I)
+    if m:
+        no = int(m.group(1))
+    else:
+        for n in sorted(own, key=len, reverse=True):   # digits in the title itself are no episode number
+            if parser.norm_title(flat).startswith(n):
+                flat = parser.norm_title(flat)[len(n):]
+                break
+        flat = re.sub(r"\b(?:x26[45]|h ?26[45]|\d{3,4}p|\d{3,4}x\d{3,4}|(?:8|10) ?bits?|(?:19|20)\d\d)\b", " ", flat, flags=re.I)
+        nums = {int(x) for x in re.findall(r"(?<!\w)0*(\d{1,3})(?:v\d)?(?!\w)", flat)}
+        if len(nums) != 1:
+            return 1 if total == 1 and not nums else None
+        no = nums.pop()
+    return no if 0 < no <= total else None
+
+
+def plan(items, grab, own):
+    """-> [(file, Sonarr episode id)], or [] when the files can't be told apart"""
+    from . import hunter
+    vids = [i for i in items if str(i.get("path") or "").lower().endswith(hunter._VIDEO) and int(i.get("size") or 0) > 30e6
+            and not hunter._RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(i["path"])))[0])]
+    if not vids:
+        return []
+    top = max(int(v["size"]) for v in vids)
+    if grab["total"] == 1 and len(grab["episodes"]) == 1 and sum(int(v["size"]) > 0.3 * top for v in vids) == 1:
+        return [(max(vids, key=lambda v: int(v["size"])), next(iter(grab["episodes"].values())))]
+    got = {}
+    for v in vids:
+        n = file_number(str(v["path"]), own, grab["total"])
+        if n is None and int(v["size"]) < 0.3 * top:
+            continue
+        if n is None or n in got:
+            return []
+        got[n] = v
+    return [(v, grab["episodes"][n]) for n, v in sorted(got.items()) if n in grab["episodes"]]
+
+
+def import_grabs():
+    """Finished downloads this module sent, file by file. -> downloads imported"""
+    from . import hunter
+    if not config.ANIME_SONARR_URL:
+        return 0
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000&includeEpisode=true&includeUnknownSeriesItems=true", timeout=60) or {}
+    done, seen = 0, set()
+    for x in q.get("records") or []:
+        dl = x.get("downloadId")
+        if not dl or dl in seen or not (x.get("trackedDownloadState") == "importBlocked" or (x.get("trackedDownloadState") == "importPending" and x.get("statusMessages"))):
+            continue
+        g = grab_for(x.get("title"))
+        if not g:
+            continue
+        seen.add(dl)
+        try:
+            items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(dl)}&seriesId={g['series_id']}&filterExistingFiles=false", timeout=60) or []
+        except Exception:
+            continue
+        ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{g['series_id']}", timeout=30) or {}
+        own = {parser.norm_title(t) for t in names(g["anidb_id"])[1]} | {parser.norm_title(ser.get("title") or "")}
+        files = []
+        for v, eid in plan(items, g, own):
+            if hunter._ep_has_file(eid):
+                continue
+            q_ = next((c for c in (v.get("quality"), x.get("quality"), hunter._quality_by_size(f"{v.get('path')} {x.get('title')}")) if ((c or {}).get("quality") or {}).get("id")), None)
+            if q_:
+                files.append({"path": v["path"], "seriesId": g["series_id"], "episodeIds": [eid], "quality": q_, "languages": v.get("languages") or x.get("languages") or [],
+                              "releaseGroup": v.get("releaseGroup") or "", "downloadId": dl, "indexerFlags": 0})
+        if files:
+            http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "auto", "files": files}, timeout=60)
+            config.diag_log("IMPORT", f"Imported {len(files)} special(s) of '{x.get('title')}' by their number in AniDB entry {g['anidb_id']}")
+            done += 1
+    return done
