@@ -675,6 +675,14 @@ check("own-title packs before singles", [len(_kp), _kp[0][1][0], len(_kp[0][1]),
 _kf = [{"path": f"/d/[Saiko]Kinnikuman Scramble for The Throne {n:02d}[x265].mkv", "size": 3e8, "episodes": [{"id": 100 + n}], "rejections": [{"reason": "Existing file"}]} for n in (5, 6)]
 check("own-title files", [hunter._number_own_title(_kf, {205: {"seasonNumber": 2, "episodeNumber": 5}, 206: {"seasonNumber": 2, "episodeNumber": 6}}, {"id": 1}), [v["episodes"][0]["id"] for v in _kf]], [True, [205, 206]])
 hunter._season_titles = _ost
+_mm, _sq = hunter.mappings.MAPPINGS, hunter.http_pool.shoko_req
+class _FM:
+    def refresh_if_needed(self): pass
+    def resolve_episode(self, tvdb_id=None, season=None, episode=None, media_type=None): return [({1: 1930, 2: 2090}[season], "Episode", [1], "x")]
+hunter.mappings.MAPPINGS = _FM()
+hunter.http_pool.shoko_req = lambda m, p, **k: {"Title": "Kinnikuman", "Titles": []} if "1930" in p else {"Title": "Kinnikuman: Scramble For The Throne", "Titles": [{"Name": "Kinnikuman"}, {"Name": "Muscle"}]}
+check("season titles from the mapping", hunter._season_titles({"tvdbId": 990848, "title": "Kinnikuman", "seasons": [{"seasonNumber": n} for n in (0, 1, 2)]}), {parser.norm_title("Kinnikuman: Scramble For The Throne"): 2})
+hunter.mappings.MAPPINGS, hunter.http_pool.shoko_req = _mm, _sq
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()

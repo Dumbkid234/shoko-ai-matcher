@@ -1354,7 +1354,8 @@ def _season_titles(ser):
             mappings.MAPPINGS.refresh_if_needed()
             entry = {}
             for sn in sorted({int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []} - {0}):
-                hit = {(int(h[0]), int(h[1])) for h in mappings.MAPPINGS.resolve_episode(tvdb_id=tvdb, season=sn, episode=1, media_type="show") or [] if h[1]}
+                hit = {(int(h[0]), int(h[2][0])) for h in mappings.MAPPINGS.resolve_episode(tvdb_id=tvdb, season=sn, episode=1, media_type="show") or []
+                       if h[1] == "Episode" and h[2]}
                 if len(hit) == 1:
                     entry[sn] = next(iter(hit))
             base = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]}
@@ -1368,7 +1369,8 @@ def _season_titles(ser):
             many = len({e[0] for e in entry.values()}) == len(entry)   # two seasons of one entry: its name says neither
             return {n: next(iter(v))[0] for n, v in names.items()
                     if many and len(v) == 1 and next(iter(v))[1] == 1 and next(iter(v))[0] != min(entry) and n not in base and len(n.split()) >= 2}
-        except Exception:
+        except Exception as ex:
+            print(f"[WARN] Season titles of '{ser.get('title')}': {str(ex)[:100]}")
             return {}
     return config.ttl_cached(f"season_titles:{tvdb}", 86400, _load)
 
