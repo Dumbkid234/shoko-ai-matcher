@@ -556,19 +556,66 @@ def keep_file(path, why=""):
         c.execute("INSERT OR REPLACE INTO kept_files VALUES (?,?,?)", (os.path.basename(path), why[:300], int(time.time())))
 
 
+def protected_show(tvdb_id):
+    """A show whose files are never replaced or removed (Gundam SEED and SEED Destiny: the 480i set beside the HD
+    remaster). The list is the setting 'protected_shows', TVDB ids. -> bool"""
+    try:
+        return int(tvdb_id or 0) in {int(x) for x in json.loads(db.get_setting("protected_shows", "[]") or "[]")}
+    except Exception:
+        return False
+
+
+def guard_delete(arr_type, arr_file_id):
+    """The last check before any automatic delete, whoever asks: raises when the file is on the keep list or belongs to a
+    protected show."""
+    if _is_kept(arr_type, arr_file_id):
+        raise RuntimeError(f"{arr_type} file #{arr_file_id} is on your keep list or its show is protected: not deleted")
+
+
+def shield_protected():
+    """Sonarr upgrades monitored episodes by itself from its feeds: in a protected show, episodes that have a file are not
+    monitored. -> episodes changed"""
+    n = 0
+    for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or [] if config.ANIME_SONARR_URL else []:
+        if protected_show(s.get("tvdbId")):
+            ids = [int(e["id"]) for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}", timeout=60) or [] if e.get("hasFile") and e.get("monitored")]
+            if ids:
+                http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ids, "monitored": False}, timeout=60)
+                n += len(ids)
+    return n
+
+
+def _close_kept_duplicates():
+    """'Two copies of one episode' is no finding when you chose to keep both."""
+    with db.db_conn() as c:
+        rows = [dict(r) for r in c.execute("SELECT audit_key, arr_type, arr_file_id FROM arr_audits WHERE status='open' AND stage='dup_same' AND arr_file_id IS NOT NULL")]
+    for r in rows:
+        if _is_kept(r["arr_type"], r["arr_file_id"]):
+            with db.db_conn() as c:
+                c.execute("UPDATE arr_audits SET status='alt_order', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (r["audit_key"],))
+
+
 def _is_kept(arr_type, arr_file_id):
     try:
         with db.db_conn() as c:
             names = {r[0] for r in c.execute("SELECT name FROM kept_files")}
     except Exception:
-        return False   # no such table: nothing was ever kept
-    if not names:
+        names = set()   # no such table: nothing was ever kept
+    shows = db.get_setting("protected_shows", "[]") not in ("", "[]", None)
+    if not names and not shows:
         return False
     try:
         f = http_pool.arr_req(arr_type, "GET", f"/api/v3/{'moviefile' if arr_type == 'radarr' else 'episodefile'}/{int(arr_file_id)}", timeout=30) or {}
     except Exception:
         return True    # can't tell which file it is: not deleted this time
-    return os.path.basename(f.get("path") or "") in names
+    if os.path.basename(f.get("path") or "") in names:
+        return True
+    if shows and arr_type == "sonarr" and f.get("seriesId"):
+        try:
+            return protected_show((http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(f['seriesId'])}", timeout=30) or {}).get("tvdbId"))
+        except Exception:
+            return True
+    return False
 
 
 def users_own_file(arr_type, arr_file_id):
@@ -664,6 +711,7 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
     if not arr_file_id:
         raise RuntimeError("No episodeFileId / movieFileId recorded on this audit row")
     fid = int(arr_file_id)
+    guard_delete(arr_type, fid)
     _record_delete(arr_type, fid, audit_key)
     ep_ids, parent_id, file_bn, was_monitored = [], None, "", []
     # Already gone (Auto-Guard, Sonarr or a person removed it since the plan was made): nothing to delete, close the alert
@@ -3034,6 +3082,11 @@ def auto_guard():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     _close_stale_tasks()
+    for step in (_close_kept_duplicates, shield_protected):
+        try:
+            step()
+        except Exception as ex:
+            print(f"[WARN] Arr Guard, {step.__name__}: {str(ex)[:120]}")
     try:
         from . import dupres as _dr
         _dr.shoko_release_pass()

@@ -149,6 +149,7 @@ def run():
             names = {rel.split("  (released as:")[0], *re.findall(r"\(released as: (.*)\)$", rel)}
             scene = f.get("sceneName") or ""
             hunter.learn_raw([scene] if scene else names)
+            audit.guard_delete(arr, f["id"])
             audit._record_delete(arr, f["id"], None, "a raw: " + why)
             http_pool.arr_req(arr, "DELETE", f"/api/v3/{'episodefile' if arr == 'sonarr' else 'moviefile'}/{int(f['id'])}", timeout=120)
             with db.db_conn() as c:
