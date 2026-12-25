@@ -120,7 +120,10 @@ def proof(cand, sig, entry, entries, own, covers):
         return ""
     if entry["tv"] and cand.get("show"):   # of the site's show, not of the whole franchise: Naruto and Shippuden are two shows there
         mine = [e["sid"] for e in entries if e["tv"] and cand["show"] in e["shows"]]
-        return "the show's, and this is its only TV entry" if mine == [entry["sid"]] else "" if entry["sid"] in mine else None
+        # Boruto has one stray season of TMDB's Naruto; the entry with season 1 and most of the seasons is that show
+        n = {e["sid"]: {x[1] for x in e["seasons"] if x[0] == f"tmdb:{cand['show']}" and x[1] > 0} for e in entries if e["sid"] in mine}
+        most = 1 in n.get(entry["sid"], ()) and all(len(v) * 2 <= len(n[entry["sid"]]) and 1 not in v for k, v in n.items() if k != entry["sid"])
+        return "the show's, and this is its only TV entry" if mine == [entry["sid"]] or most else "" if entry["sid"] in mine else None
     if entry["tv"] and sum(1 for e in entries if e["tv"]) == 1:
         return "the show's, and this is its only TV entry"
     return "" if entry["tv"] else None
