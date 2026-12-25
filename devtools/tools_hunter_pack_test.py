@@ -186,11 +186,11 @@ check("picture dramas beside the OVAs", [i for _, i in ova.plan(_v("Utawarerumon
 check("generic OAD number", [ova.numbers(t, {"one punch man ova", "road to hero"}, n, {2015}, {"one punch man ova"}) for t, n in (("[SallySubs].One.Punch.Man-OAD.1.[BD.1080p.FLAC].[36EB1847]", 1), ("[X] One Punch Man OVA [1080p]", 1), ("[X] Road to Hero - 01 [1080p]", 1), ("[X] One Punch Man OVA 2", 3))], [None, (1, 1), (1, 1), (2, 2)])
 check("generic names", ova.generic({"one punch man ova", "road to hero"}, ["One-Punch Man"]), {"one punch man ova"})
 _b = {hunter.parser.norm_title("Seitokai Yakuindomo Bleep")}
-check("counts on from the season", [[i for _, i in ova.plan(_v(*f), g, _b, b)] for f, g, b in (
+check("numbers beyond the entry", [[i for _, i in ova.plan(_v(*f), g, _b)] for f, g, _ in (
     ([f"Seitokai Yakuindomo Bleep - {n} (DVD 480p).mkv" for n in (14, 15, 16)], {"total": 1, "episodes": {1: 9}}, [13, 26]),
     ([f"Seitokai Yakuindomo Bleep - {n} (DVD 480p).mkv" for n in (15, 16)], {"total": 1, "episodes": {1: 9}}, [13, 26]),
     ([f"Noragami OAD - 0{n} [WEB].mkv" for n in (1, 2, 3, 4)], {"total": 2, "episodes": {1: 5, 2: 6}}, [12]),
-    (["Kuro Ouji OVA Part A.mkv", "Kuro Ouji OVA Part B.mkv"], {"total": 1, "episodes": {1: 9}}, [12]))], [[9], [], [5, 6], []])
+    (["Kuro Ouji OVA Part A.mkv", "Kuro Ouji OVA Part B.mkv"], {"total": 1, "episodes": {1: 9}}, [12]))], [[], [], [5, 6], []])
 from matcher import arrs, posters, config as _cfg
 check("sent names", [arrs.sent_names(x) for x in (arrs.pushed_as("A", "B (2001) [x]"), arrs.pushed_as("A", "A"), None)], [("A", "B (2001) [x]"), ("A", "A"), ("", "")])
 check("same upload with mkv behind it", ["[l] Gintama [x264 FLAC] mkv" in hunter._Names(["[l] Gintama [x264 FLAC].mkv"]), hunter._family("[l] Gintama [x264] mkv") == hunter._family("[l] Gintama [x264]")], [True, True])

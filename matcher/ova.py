@@ -472,10 +472,10 @@ def file_number(name, own, total):
 _SIDE = re.compile(r"\b(?:picture drama|drama cd|audio drama|interview|commentary|nc ?(?:op|ed)|creditless|menu|preview|trailer|promo|making of)", re.I)
 
 
-def plan(items, grab, own, bases=()):
+def plan(items, grab, own):
     """-> [(file, Sonarr episode id)], or [] when the files can't be told apart.
-    bases: how many episodes the show's seasons have; OVAs often count on from there ('Seitokai Yakuindomo Bleep - 14' is
-    the first one after 13 episodes)"""
+    A number beyond the entry is never counted back from the season's length: 'Seitokai Yakuindomo Bleep - 14' and 'Drifters
+    13 OVA' both turned out to be another OVA than the first one."""
     from . import hunter
     vids = [i for i in items if str(i.get("path") or "").lower().endswith(hunter._VIDEO) and int(i.get("size") or 0) > 8e6
             and not hunter._RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(i["path"])))[0]) and not _SIDE.search(os.path.basename(str(i["path"])))]
@@ -485,14 +485,11 @@ def plan(items, grab, own, bases=()):
     if grab["total"] == 1 and len(grab["episodes"]) == 1 and sum(int(v["size"]) > 0.3 * top for v in vids) == 1:
         return [(max(vids, key=lambda v: int(v["size"])), next(iter(grab["episodes"].values())))]
     total, raw = grab["total"], [_number_in(str(v["path"]), own) for v in vids]
-    base = 0
-    if raw and all(n and n > total for n in raw):   # none is in the entry's own range
-        base = next((b for b in sorted(set(bases)) if b and any(0 < n - b <= total for n in raw) and min(raw) == b + 1), 0)
     got = {}
     for v, no in zip(vids, raw):
-        if no and not 0 < no - base <= total:
+        if no and no > total:
             continue   # another entry's episode in the same download ('Noragami OAD - 03' belongs to the second season's)
-        n = no - base if no else 1 if no == 0 and total == 1 else None
+        n = no if no else 1 if no == 0 and total == 1 else None
         if n is None and int(v["size"]) < 0.3 * top:
             continue
         if n is None or n in got:
@@ -522,9 +519,7 @@ def import_grabs():
             continue
         ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{g['series_id']}", timeout=30) or {}
         own = {parser.norm_title(t) for t in names(g["anidb_id"])[1]} | {parser.norm_title(ser.get("title") or "")}
-        sps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={g['series_id']}", timeout=60) or []
-        count = [sum(int(e.get("seasonNumber") or 0) == n for e in sps) for n in sorted({int(e.get("seasonNumber") or 0) for e in sps} - {0})]
-        placed = plan(items, g, own, [sum(count[:i + 1]) for i in range(len(count))] + count)
+        placed = plan(items, g, own)
         if x.get("trackedDownloadState") == "importBlocked" and hunter._age_hours(x) >= 1 and not config.HUNT_DRY_RUN:
             filled = [e for e in g["episodes"].values() if hunter._ep_has_file(e)]
             if len(filled) == len(g["episodes"]):
