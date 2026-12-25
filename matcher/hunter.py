@@ -3830,7 +3830,7 @@ def import_blocked_regular():
     done, claimed, claimed_by, series_cache = 0, set(), set(), {}
     for dl, rows in by_dl.items():
         r0 = rows[0]
-        if ova.grab_for(r0.get("title")):
+        if ova.grab_for(r0.get("title"), dl):
             continue   # imported by its number in the special's own anime (ova.import_grabs)
         msgs0 = " ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
         short = _sample_on_short(msgs0, r0.get("seriesId"))
@@ -4541,7 +4541,7 @@ def fix_blocked_imports():
             continue
         handled.add(dl)
         title = x.get("title") or ""
-        if ova.grab_for(title):
+        if ova.grab_for(title, dl):
             continue   # imported by its number in the special's own anime (ova.import_grabs)
         want = parser.norm_title(title)
         # Sonarr tidies the title it shows (':' becomes ' -'), so compare normalised names
