@@ -124,7 +124,12 @@ def _candidates(ser, taken):
     base = {int(a) for a in mappings.MAPPINGS.lookup(tvdb_id=ser["tvdbId"], media_type="show") or []}
     near = {r for a in base for r in related(a)}
     ids = base | near | {r for a in near for r in related(a)}
-    ids |= {int(x["anidb_id"]) for x in animedb.longer_titles(re.sub(r"\s*\(\d{4}\)\s*$", "", ser.get("title") or "")) if x.get("anidb_id")}
+    # named after the show: by Sonarr's title and by the titles of its AniDB entries ('Uma Musume Pretty Derby: BNW no Chikai')
+    called = {ser.get("title") or ""} | {t.get("Name") or "" for a in list(base)[:6] for t in record(a).get("Titles") or []
+                                         if t.get("Language") in ("en", "x-jat") and t.get("Type") in ("Main", "Official")}
+    for t in {parser.norm_title(re.sub(r"\s*\(\d{4}\)\s*$", "", x)) for x in called}:
+        if len(t) >= 6:
+            ids |= {int(x["anidb_id"]) for x in animedb.longer_titles(t) if x.get("anidb_id")}
     return {a: x for a, x in ((a, record(a)) for a in ids - taken) if x}
 
 
