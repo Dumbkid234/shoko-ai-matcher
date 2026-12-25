@@ -1537,20 +1537,6 @@ def _untangle_moves(lib, rows):
     return res
 
 
-def _rule_block(lib, sid, gid):
-    """Your hard rules: a move justified only by links your rules keep apart (spin-off series, remakes, alternate
-    universes, crossovers) is refused. Judged for the target collection (its 'keep versions together' flag)."""
-    ties = lib.real_ties_to_group(sid, gid)
-    cats = {t[2] for t in ties}
-    if not cats:
-        return None
-    rules = hard_rules()
-    vs = {c: verdict(c, rules, lib.versions(gid)) for c in cats}
-    if any(v != "separate" for v in vs.values()):
-        return None
-    return "your rule: " + "; ".join(_CAT_TXT[c] for c in sorted(cats) if c in _CAT_TXT)
-
-
 def _pair_cats(lib, x, y):
     """Link categories between two entries, from AniDB, AniList and TVDB. AniList's SPIN_OFF wins over AniDB's
     prequel/sequel for two series (Konosuba: An Explosion, A Certain Scientific Accelerator)."""

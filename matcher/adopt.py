@@ -20,7 +20,7 @@ import time
 import unicodedata
 import urllib.parse
 
-from . import config, http_pool, mappings, parser
+from . import arrs, config, http_pool, mappings, parser
 
 _VIDEO = (".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".ogm")
 
@@ -412,7 +412,7 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
             body.append({"path": path, "seriesId": int(sid), "episodeIds": ep_ids, "quality": _true_quality("sonarr", os.path.basename(path), q), "languages": it.get("languages") or [],
                          "releaseGroup": it.get("releaseGroup") or "", "indexerFlags": 0})
         if body:
-            http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "move", "files": body}, timeout=120)
+            arrs.manual_import("sonarr", body, "move")
             rep["episodes"] += len(body)
     if mv_plan:
         # Radarr can't see the anime share: stage the films inside its own share first (same names), then import from there
@@ -436,7 +436,7 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
                 {"quality": {"id": 7, "name": "Bluray-1080p"}, "revision": {"version": 1, "real": 0}}
             body.append({"path": path, "movieId": int(mid), "quality": _true_quality("radarr", os.path.basename(path), q), "languages": it.get("languages") or [],
                          "releaseGroup": it.get("releaseGroup") or "", "indexerFlags": 0})
-        http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "ManualImport", "importMode": "move", "files": body}, timeout=120)
+        arrs.manual_import("radarr", body, "move")
         rep["movies"] = len(body)
     config.diag_log("ADOPT", f"'{folder}': {rep['episodes']} episode file(s) to Sonarr, {rep['movies']} film(s) to Radarr, "
                              f"{len(rep['deleted'])} duplicate film copy/copies deleted, {len(rep['left'])} left in place")

@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "10.172"
+VERSION = "10.173"
 # Bumped only when file-matching logic changes: pending proposals are then decided again once (not on every release)
 MATCH_LOGIC_VERSION = "10.141"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
@@ -127,6 +127,9 @@ def get_state_snapshot():
         return dict(scan_state)
 
 
+_ttl_swept = 0.0
+
+
 def ttl_cached(key, ttl_sec, fn):
     now = time.monotonic()
     with _ttl_cache_lock:
@@ -135,7 +138,12 @@ def ttl_cached(key, ttl_sec, fn):
             return entry[1]
     val = fn()
     with _ttl_cache_lock:
-        _ttl_cache[key] = (now, val)
+        _ttl_cache[key] = (now, val, now + ttl_sec)
+        global _ttl_swept
+        if now - _ttl_swept > 600:   # what ran out is dropped: whole episode lists of 1,000 shows used to stay in memory
+            _ttl_swept = now
+            for k in [k for k, v in _ttl_cache.items() if v[2] < now]:
+                del _ttl_cache[k]
     return val
 
 

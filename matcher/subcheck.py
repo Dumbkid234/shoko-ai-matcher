@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import time
 
-from . import config, db, http_pool
+from . import arrs, config, db, http_pool
 
 SUB_FILES = (".ass", ".srt", ".ssa", ".sub", ".idx", ".sup", ".vtt")
 MIN_MINUTES = 12          # shorter files (music videos, silent shorts) may have nothing to translate
@@ -153,9 +153,10 @@ def run():
         n += 1
         looked += why.startswith("no subtitle") or "frames" in why or "picture" in why
         if v == "no" and not audit.users_own_file(arr, f["id"]):
-            names = {rel.split("  (released as:")[0], *re.findall(r"\(released as: (.*)\)$", rel)}
-            scene = f.get("sceneName") or ""
-            hunter.learn_raw([scene] if scene else names)
+            sent, own = arrs.sent_names(rel)
+            names, scene = {sent, own}, f.get("sceneName") or ""
+            # the scene name of a release sent under a clean name is that clean name: the set is known by its own
+            hunter.learn_raw([own if own != sent else scene or own])
             audit.guard_delete(arr, f["id"])
             audit._record_delete(arr, f["id"], None, "a raw: " + why)
             http_pool.arr_req(arr, "DELETE", f"/api/v3/{'episodefile' if arr == 'sonarr' else 'moviefile'}/{int(f['id'])}", timeout=120)

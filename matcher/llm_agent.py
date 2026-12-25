@@ -300,7 +300,7 @@ _SEED_LESSONS = [
 ]
 
 
-def add_lesson(domain, example, verdict, why, source="review"):
+def add_lesson(domain, example, verdict, why, source="review"):   # called from maintenance scripts, not by the app
     """Something the model got wrong (or a pattern it must know), kept so every later prompt in that domain sees it."""
     with db.db_conn() as c:
         c.execute("INSERT OR REPLACE INTO llm_lessons (domain, example, verdict, why, source) VALUES (?,?,?,?,?)",

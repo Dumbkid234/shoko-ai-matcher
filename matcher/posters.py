@@ -36,6 +36,7 @@ import json
 import os
 import re
 import time
+import zlib
 import uuid
 
 from . import config, db, http_pool, imgsig
@@ -111,15 +112,36 @@ def _fetch(url_or_path):
     return http_pool.http_bytes("GET", url_or_path, timeout=30)
 
 
+def _sig_pack(s):
+    """A fingerprint is 17 KB of numbers as text and 4 KB compressed; there are 38,000 of them"""
+    return zlib.compress(json.dumps(s, separators=(",", ":")).encode(), 6)
+
+
+def _sig_load(v):
+    return json.loads(zlib.decompress(v) if isinstance(v, bytes) else v)   # text: written before v10.173
+
+
+def pack_old_sigs(batch=500):
+    """Compress the fingerprints stored as text, a few at a time. -> how many"""
+    n = 0
+    while True:
+        with db.db_conn() as c:
+            rows = c.execute("SELECT url, sig_json FROM poster_sig WHERE typeof(sig_json)='text' LIMIT ?", (batch,)).fetchall()
+            if not rows:
+                return n
+            c.executemany("UPDATE poster_sig SET sig_json=? WHERE url=?", [(_sig_pack(json.loads(r["sig_json"])), r["url"]) for r in rows])
+        n += len(rows)
+
+
 def _sig(url):
     """Fingerprint for an image URL (or Shoko path), cached forever (the bytes behind a URL don't change)."""
     with db.db_conn() as c:
         r = c.execute("SELECT sig_json FROM poster_sig WHERE url=?", (url,)).fetchone()
     if r:
-        return json.loads(r["sig_json"])
+        return _sig_load(r["sig_json"])
     s = imgsig.signature(_fetch(url))
     with db.db_conn() as c:
-        c.execute("INSERT OR REPLACE INTO poster_sig (url, sig_json, at) VALUES (?, ?, ?)", (url, json.dumps(s), int(time.time())))
+        c.execute("INSERT OR REPLACE INTO poster_sig (url, sig_json, at) VALUES (?, ?, ?)", (url, _sig_pack(s), int(time.time())))
     return s
 
 
@@ -746,10 +768,6 @@ def push_to_jellyfin(force=False):
             continue
         todo.append(sid)
     return sync_jellyfin(todo) if todo else ""
-
-
-def refresh_jellyfin(sid):
-    return sync_jellyfin([int(sid)])
 
 
 # -------------------------------------------------------------------------------------------- views
