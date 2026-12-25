@@ -219,7 +219,7 @@ def seen_good(c, e, why, left):
     left[e["sid"]] = left.get(e["sid"], LOOKS) - 1
     part = len({s for s in e["seasons"] if s[1] > 1}) > 0
     r = look.judge(c["key"], e["cover"], c.get("preview") if "tmdb.org" in str(c.get("preview")) else c["url"], e["name"], e["aid"], part)
-    return None if r is None else look.passes(r, part)
+    return None if r is None else look.passes(r, part, e["name"])
 
 
 def pick_show(entries, wanted, shown, per_entry=60):
