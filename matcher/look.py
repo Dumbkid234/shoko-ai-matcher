@@ -3,6 +3,7 @@ Sketch poster, 'Show by Rock!!' one of Baby Shark, Naruto the one of its first a
 vision file (mmproj*.gguf beside the model) compares each candidate with the entry's official cover."""
 import base64
 import json
+import re
 import subprocess
 import time
 
@@ -54,9 +55,21 @@ def prompt(name, part):
             "or only a side character" + ("." if part else ", or one season."))
 
 
-def passes(r, part=False):
+_PART_WORDS = re.compile(r"\b(?:(?:\w+\s+)?(?:season|saison|staffel|temporada|stagione|stage|part|cour)(?:\s+\w+)?|(?:vol(?:ume)?|disc|dvd|episodes?)\b\.?\s*\d*)\b|\u7b2c.{1,2}\u671f", re.I)
+
+
+def names_a_part(printed, name):
+    """The words read on it name a season, stage or volume that isn't in the entry's own name: 'Initial D Fifth Stage' passed
+    for Initial D as 'title'. -> bool"""
+    own = " ".join(re.findall(r"\w+", str(name or "").lower()))
+    return any(" ".join(re.findall(r"\w+", m.group(0).lower())) not in own for m in _PART_WORDS.finditer(str(printed or "")))
+
+
+def passes(r, part=False, name=""):
     """The answer as a yes or no. part: the entry is itself a later season, so its season's name on it is right. -> bool"""
     try:
+        if not part and names_a_part(r["printed"], name):
+            return False
         if r["same_show"] == "no" or r["live_action"] or not r["clear"] or r["who"] == "side character":
             return False
         return int(r["score"]) >= MIN_SCORE and r["mark"] in (("none", "title", "season or part") if part else ("none", "title"))
