@@ -650,6 +650,10 @@ check("swap: old copy dropped only for a subtitled one", [_st, _sts, sorted(_o2.
       [4, ["done", "restored", "unsure", "wait"], ["new101.mkv", "new103.mkv", "old2.mkv", "old3.mkv.rawhold", "old4.mkv", "old4.mkv.rawhold"]])
 _pi = lambda n, eids, mb=300: {"path": n + ".mkv", "size": mb * 1e6, "episodes": [{"id": x} for x in eids]}
 check("swap: only the waiting episodes go in", [x["path"] for x in _rs.plan_import([_pi("a", [1]), _pi("a2", [1], 500), _pi("b", [2]), _pi("c", [3, 4]), _pi("d", [])], {1, 3})], ["a2.mkv"])
+with _rs.db.db_conn() as _c:
+    _c.execute("CREATE TABLE IF NOT EXISTS hunt_failed (item_key TEXT, title TEXT, at INTEGER, PRIMARY KEY (item_key, title))")
+    _c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,1)", [(f"sonarr:ep:{n}", "Kai.S02-RMZ") for n in range(3)] + [("sonarr:ep:9", "Other-X")])
+check("a release whose other episodes have no subtitles", [_rs.subcheck._raw_set(x) for x in ("Kai.S02-RMZ", "Other-X", "Clean  (released as: Kai.S02-RMZ)")], [True, False, True])
 _rs.subcheck.tracks, _rs.subcheck.check = _ot, _oc; config.DB_PATH = _odb
 _we = {n: {"absoluteEpisodeNumber": n, "seasonNumber": 1 if n <= 20 else 2, "episodeNumber": n if n <= 20 else n - 20, "hasFile": n < 5} for n in range(1, 31)}
 _wf = lambda cut: [{"path": f"/d/[D] Seiya S{1 if n <= cut else 2:02d}E{n if n <= cut else n - cut:02d} [720p].mkv", "episodes": [], "rejections": [{"reason": "x"}]} for n in range(30, 0, -1)]

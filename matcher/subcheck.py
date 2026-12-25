@@ -102,13 +102,22 @@ def check(path):
     return "no", f"no subtitle track you can read, no English audio, no English text in {len(fr)} frames"
 
 
+def _raw_set(rel):
+    """Three or more episodes of the same release had no subtitles: six of 'Dragon.Ball.Kai.S02...DUAL-RMZ' (Portuguese and
+    Japanese) were removed while episode 61 stayed, one stray line of text having been read off it. -> bool"""
+    names = sorted(set(arrs.sent_names(rel)))
+    with db.db_conn() as c:
+        return c.execute(f"SELECT COUNT(DISTINCT item_key) FROM hunt_failed WHERE title IN ({','.join('?' * len(names))})", names).fetchone()[0] >= 3
+
+
 def _recent():
     """Files the Hunter got in the last week that weren't looked at yet. -> [(arr, file record, item key, release)]"""
     since = int(time.time()) - WINDOW_DAYS * 86400
     with db.db_conn() as c:
         rows = [dict(r) for r in c.execute("SELECT item_key, pushed_title, pushed_at FROM hunt_log WHERE pushed_at > ? AND pushed_title IS NOT NULL", (since,))]
-        seen = {(r["arr"], r["file_id"]) for r in c.execute("SELECT arr, file_id FROM sub_checks")}
+        seen = {(r["arr"], r["file_id"]): (r["verdict"], r["why"]) for r in c.execute("SELECT arr, file_id, verdict, why FROM sub_checks")}
     out, had = [], set()
+    done = lambda k, rel: k in had or (k in seen and not (seen[k][0] == "unsure" and "frames" in str(seen[k][1]) and _raw_set(rel)))
     for r in rows:
         m = re.match(r"(sonarr:ep|radarr:movie):(\d+)$", r["item_key"])
         if not m:
@@ -118,13 +127,13 @@ def _recent():
             if arr == "sonarr":
                 e = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode/{int(m.group(2))}", timeout=30) or {}
                 fid = int(e.get("episodeFileId") or 0)
-                if not fid or (arr, fid) in seen | had:
+                if not fid or done((arr, fid), r["pushed_title"]):
                     continue
                 f = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{fid}", timeout=30) or {}
             else:
                 f = (http_pool.arr_req("radarr", "GET", f"/api/v3/movie/{int(m.group(2))}", timeout=30) or {}).get("movieFile") or {}
                 fid = int(f.get("id") or 0)
-                if not fid or (arr, fid) in seen | had:
+                if not fid or done((arr, fid), r["pushed_title"]):
                     continue
         except Exception:
             continue
@@ -150,6 +159,8 @@ def run():
             v, why = check(path)
         except Exception as ex:
             v, why = "unsure", str(ex)[:120]
+        if v == "unsure" and "frames" in why and _raw_set(rel):
+            v, why = "no", why + ", and other episodes of this release have no subtitles"
         n += 1
         looked += why.startswith("no subtitle") or "frames" in why or "picture" in why
         if v == "no" and not audit.users_own_file(arr, f["id"]):
