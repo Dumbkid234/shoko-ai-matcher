@@ -1,3 +1,4 @@
+import time
 """Offline cases for the hunter's 'Sonarr can't number / can't recognise it' rules. Run: python3 tools_hunter_pack_test.py"""
 from matcher import hunter
 
@@ -242,4 +243,13 @@ check("sent name", ova.sent_name("[Lunar] Kimi ga Nozomu Eien 1-4 (BDRip 720p)",
 check("only score or quality", [hunter._only_score_or_quality(x, {"customFormatScore": s}) for x, s in (
     (["Custom Formats  have score 0 below Series profile minimum 100", "Unknown is not wanted in profile"], 0), (["Custom Formats AV1 have score -10000 below Series profile minimum 100"], -10000),
     (["Custom Formats  have score 0 below Series profile minimum 100", "Release is blocklisted"], 0), (["English is not wanted in profile language list here and more words than a quality name has"], 0), ([], 0))], [True, False, False, False, False])
+from matcher import freeleech
+_fh = lambda n, new, q="": [{"date": f"2026-12-2{d}T10:00:0{i % 10}Z", "successful": True, "data": {"queryResults": str(n)}} for d in (1, 2, 3) for i in range(10)] + [{"date": "2026-12-25T17:00:00Z", "successful": True, "data": {"queryResults": str(new), "query": q}}]
+check("a tracker that opened", [freeleech.opened(h, "2026-12-25T19:00:00Z", "2026-12-24T19:00:00Z") for h in (_fh(82, 182), _fh(82, 95), _fh(82, 182, "Naruto"), _fh(2, 5), [])], [True, False, False, False, False])
+_tl = hunter.audit._sonarr_title_library; hunter.audit._sonarr_title_library = lambda: {}
+check("only its videos", freeleech.videos([{"title": "Kinnikuman Season 1 (DVD 480p) [HnG Muscle Subs]", "categories": [{"name": "Anime Series"}]}, {"title": "Kinnikuman Soundtrack [FLAC]", "categories": [{"name": "Soundtrack"}]},
+    {"title": "Cowboy Bebop Season 1 (BD 1080p)", "categories": [{"name": "Anime Series"}]}], {"title": "Kinnikuman", "alt_titles": []}), ["Kinnikuman Season 1 (DVD 480p) [HnG Muscle Subs]"])
+hunter.audit._sonarr_title_library = _tl; hunter.config.DB_PATH = __import__("tempfile").mkdtemp() + "/f.db"; hunter._ensure_table()
+hunter._log("sonarr:fill:1:1", "A S01 (any version)", int(time.time())); hunter._log("sonarr:ova:7", "A: Extra", int(time.time())); hunter._log("sonarr:ep:5", "A S01E01", int(time.time()), "sent")
+check("woken", [freeleech.wake(["sonarr:fill:1:1", "sonarr:ep:5"], ["A: "]), [hunter._due(k, int(time.time())) for k in ("sonarr:fill:1:1", "sonarr:ova:7")], hunter._last_hunt("sonarr:ep:5") > 0], [2, [True, True], True])
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
