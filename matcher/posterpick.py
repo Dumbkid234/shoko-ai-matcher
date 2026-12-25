@@ -198,16 +198,11 @@ def pick_show(entries, wanted, shown, per_entry=60):
     own, covers = owners(entries), {e["sid"]: _covers(e) for e in entries}
     cands = sorted(candidates(entries), key=order, reverse=True)
     pairs, sigs = [], {}
+    mine = {e["sid"]: [c for c in cands if not (c.get("film") and c["film"] != e["sid"]) and not (c.get("listed") and own.get(c["listed"], e["sid"]) != e["sid"])][:per_entry]
+            for e in entries if e["sid"] in wanted}
+    posters.fetch_sigs([c["probe"] for cs in mine.values() for c in cs])
     for e in entries:
-        if e["sid"] not in wanted:
-            continue
-        n = 0
-        for c in cands:
-            if n >= per_entry:
-                break
-            if (c.get("film") and c["film"] != e["sid"]) or (c.get("listed") and own.get(c["listed"], e["sid"]) != e["sid"]):
-                continue
-            n += 1
+        for c in mine.get(e["sid"], []):
             try:
                 sg = sigs.get(c["key"]) or sigs.setdefault(c["key"], posters._sig(c["probe"]))
             except Exception:
@@ -246,6 +241,7 @@ def _needs(r):
 
 PREVIEW = 30                          # suggestions prepared for you to look at before the picker applies anything
 PER_RUN = 600
+TURN_MIN = 20              # minutes at a time, then other waiting jobs get their turn
 
 
 def mode():
@@ -255,7 +251,7 @@ def mode():
 
 def job():
     if mode() == "on":
-        return run(PER_RUN)
+        return run(PER_RUN, minutes=TURN_MIN)
     if db.get_setting("poster_pick_previewed2", "") == "1":
         return True, "Posters: the new posters wait for your start on the Posters tab"
     posters._ensure_tables()
@@ -268,10 +264,10 @@ def job():
 
 def start():
     db.set_setting("poster_pick", "on")
-    return run(PER_RUN)
+    return run(PER_RUN, minutes=TURN_MIN)
 
 
-def run(limit=400, only=None, dry=False, hold=False):
+def run(limit=400, only=None, dry=False, hold=False, minutes=0):
     """Pick posters for up to `limit` entries, whole shows at a time. -> (ok, message) or, dry, the picks"""
     posters._ensure_tables()
     from .anidata import shoko_list_all
@@ -290,8 +286,9 @@ def run(limit=400, only=None, dry=False, hold=False):
         return dry or hold or now - int(json.loads(r["detail_json"] or "{}").get("picked_at") or 0) > posters.RECHECK_DAYS * 86400
     todo = [s for s in (only or sorted(aids)) if s in aids and due(s)]
     done, picks, n, errors = set(), {}, 0, 0
+    began = time.time()
     for sid in todo:
-        if sid in done or n >= limit or (hold and len(picks) >= PREVIEW):
+        if sid in done or n >= limit or (minutes and time.time() - began > minutes * 60) or (hold and len(picks) >= PREVIEW):
             continue
         fam = [x for x in [sid] + posters._family_of(sid) if x in aids][:40]
         wanted = {x for x in fam if due(x)}
@@ -343,4 +340,7 @@ def run(limit=400, only=None, dry=False, hold=False):
     msg = (f"Posters: best poster looked for in {n} entries: {applied} applied, {len(picks) - applied} to review, {n - len(picks)} without a large one of their own"
            + (f", {errors} error(s)" if errors else "") + (f"; {len(todo) - n} more next run" if len(todo) > n else "") + (f". {jf}" if jf else ""))
     config.diag_log("POSTERS", msg)
+    if minutes and len(todo) > n > 0:   # the rest after whatever else is waiting: searches and checks aren't held up for hours
+        from . import jobs
+        jobs.submit("poster_pick", "Best poster for every season and film", job)
     return True, msg
