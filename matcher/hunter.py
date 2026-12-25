@@ -789,7 +789,9 @@ def _film_for_special(show, e):
         hits = mappings.MAPPINGS.resolve_episode(tvdb_id=show.get("tvdbId"), season=0, episode=int(e["episodeNumber"]), media_type="show")
     except Exception:
         return None
-    aids = {int(h[0]) for h in hits or []}
+    from . import speclinks
+    known = None if hits else speclinks.entry_of(show.get("tvdbId"), e["episodeNumber"])
+    aids = {int(h[0]) for h in hits or []} | ({known[0]} if known else set())
     if len(aids) != 1:
         return None
     aid = next(iter(aids))
@@ -3171,6 +3173,10 @@ def run(force=False):
             report["on_disk"] = [f"{t}: {n} file(s)" for t, n in found]
             time.sleep(30)   # Sonarr moves them in; nothing it just got is searched for
 
+    def links():
+        from . import speclinks
+        report["linked_specials"] = sum(map(len, speclinks.run(now).values()))
+
     def owned():
         report["owned_specials"] = len(ova.mark_owned(now))
 
@@ -3194,6 +3200,7 @@ def run(force=False):
     report["seconds"] = {}
     for name, doing, wanted, step in (
             ("Files already on disk", "missing episodes that are already in your folders", sonarr, on_disk),
+            ("Entries of specials", "the AniDB entries of missing specials", sonarr and not config.HUNT_DRY_RUN, links),
             ("Specials you already have", "missing specials you already have", sonarr and not config.HUNT_DRY_RUN, owned),
             ("Freeleech", "asking trackers that are freeleech now", sonarr and not config.HUNT_DRY_RUN, freeleech),
             ("Sonarr", "looking for missing episodes", sonarr, shows),

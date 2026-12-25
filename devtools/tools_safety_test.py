@@ -684,6 +684,17 @@ _adb.longer_titles = lambda t, limit=80: [{"type": "TV", "anidb_id": a, "episode
 hunter.config.ttl_cached = lambda k, t, f: [{"seasonNumber": 2, "episodeNumber": n, "airDate": "1975-05-15"} for n in range(1, 40)]; hunter.http_pool.shoko_req = lambda m, p, **k: {"AirDate": "1975-05-15" if p.endswith("1271") else "1975-10-05"}
 check("a season AniDB has as its own anime", [hunter._season_entry({"id": 1, "title": "Getter Robo"}, 2, k) for k in ({955}, {955, 1271})], [1271, None])
 _adb.longer_titles, hunter.config.ttl_cached, hunter.http_pool.shoko_req = _sv
+from matcher import speclinks as _sl
+_se = lambda *x: [{"episodeNumber": n, "title": t, "airDate": d} for n, t, d in x]
+_gu = _se((1, "Genesis of the Guyver", "1989-09-25"), (2, "Battle of the Guyver", "1989-10-25"), (3, "Mysterious Shadow", "1989-11-25"), (9, "Making of Guyver", "1995-01-01"))
+_c1 = {619: {"Title": "The Guyver", "Type": "OVA", "EpisodeCount": 3, "AirDate": "1989-09-25", "EndDate": "1989-11-25"}, 700: {"Title": "Guyver TV", "Type": "TV", "EpisodeCount": 26, "AirDate": "2005-08-06", "EndDate": "2006-02-18"}}
+check("specials by count and dates", _sl.link(_gu, _c1, ["Guyver"]), {1: (619, 1, "dates"), 2: (619, 2, "dates"), 3: (619, 3, "dates")})
+check("one short: no link", _sl.link(_gu[:2], _c1, ["Guyver"]), {})
+_ha = _se(*[(n, f"The Endless Odyssey: {n}", "2002-12-21") for n in range(11, 24)])
+check("all on one day", [len(_sl.link(x, {533: {"Title": "Endless Odyssey", "Type": "OVA", "EpisodeCount": 13, "AirDate": "2002-12-21", "EndDate": "2003-12-21"}}, ["Harlock"])) for x in (_ha, _ha[1:], _ha[:5] + _se((40, "x", "2002-12-21")) + _ha[6:])], [13, 0, 0])
+_ya = {1956: {"Title": "Final Yamato", "Type": "Movie", "EpisodeCount": 3, "AirDate": "1983-03-19", "EndDate": "1983-03-19"}}
+check("a film by its title", [_sl.link(_se((5, "Final Yamato Kanketsuhen", d)), {1956: dict(_ya[1956], Title="Final Yamato Kanketsuhen")}, ["Star Blazers"]) for d in ("1983-07-06", "1990-07-06")], [{5: (1956, 1, "title")}, {}])
+check("two entries on the same day: no link", _sl.link(_se((10, "Gentle Breeze", "2010-07-31")), {1: {"Title": "Lost Tower", "Type": "Movie", "EpisodeCount": 1, "AirDate": "2010-07-31"}, 2: {"Title": "Three Wishes", "Type": "Movie", "EpisodeCount": 1, "AirDate": "2010-07-31"}}, ["Naruto"]), {})
 _so = (hunter.clients.sonarr_series_list, hunter.mappings.MAPPINGS, hunter._season_entry, hunter.config.ttl_cached)
 hunter.config.ttl_cached = lambda k, t, f: f(); hunter.clients.sonarr_series_list = lambda: [{"id": 1, "tvdbId": 112641, "title": "Getter Robo", "seasons": [{"seasonNumber": n} for n in range(4)]}]
 hunter.mappings.MAPPINGS = type("M", (), {"refresh_if_needed": lambda self: None, "resolve_episode": lambda self, season=0, **k: [(955, "Episode", [1], "x")] if season == 1 else []})()

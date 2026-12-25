@@ -9,7 +9,7 @@ import re
 import time
 import urllib.parse
 
-from . import arrs, config, db, http_pool, parser
+from . import arrs, config, db, http_pool, parser, speclinks
 
 ENTRIES_PER_RUN = 40     # AniDB entries searched per run
 PUSHES_PER_RUN = 40
@@ -65,6 +65,9 @@ def entries(wanted, now):
         if kind != "missing" or int(e.get("seasonNumber") or 0) or not e.get("monitored") or not "" < str(e.get("airDateUtc") or "") <= old:
             continue
         hits = mappings.MAPPINGS.resolve_episode(tvdb_id=(e.get("series") or {}).get("tvdbId"), season=0, episode=int(e["episodeNumber"]), media_type="show") or []
+        if not hits:
+            known = speclinks.entry_of((e.get("series") or {}).get("tvdbId"), e["episodeNumber"])
+            hits = [(known[0], "Episode", [known[1]])] if known else []
         if len(hits) == 1 and hits[0][1] == "Episode" and len(hits[0][2]) == 1:
             out.setdefault((int(hits[0][0]), int(e["seriesId"])), {})[int(hits[0][2][0])] = e
     return out
@@ -372,7 +375,10 @@ def fill(now, report, dry=False):
             continue
         entry, titles = names(aid)
         if str(entry.get("type") or "").upper() == "MOVIE" and config.ANIME_RADARR_URL:
-            continue   # films go to Radarr (route_film)
+            # films go to Radarr; a short one ('Grendizer vs. Great Mazinger', 25 minutes) or one Radarr can't have is searched here
+            if any(int(e.get("runtime") or 0) >= hunter.FILM_MIN_MINUTES or not e.get("runtime") for e in eps.values()) and (
+                    dry or any(hunter.route_film(ser, e) for e in eps.values())):
+                continue
         label = f"{ser.get('title')}: {titles[0] if titles else aid}"
         show_names = [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or [] if a.get("seasonNumber") in (None, -1)] + sibling_titles(aid, ser.get("tvdbId"))
         own = own_names(aid, titles, show_names, int(ser.get("year") or 0))
