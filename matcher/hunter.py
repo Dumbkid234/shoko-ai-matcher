@@ -41,7 +41,11 @@ def _prowlarr_search(query, movie=False):
     cats = ["2000"] if movie else ["5000", "5070"]
     qs = urllib.parse.urlencode([("query", query), ("type", "search"), ("limit", "1000")] + [("categories", c) for c in cats])
     res = http_pool.http_json("GET", f"{config.PROWLARR_URL}/api/v1/search?{qs}", headers={"X-Api-Key": config.PROWLARR_KEY}, timeout=120)
-    return res if isinstance(res, list) else []
+    return [r for r in res if not _RE_UPSCALE.search(r.get("title") or "")] if isinstance(res, list) else []
+
+
+# '[EG] Gundam SEED 50 BD [HEVC.DualAudio.AI-Upscale]' is '720p', so Sonarr took it as an upgrade over a real 480i remux
+_RE_UPSCALE = _re.compile(r"\bAI[\s._-]*(?:enhanced|upscaled?|upscaling|remaster(?:ed)?)|\bupscaled?\b|\bwaifu2x\b", _re.I)
 
 
 class _Names(set):
@@ -1459,7 +1463,7 @@ def _number_own_title(items, eps, ser):
     for v, n in zip(vids, got):
         i, e = by_no.get(n, (None, None))
         v["episodes"] = [{"id": i, "seasonNumber": sn, "episodeNumber": n, "hasFile": e.get("hasFile"), "monitored": e.get("monitored", True)}] if i else []
-        v["rejections"] = [] if i else [{"reason": "Existing file: not one of the episodes this was grabbed for"}]
+        v["rejections"] = [] if i else [{"reason": "Existing file on disk: not one of the episodes this was grabbed for"}]
     return True
 
 
@@ -1564,6 +1568,8 @@ def hunt_sonarr(budget, now, report):
     cutoff_dt = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - _DAY))
     by_series = {}
     for kind, ep in _sonarr_wanted():
+        if kind == "cutoff" and audit.protected_show((ep.get("series") or {}).get("tvdbId")):
+            continue   # a show whose files stay as they are: no upgrades
         if not ep.get("monitored") or int(ep["id"]) in queued or not ep.get("airDateUtc") or ep["airDateUtc"] > cutoff_dt:
             continue
         if not _due(f"sonarr:ep:{ep['id']}", now, missing=kind == "missing"):
@@ -2127,6 +2133,8 @@ def _pack_score_ok(title, ser):
 
 
 def _alive(r):
+    if _RE_UPSCALE.search(r.get("title") or ""):
+        return False
     return r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0
 
 
@@ -4125,6 +4133,7 @@ def resolve_film_duplicates(dry=False):
                 if not dry:
                     http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(e["id"])], "monitored": False}, timeout=30)
                     audit._record_delete("sonarr", int(ef["id"]), None, f"{label}: Radarr's copy is at least as good")
+                    audit.guard_delete("sonarr", int(ef['id']))
                     http_pool.arr_req("sonarr", "DELETE", f"/api/v3/episodefile/{int(ef['id'])}", timeout=60)
                     config.diag_log("FILMS", f"{label}: removed Sonarr's copy, Radarr's is at least as good (score {r_cf} vs {s_cf}, {r_res}p vs {s_res}p)")
             else:
@@ -4165,6 +4174,7 @@ def resolve_series_duplicates(dry=False):
             if not dry:
                 http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [int(eps[0]["id"])], "monitored": False}, timeout=30)
                 audit._record_delete("sonarr", fid, None, f"{label}: the same episode of its own series")
+                audit.guard_delete("sonarr", fid)
                 http_pool.arr_req("sonarr", "DELETE", f"/api/v3/episodefile/{fid}", timeout=120)
                 with db.db_conn() as c:
                     c.execute("UPDATE arr_audits SET status='deleted', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", (r["audit_key"],))
@@ -4251,6 +4261,7 @@ def resolve_short_films(dry=False):
                 http_pool.arr_req("radarr", "POST", "/api/v3/command", payload={"name": "RefreshMovie", "movieIds": [int(m["id"])]}, timeout=60)
             else:
                 gone()
+                audit.guard_delete("radarr", int(f['id']))
                 http_pool.arr_req("radarr", "DELETE", f"/api/v3/moviefile/{int(f['id'])}", timeout=120)
             # blocklisted last: a move or delete that failed is tried again without marking the release over and over
             http_pool.arr_req("radarr", "POST", f"/api/v3/history/failed/{int(grab['id'])}", payload={}, timeout=60)
@@ -4351,6 +4362,7 @@ def resolve_cross_app_duplicates():
         if eps:
             http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": [e["id"] for e in eps], "monitored": False}, timeout=30)
         audit._record_delete("sonarr", int(ef[0]["id"]), None, "the same file as Radarr's")
+        audit.guard_delete("sonarr", int(ef[0]['id']))
         http_pool.arr_req("sonarr", "DELETE", f"/api/v3/episodefile/{int(ef[0]['id'])}", timeout=60)
         config.diag_log("DUPLICATES", f"'{rel.rsplit('/', 1)[-1]}' was the same file as Radarr's "
                                       f"'{movie[0]['RelativePath'].strip('/').split('/', 1)[0]}': removed Sonarr's copy and unmonitored its special")

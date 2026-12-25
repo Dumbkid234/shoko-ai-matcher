@@ -704,7 +704,7 @@ hunter.http_pool.arr_req = lambda a, m, p, **k: (_cl2.append(k.get("payload")), 
 check("the show gets its own profile back", [hunter.restore_profiles(), _st2["profile_restore"], _cl2[0]["qualityProfileId"]], [True, "{}", 4])
 hunter.db.get_setting, hunter.db.set_setting = _gs, _ss
 _ko, config.DB_PATH = config.DB_PATH, _tf2.mkdtemp() + "/k.db"
-audit.keep_file("/a/Uncut 12.mkv", "you asked"); audit.http_pool.arr_req = lambda a, m, p, **k: {"path": "/a/Uncut 12.mkv" if p.endswith("/5") else "/a/other.mkv"}
+audit.db.init_db(); audit.keep_file("/a/Uncut 12.mkv", "you asked"); audit.http_pool.arr_req = lambda a, m, p, **k: {"path": "/a/Uncut 12.mkv" if p.endswith("/5") else "/a/other.mkv"}
 check("the keep list", [audit._is_kept("sonarr", 5), audit._is_kept("sonarr", 6)], [True, False])
 config.DB_PATH = _ko
 _ost, hunter._season_titles = hunter._season_titles, lambda ser: {"kinnikuman scramble for the throne": 2}
@@ -714,6 +714,27 @@ _lv, hunter.llm_agent.verify_suspicious_queue_grab = hunter.llm_agent.verify_sus
 check("the season's own title is this show", [_rv(2), _rv(1)], ["same", "other"])
 hunter._season_titles, hunter.llm_agent.verify_suspicious_queue_grab = _ost, _lv
 check("direct route: failures per episode", ("_sent_and_failed(f\"sonarr:ep:{eid}\")" in _in.getsource(hunter.direct_fill), "miss=not sent" in _in.getsource(hunter.direct_fill), "a b" in hunter._Names(hunter._Names() | hunter._Names(["A.B"]))), (True, True, True))
+check("AI upscales stay out", [hunter._alive({"title": t, "protocol": "usenet"}) for t in ("[EG]Mobile.Suit.Gundam.SEED.50.BD[HEVC.DualAudio.AI-Upscale]", "Show 01 (Upscaled 1080p)", "[hchcsen] Mobile Suit Gundam SEED HD Remaster S01", "AI no Idenshi - 01")], [False, False, True, True])
+_gs, _pa = audit.db.get_setting, audit.http_pool.arr_req
+audit.db.get_setting = lambda k, d=None: "[74890]" if k == "protected_shows" else _gs(k, d)
+audit.http_pool.arr_req = lambda a, m, p, **k: {"tvdbId": 74890 if p.endswith("/1") else 5} if "/series/" in p else {"path": "/a/x.mkv", "seriesId": 1 if p.endswith("/10") else 2}
+def _gd(i):
+    try: audit.guard_delete("sonarr", i); return "ok"
+    except RuntimeError: return "refused"
+check("a protected show's file is never deleted", [_gd(10), _gd(20), audit.users_own_file("sonarr", 10), audit.protected_show("74890"), audit.protected_show(None)], ["refused", "ok", True, True, False])
+audit.db.get_setting, audit.http_pool.arr_req = _gs, _pa
+import ast as _ast, glob as _gl
+_bad = []
+for _f in _gl.glob("matcher/*.py"):
+    _ln = open(_f).read().split("\n")
+    for _i, _l in enumerate(_ln):
+        if '"DELETE"' in _l and ("episodefile/" in _l or "moviefile/" in _l) and not any("guard_delete(" in x for x in _ln[max(0, _i - 12):_i]) and "rawswap" not in _f:
+            _bad.append(f"{_f}:{_i + 1}")
+check("every automatic delete passes the last check", [b for b in _bad if "audit.py" not in b], [])
+_kx = [{"path": f"/d/[Saiko]Kinnikuman Scramble for The Throne {n:02d}[x265].mkv", "size": 3e8, "episodes": [], "rejections": []} for n in (5, 6)]
+_ost, hunter._season_titles = hunter._season_titles, lambda ser: {"kinnikuman scramble for the throne": 2}
+hunter._number_own_title(_kx, {205: {"seasonNumber": 2, "episodeNumber": 5}}, {"id": 1}); hunter._season_titles = _ost
+check("a pack file nobody asked for is left out, not a blocker", bool(hunter._RE_PER_FILE.search(_kx[1]["rejections"][0]["reason"])), True)
 import tempfile as _tf
 from matcher import adopt as _ad
 _d = _tf.mkdtemp()
