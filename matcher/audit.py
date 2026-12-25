@@ -548,12 +548,37 @@ def _find_grab_history_ids(arr_type, parent_id, arr_file_id, ep_ids=None, file_b
         return []
 
 
+def keep_file(path, why=""):
+    """You decided this file stays beside another copy of the same episode (Samurai Girls' uncut episode 12): nothing
+    automatic removes it."""
+    with db.db_conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS kept_files (name TEXT PRIMARY KEY, why TEXT, at INTEGER)")
+        c.execute("INSERT OR REPLACE INTO kept_files VALUES (?,?,?)", (os.path.basename(path), why[:300], int(time.time())))
+
+
+def _is_kept(arr_type, arr_file_id):
+    try:
+        with db.db_conn() as c:
+            names = {r[0] for r in c.execute("SELECT name FROM kept_files")}
+    except Exception:
+        return False   # no such table: nothing was ever kept
+    if not names:
+        return False
+    try:
+        f = http_pool.arr_req(arr_type, "GET", f"/api/v3/{'moviefile' if arr_type == 'radarr' else 'episodefile'}/{int(arr_file_id)}", timeout=30) or {}
+    except Exception:
+        return True    # can't tell which file it is: not deleted this time
+    return os.path.basename(f.get("path") or "") in names
+
+
 def users_own_file(arr_type, arr_file_id):
     """The file was moved in from a folder in your own library (the app's 'adopt' or your own manual import), not
     downloaded. Your own files are never deleted automatically (SEED Destiny's hchcsen 480i episodes had been adopted
     from your folder and were deleted as a 'second release'; Sonarr has no recycle bin). Only a file proven to be a
     download is not yours: one with no import record (dropped into the show's folder, found by a rescan), or a lookup
-    that failed, counts as your own. -> bool"""
+    that failed, counts as your own. A file on your keep list counts too. -> bool"""
+    if _is_kept(arr_type, arr_file_id):
+        return True
     if _import_origin(arr_type, arr_file_id) == "download":
         return False
     known = origin.get(arr_type, arr_file_id) or {}   # a file this app moved: its new record has no import of its own
