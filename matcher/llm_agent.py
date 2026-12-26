@@ -393,7 +393,11 @@ def _proved_by_name(arr_type, rel, names, years):
     and 'Nana Maru San Batsu', the Japanese title of '7O3X Fastest Finger First'. -> bool"""
     t = re.sub(r"[._]", " ", re.sub(r"^\s*\[[^\]]*\]\s*", "", rel or "")).strip()
     core = parser.norm_title(_RE_NAME_END.split(t, maxsplit=1)[0])
-    if len(core) < 6 or core not in {parser.norm_title(n) for n in names if n}:
+    known, w = {parser.norm_title(n) for n in names if n} - {""}, core.split()
+    # or two of them in a row: 'Save Me Lollipop -Mamotte! Lollipop_DVD_Dual Audio_Eng Subs_2003' (the year is a slip: 2006)
+    both = arr_type == "sonarr" and any(len(a) >= 6 and len(b) >= 6 and a in known and b in known
+                                        for i in range(1, len(w)) for a, b in [(" ".join(w[:i]), " ".join(w[i:]))])
+    if len(core) < 6 or not (core in known or both):
         return False
     return arr_type == "sonarr" or parser.extract_source_year(rel) in years
 
