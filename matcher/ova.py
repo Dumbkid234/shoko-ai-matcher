@@ -225,8 +225,9 @@ def numbers(t, own, total, years=(), plain=()):
     named = {y for o in own for y in hunter._RE_YEAR.findall(o)}   # 'Macross Flash Back 2012' came out in 1987
     if any(all(abs(int(y) - z) > 1 for z in years) for y in hunter._RE_YEAR.findall(re.sub(r"\b\d{3,4}x\d{3,4}\b", " ", t or "")) if y not in named) and years:
         return None
-    m = re.search(r"\bS(\d{1,2})(?:E(\d+))?\b", t or "", re.I)
-    if m and int(m.group(1)) > 1:
+    # an episode number anywhere counts: '... S01 1080p CR WEB-DL [1/9] - "...S01E02.Part.2..."' is the second
+    m = re.search(r"\bS(\d{1,2})E(\d+)\b", t or "", re.I) or re.search(r"\bS(\d{1,2})(?:E(\d+))?\b", t or "", re.I)
+    if m and int(m.group(1)) > 1 or re.search(r"\bS1\b", t):   # Prowlarr puts in 'S01'; 'S1' is the uploader's word for the season
         return None
     forms = [(n, None)]
     # '1973 Mazinger Z Tai Devilman', 'Special Edition IV The Cost of Freedom 2007'
@@ -257,6 +258,12 @@ def numbers(t, own, total, years=(), plain=()):
     return None
 
 
+def _by_year(t, own):
+    """Only the year tells the name from the show's: 'Kill Me Baby (2013)', and nothing says OVA. -> bool"""
+    n = _name_of(t)
+    return bool(re.search(r" (?:19|20)\d\d$", n)) and n in own and not _KIND.search(t)
+
+
 def pick(res, own, total, missing, minutes, years, skip, plain=()):
     """Releases for the missing numbers, the ones that fill most first. -> [(release, [numbers])]"""
     from . import hunter
@@ -275,6 +282,8 @@ def pick(res, own, total, missing, minutes, years, skip, plain=()):
         if total > 1 and num == (1, total) and not hunter._episode_range(re.sub(r"\[[^\]]*\]", " ", t)) and not _PACK.search(t) and not re.search(r"\bSeason 1\b", t) and int(r.get("files") or 0) < total:
             continue   # no number and nothing that says 'pack': Sonarr would put a single file on all of them
         n = num[1] - num[0] + 1
+        if _by_year(t, own) and size / 1e9 > 0.06 * minutes * n:
+            continue   # 'Kill Me Baby 2013 S01' is the OVA of 2013 only at an OVA's size: this one was the TV season
         if n > 1 and hunter._one_file(t) or size < 2.5e6 * minutes * n or size / 1e9 > hunter.MAX_GB_PER_MIN * minutes * n:
             continue   # a whole-entry name on one episode's size is one unnumbered episode: nobody knows which
         res_ = re.search(r"(2160|1080|720|576|480)p", t)
