@@ -2063,9 +2063,16 @@ _RE_ENGLISH = _re.compile(r"\b(?:eng(?:lish)?|en|dual[\s._-]?audio|multi[\s._-]?
 _RE_MULTI_ENGLISH = _re.compile(r"\bmulti\b.*(?:demihuman|nandesuka|toonshub|sylvar|varyg|smurf|flugel)", _re.I)
 
 
+# dubs nobody licensed: a fan or AI dub, English voices over the picture and no subtitles. The Mermaid Melody sets say so nowhere
+# (ADV's real dub never came out); your call: not wanted
+_RE_FAKE_DUB = _re.compile(r"\bfan[\s._-]?dub(?:bed)?\b|\bAI[\s._-]?dub(?:bed)?\b|^mermaid[\s._]melody\b.*\b1080p[\s._]web-?dl[\s._]aac[\s._]?2\.0[\s._]x264\b", _re.I)
+
+
 def _foreign_only(t):
     """'Really Is Sakamoto a Pervert? Sera's French Revolution' is an episode title: the word counts only next to the
     technical tags. What slips through is caught after import (subcheck: no English subtitles). -> bool"""
+    if _RE_FAKE_DUB.search(t or ""):
+        return True
     m = _RE_FOREIGN_ONLY.search(t or "")
     if not m or _RE_ENGLISH.search(t or ""):
         return False
