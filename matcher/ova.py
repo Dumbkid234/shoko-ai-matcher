@@ -116,14 +116,16 @@ def own_names(aid, titles, show_names, show_year=0):
     the OVA's title and the TV show's), and long enough to mean something. -> set"""
     from . import animedb
     show = {parser.norm_title(re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in show_names}
-    out = set()
+    out, year = set(), int((animedb.by_id(anidb_id=aid) or {}).get("year") or 0)
+    # the offline database has some anime twice, once without an AniDB number: the same year is the same anime
+    other = lambda h: int(h.get("anidb_id") or 0) != int(aid) and not (not h.get("anidb_id") and year and int(h.get("year") or 0) == year)
     for t in titles:
         n = parser.norm_title(t)
         y = re.search(r"^(.+) ((?:19|20)\d\d)$", n)
         if n in show or len(n) < 8 or len(n.split()) < 2 or (y and y.group(1) in show and (not show_year or int(y.group(2)) == int(show_year))):
             continue   # 'Haikyuu 2014' is the TV show, 'Drifters 2017' isn't the 2016 one
         # 'Magi: Sinbad no Bouken' is the OVA of 2014 and, as 'Magi: Sinbad no Bouken (TV)', the show of 2016
-        if any(int(h.get("anidb_id") or 0) != int(aid) for x in (t, f"{t} (TV)", f"{t} TV") for h in animedb.lookup_title(x, limit=8)):
+        if any(other(h) for x in (t, f"{t} (TV)", f"{t} TV") for h in animedb.lookup_title(x, limit=8)):
             continue
         out.add(n)
     return out
@@ -171,7 +173,7 @@ def _open_numbers(t):
 def _plain(t):
     """What Prowlarr and uploaders put into a name: BakaBT's 'Long Goodbye  Season 1 (BD 1080p)', Nyaa's 'Creamy Mami S01  - The
     Long Goodbye', '(BD 720p) [8465C3E3]-Chamele0n'"""
-    t = re.sub(r"\bS01\s{2,}(?=-\s)", " ", str(t or ""))
+    t = re.sub(r"\bS01\s{2,}(?=-\s)", " ", str(t or "").replace("\u00bd", " 1/2"))
     t = re.sub(r"\s+Season 1\b(?=\s*(?:[(\[|]|$))", " ", t)
     return re.sub(r"\]-[A-Za-z0-9]{2,20}(\.mkv)?\s*$", r"]\1", t)
 
@@ -231,7 +233,9 @@ def numbers(t, own, total, years=(), plain=()):
     bare_year = " ".join(w for w in n.split() if not (w.isdigit() and int(w) in years and w not in named))
     # 'Demon Slayer (Kimetsu no Yaiba) - Tsuzumi Mansion Arc'
     inside = _name_of(re.sub(r"\(([^()]{6,40})\)(?=\s*-\s)", r" \1 ", t))
-    forms += [(x, None) for x in (bare_year, inside) if x and x != n]
+    # 'Baki Season 1 (2016) | Baki OVA: Most Evil Death Row Convicts Special Anime (WEB 480p)'
+    sides = [_name_of(x) for x in re.sub(r"\[[^\]]*\]", " ", t).split("|")] if t.count("|") == 1 else []
+    forms += [(x, None) for x in [bare_year, inside] + sides if x and x != n]
     k = re.match(r"^(.*\S)\s+(?:ep(?:isode)? ?)?0*(\d{1,3})(?: ?v\d)?$", n)
     if k:
         forms.append((k.group(1), int(k.group(2))))
