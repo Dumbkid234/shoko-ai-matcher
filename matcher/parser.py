@@ -196,8 +196,14 @@ def parse_anime_filename(filename):
                     # Fallback: rightmost bare number that isn't at index 0 (avoids "86" or "300" title)
                     bare = [m for m in _RE_BARE_EP.finditer(cleaned) if m.start() > 0]
                     if bare:
-                        ep = int(bare[-1].group(1))
-                        title_cut = cleaned[:bare[-1].start()]
+                        # 'Uchuu Senkan Yamato 2202 Season 1 (BD 720p)' is a season, not its first episode: it replaced
+                        # Star Blazers (1974) S01E01
+                        whole = re.search(r"[\s._-]*\bseason[\s._]*$", cleaned[:bare[-1].start(1)], re.I)
+                        if whole:
+                            season = int(bare[-1].group(1))
+                        else:
+                            ep = int(bare[-1].group(1))
+                        title_cut = cleaned[:whole.start() if whole else bare[-1].start()]
 
     m_rng = _RE_EP_RANGE.search(stripped)
     if m_rng:

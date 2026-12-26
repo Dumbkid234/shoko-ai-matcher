@@ -1480,6 +1480,7 @@ def _own_title_season(t, ser):
 def _own_title_number(t):
     """(first, last) of the episodes such a release names, or None: 'Throne 05[x265-...]', 'Episodes 1-20 (v2 Batch)'"""
     flat = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", str(t or "")).replace("_", " ").replace(".", " ")
+    flat = _re.sub(r"(?i)\bseason\s*\d{1,2}\b", " ", flat)
     rng = _episode_range(flat)
     if rng:
         return rng
