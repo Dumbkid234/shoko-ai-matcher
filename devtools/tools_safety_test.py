@@ -228,7 +228,8 @@ TF = ["Tenchi Forever!", "Tenchi Muyo in Love 2 - Distant Memories", "Tenchi Muy
 check("first film for the third", hunter._movie_title_ok("[Exiled-Destiny] Tenchi Muyo! In Love Movie 1", {"year": 1999}, TF), 0.0)
 check("third film", hunter._movie_title_ok("Tenchi Forever! Movie 3 (1999)", {"year": 1999}, TF) > 0, True)
 check("french subs", [hunter._foreign_only(x) for x in ("First.Touch.2021.SUBFRENCH.1080p.CR.WEB-DL", "First.Touch.2021.1080p.CR.WEB-DL")], [True, False])
-check("chinese web", [hunter._foreign_only(x) for x in ("Mermaid.Melody.Pichi.Pichi.Pitch.S01.2003.2160p.IQ.WEB-DL.DDP2.0.H.265-HDSWEB", "GTO.S00E05.1080p.AMZN.WEB-DL.DDP2.0.H.264-CHDWEB", "Rock Lee S01E37 Guy-sensei is the New Hokage! IQ 200 1080p WEB-DL-Kitsune", "Mermaid Melody Pichi Pichi Pitch 53-65 - [1080p WEB-DL AAC 2.0 x264]", "Show.S01.1080p.IQ.WEB-DL.MULTI.SUBS-Grp")], [True, True, False, False, False])
+check("chinese web", [hunter._foreign_only(x) for x in ("Mermaid.Melody.Pichi.Pichi.Pitch.S01.2003.2160p.IQ.WEB-DL.DDP2.0.H.265-HDSWEB", "GTO.S00E05.1080p.AMZN.WEB-DL.DDP2.0.H.264-CHDWEB", "Rock Lee S01E37 Guy-sensei is the New Hokage! IQ 200 1080p WEB-DL-Kitsune", "Mermaid Melody Pichi Pichi Pitch 53-65 - [1080p WEB-DL AAC 2.0 x264]", "Show.S01.1080p.IQ.WEB-DL.MULTI.SUBS-Grp")], [True, True, False, True, False])
+check("fan dubs", [hunter._foreign_only(x) for x in ("Mermaid Melody 01 - The Lost Pearl (English Fandub)", "Show S01 AI-Dub 1080p", "Mermaid Melody Pichi Pichi Pitch Pure 1-13 - [1080p WEB-DL AAC 2.0 x264]", "[WSRN-Licca] Mermaid Melody Pichi Pichi Pitch Pure S01 [DVD H264 Hi10P 640x480]", "Show S01 1080p WEB-DL AAC 2.0 x264 Dubbed")], [True, True, True, False, False])
 
 # ---- what Radarr is sent, and one error not ending the run
 sent = []
