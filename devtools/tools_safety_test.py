@@ -684,6 +684,14 @@ _adb.longer_titles = lambda t, limit=80: [{"type": "TV", "anidb_id": a, "episode
 hunter.config.ttl_cached = lambda k, t, f: [{"seasonNumber": 2, "episodeNumber": n, "airDate": "1975-05-15"} for n in range(1, 40)]; hunter.http_pool.shoko_req = lambda m, p, **k: {"AirDate": "1975-05-15" if p.endswith("1271") else "1975-10-05"}
 check("a season AniDB has as its own anime", [hunter._season_entry({"id": 1, "title": "Getter Robo"}, 2, k) for k in ({955}, {955, 1271})], [1271, None])
 _adb.longer_titles, hunter.config.ttl_cached, hunter.http_pool.shoko_req = _sv
+from matcher import clients as _cl
+_sv2 = (_cl.config.LLM_OPENAI_URL, _cl.check_jellyfin_vram, _cl.unload_ollama, _cl.time, _cl.http_pool._openai_down["until"])
+_now = [1000.0]
+_cl.time = type("T", (), {"time": staticmethod(lambda: _now[0]), "sleep": staticmethod(lambda n: _now.__setitem__(0, _now[0] + n))})
+_cl.config.LLM_OPENAI_URL = "http://x"; _cl.check_jellyfin_vram = lambda force=False: (99999, 1); _cl.unload_ollama = lambda: None; _cl.http_pool._openai_down["until"] = 1060.0
+_cl.wait_for_vram_budget()
+check("the pause ends when the server is back", _now[0], 1060.0)
+_cl.config.LLM_OPENAI_URL, _cl.check_jellyfin_vram, _cl.unload_ollama, _cl.time, _cl.http_pool._openai_down["until"] = _sv2
 from matcher import speclinks as _sl
 _se = lambda *x: [{"episodeNumber": n, "title": t, "airDate": d} for n, t, d in x]
 _gu = _se((1, "Genesis of the Guyver", "1989-09-25"), (2, "Battle of the Guyver", "1989-10-25"), (3, "Mysterious Shadow", "1989-11-25"), (9, "Making of Guyver", "1995-01-01"))
