@@ -1594,6 +1594,7 @@ def scheduler_loop():
                                        f"{len(_h3.fix_disc_quality())} film qualities corrected"))
             from . import adopt as _adopt
             jobs.submit("adopt_auto", "Adopt hand-added folders into Sonarr/Radarr (weekly)", _adopt.auto_adopt)
+            jobs.submit("shoko_lost", "Files on disk that Shoko lost (daily)", _adopt.find_lost)
             from . import maintenance as _maint
             jobs.submit("maintenance", "Weekly maintenance (prune caches, compact database)", _maint.run)
         except Exception as ex:   # one bad cycle must never stop the scheduler

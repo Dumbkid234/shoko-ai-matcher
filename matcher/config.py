@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "10.197"
+VERSION = "10.198"
 # Bumped only when file-matching logic changes: pending proposals are then decided again once (not on every release)
 MATCH_LOGIC_VERSION = "10.141"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
@@ -100,7 +100,7 @@ ALLOWED_SETTINGS = {"auto_approve_tier1", "auto_blocklist_arr", "auto_sort_group
                     "group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",
                     "poster_auto", "poster_jf_refresh", "group_big_model", "hunt_auto", "hunt_budget", "hunt_fallback", "specials_auto", "seadex_auto", "guard_auto", "adopt_auto"}
 # written by the app itself, never from the UI
-INTERNAL_SETTINGS = {"protected_shows", "profile_restore", "raw_families", "strays_left", "origin_backfill_v1", "hunt_fill_rules", "hunt_ova_rules", "freeleech_open", "poster_pick", "poster_pick_previewed2", "hunt_last_run", "hunt_last_report", "maint_last", "groups_ai_last", "adopt_last", "pending_logic_version", "manami_updated", "nsfw_last", "orphan_roots", "audit_unlinked"}
+INTERNAL_SETTINGS = {"shoko_lost", "protected_shows", "profile_restore", "raw_families", "strays_left", "origin_backfill_v1", "hunt_fill_rules", "hunt_ova_rules", "freeleech_open", "poster_pick", "poster_pick_previewed2", "hunt_last_run", "hunt_last_report", "maint_last", "groups_ai_last", "adopt_last", "pending_logic_version", "manami_updated", "nsfw_last", "orphan_roots", "audit_unlinked"}
 
 scan_lock = threading.Lock()
 audit_lock = threading.Lock()
