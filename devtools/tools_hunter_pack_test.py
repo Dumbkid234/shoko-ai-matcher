@@ -280,4 +280,8 @@ check("no video", [hunter._not_a_video(x) for x in ("Tokyo Revengers S04E13 1080
 _kv = [{"path": "/d/Kinnikuman 087 (DVD).mkv", "episodes": [{"id": 87}]}, {"path": "/d/[\u30a2] \u30ad\u30f3 \u7b2c087\u8a71 (640x480 WMV9).wmv"}, {"path": "/d/[\u30a2] \u30ad\u30f3 \u7b2c136\u8a71 (640x480 WMV9).wmv"}]
 hunter._number_some_unread(_kv, {n: {"id": n, "seasonNumber": 1, "episodeNumber": n} for n in (87, 136)})
 check("Japanese episode numbers", [[e["id"] for e in v["episodes"]] for v in _kv], [[87], [136]])
+_pf = lambda t: tuple(hunter.parser.parse_anime_filename(t).get(k) for k in ("title", "season", "episode"))
+check("a season is no episode", [_pf("Uchuu Senkan Yamato 2202: Ai no Senshi-tachi Season 1 (BD 720p) [GHOST]"), _pf("[X] Kaguya-sama Season 3 [BD]"), _pf("[X] Overlord Season 2 - 05 [1080p].mkv")[2], _pf("Naruto Season 3 Episode 12.mkv")[2], _pf("[X] Mob Psycho 100 - 03.mkv")[2],
+    hunter._own_title_number("Souten no Ken: Regenesis Season 1 (WEB 720p) [Erai-Raws]"), hunter._own_title_number("Kinnikuman Scramble for the Throne 05 [x265]")],
+    [("Uchuu Senkan Yamato 2202: Ai no Senshi-tachi", 1, None), ("Kaguya-sama", 3, None), 5, 12, 3, None, (5, 5)])
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
