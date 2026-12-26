@@ -1319,12 +1319,16 @@ _RE_AUX_POST = _re.compile(r"\[\d+/\d+\].*\.(?:mkv|mp4|avi)\.\d{3}\b|\.(?:ass|sr
 _RE_PROMO = _re.compile(r"\b(?:trailers?|teasers?|gag\s*sub|PV\d*|CM\d*|promo(?:tional)?\s+video|preview)\b", _re.I)
 
 
+# 'Tokyo Revengers S04E13 1080p UNCENSORED ... (Dual-Audio, Multi-Subs).exe': a program, 960 MB of it
+_RE_PROGRAM = _re.compile(r"\.(?:exe|scr|bat|msi|lnk|ps1|vbs|apk)[\"')\]]*\s*$", _re.I)
+
+
 def _not_a_video(t, wanted_titles=""):
     """Releases that are no episode at all: a usenet post of one subtitle file ('[DmonHiro] Dr.Stone - Stone Wars
     [1/9] - "00 - Eve Of The Battle.ass"'), a disc image Sonarr can't import ('...Take.Off.S01.1080p.JPN.Blu-ray.AVC.
     LPCM': 108 GB), or a trailer / joke-subbed promo ('Grandizer vs Great Mazinger (Trailer, Gag Sub)') unless the
     wanted special itself is a trailer or PV. -> bool"""
-    if _RE_AUX_POST.search(t or "") or _RE_DISC.search(t or ""):
+    if _RE_AUX_POST.search(t or "") or _RE_DISC.search(t or "") or _RE_CAM.search(t or "") or _RE_PROGRAM.search(t or ""):
         return True
     return bool(_RE_PROMO.search(t or "")) and not _RE_PROMO.search(wanted_titles or "")
 
@@ -3608,6 +3612,15 @@ def _release_is_series(rec, cache):
 _RE_FILE_EPNUM = _re.compile(r"(?i)(?:\bS\d{1,2})?(?:\bE|\bEp\.?\s?|\s-\s)(\d{1,3})(?:v\d)?(?=\s|[\[(._-]|$)")
 
 
+_RE_JP_NO = _re.compile(r"\u7b2c\s*0*(\d{1,3})\s*[\u8a71\u56de]")
+
+
+def _file_numbers(name):
+    """The episode numbers in a file name; '\u7b2c136\u8a71' is Japanese for episode 136 (Kinnikuman's pack, 87-137). -> set"""
+    jp = {int(m.group(1)) for m in _RE_JP_NO.finditer(name)}
+    return jp or {int(m.group(1)) for m in _RE_FILE_EPNUM.finditer(name)}
+
+
 def _number_unread_files(vids, eps):
     """A sequel's pack named by its own title ('Space Battleship Yamato 2205 E05') was grabbed for one season of the
     show TVDB files it under (Star Blazers 2199 S3), and Sonarr can't read the files ('Invalid season or episode').
@@ -3624,7 +3637,7 @@ def _number_unread_files(vids, eps):
     for v in vids:
         name = os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]
         name = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", name)
-        found = {int(m.group(1)) for m in _RE_FILE_EPNUM.finditer(name)}
+        found = _file_numbers(name)
         if len(found) != 1:
             return
         nums.append(found.pop())
@@ -3726,24 +3739,28 @@ def _number_some_unread(vids, eps):
     if len(seasons) != 1 or 0 in seasons:
         return
     taken = {int(e.get("id") or 0) for v in vids for e in v.get("episodes") or []}
+    twice = []
     by_no = {int(e.get("episodeNumber") or 0): (i, e) for i, e in eps.items()}
     for v in vids:
         if v.get("episodes"):
             continue
         name = os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]
         name = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", name)
-        found = {int(m.group(1)) for m in _RE_FILE_EPNUM.finditer(name)}
+        found = _file_numbers(name)
         if len(found) != 1:
             continue
         n = found.pop()
         if n not in by_no:
             continue
         i, e = by_no[n]
+        if i in taken and _RE_JP_NO.search(name):
+            twice.append(v)   # episodes 87-91 are in the pack twice, once under a Japanese name
         if i in taken or e.get("hasFile"):
             continue
         taken.add(i)
         v["episodes"] = [{"id": i, "seasonNumber": e.get("seasonNumber"), "episodeNumber": n, "hasFile": e.get("hasFile"),
                           "monitored": e.get("monitored", True)}]
+    vids[:] = [v for v in vids if v not in twice]
 
 
 def _number_whole_run(items, eps, rel_title):

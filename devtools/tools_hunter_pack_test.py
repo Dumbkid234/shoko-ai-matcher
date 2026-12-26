@@ -276,4 +276,8 @@ animedb.lookup_title = lambda t, limit=8: [{"anidb_id": 5, "year": 2017}, {"anid
 check("the same anime twice in the database", ova.own_names(5, ["Futatsu no Kuma", "Mirai Nikki Mono"], ["Sakura"]), {"futatsu no kuma"})
 animedb.lookup_title, animedb.by_id = _lt, _bi
 check("a heading several specials share", [ova.heading([f"The Endless Odyssey: {x}" for x in "abc"], "Space Pirate Captain Harlock"), ova.heading(["OVA: a", "OVA: b", "OVA: c"], "X"), ova.heading(["The Endless Odyssey: a"], "X")], ["Space Pirate Captain Harlock The Endless Odyssey", None, None])
+check("no video", [hunter._not_a_video(x) for x in ("Tokyo Revengers S04E13 1080p UNCENSORED DSNP WEB-DL (Dual-Audio, Multi-Subs).exe", "[WonderhoyRips] Puella Magi Madoka Magica the Movie (2026) [720p CAM V1][H.264]", "[HnG] Kinnikuman 001 (DVD).mkv", "www.site.com")], [True, True, False, False])
+_kv = [{"path": "/d/Kinnikuman 087 (DVD).mkv", "episodes": [{"id": 87}]}, {"path": "/d/[\u30a2] \u30ad\u30f3 \u7b2c087\u8a71 (640x480 WMV9).wmv"}, {"path": "/d/[\u30a2] \u30ad\u30f3 \u7b2c136\u8a71 (640x480 WMV9).wmv"}]
+hunter._number_some_unread(_kv, {n: {"id": n, "seasonNumber": 1, "episodeNumber": n} for n in (87, 136)})
+check("Japanese episode numbers", [[e["id"] for e in v["episodes"]] for v in _kv], [[87], [136]])
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
