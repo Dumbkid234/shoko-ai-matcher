@@ -291,4 +291,10 @@ check("files told apart", [[x[0] for x in _pl(2, ["/d/[Abystoma][Seto no Hanayom
         {1: "Shiny Festa Harmonic Score: Music in the World", 2: "Shiny Festa Rhythmic Record: Music is a Friend", 3: "Shiny Festa Melodic Disc: Music of Love"}),
     _pl(2, ["/d/a.mkv", "/d/b.mkv"], {1: "One", 2: "Two"})],
     [[1, 2], [(1, "OVA I.mkv"), (2, "OVA II.mkv")], (3, "[S] Kenichi OVA - 03 (DVD)"), [(1, "The iDOLM@STER - Shiny Fes"), (2, "The iDOLM@STER - Shiny Fes"), (3, "The iDOLM@STER - Shiny Fes")], []])
+from matcher import arrs, db as _db, http_pool as _hp
+_ar = _hp.arr_req; _hp.arr_req = lambda *a, **k: None
+arrs.monitor([901], True); arrs.monitor([902, 903], False)
+_hp.arr_req = _ar
+with _db.db_conn() as _c:
+    check("turned off stays off", [(r[0], bool(r[1])) for r in _c.execute("SELECT episode_id, searched_at FROM specials_log WHERE episode_id IN (901,902,903) ORDER BY 1")], [(902, True), (903, True)])
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
