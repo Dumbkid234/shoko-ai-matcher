@@ -284,4 +284,11 @@ _pf = lambda t: tuple(hunter.parser.parse_anime_filename(t).get(k) for k in ("ti
 check("a season is no episode", [_pf("Uchuu Senkan Yamato 2202: Ai no Senshi-tachi Season 1 (BD 720p) [GHOST]"), _pf("[X] Kaguya-sama Season 3 [BD]"), _pf("[X] Overlord Season 2 - 05 [1080p].mkv")[2], _pf("Naruto Season 3 Episode 12.mkv")[2], _pf("[X] Mob Psycho 100 - 03.mkv")[2],
     hunter._own_title_number("Souten no Ken: Regenesis Season 1 (WEB 720p) [Erai-Raws]"), hunter._own_title_number("Kinnikuman Scramble for the Throne 05 [x265]")],
     [("Uchuu Senkan Yamato 2202: Ai no Senshi-tachi", 1, None), ("Kaguya-sama", 3, None), 5, 12, 3, None, (5, 5)])
+_pl = lambda n, files, titles=None: [(i, ova.os.path.basename(v["path"])[:26]) for v, i in ova.plan([{"path": f, "size": 4e8} for f in files], {"total": n, "episodes": {k: k for k in range(1, n + 1)}}, {"seto no hanayome ova", "bakuon"}, titles)]
+check("files told apart", [[x[0] for x in _pl(2, ["/d/[Abystoma][Seto no Hanayome][OVA1 - Jin][BDRIP][720P] [F77CE0EF].mkv", "/d/[Abystoma][Seto no Hanayome][OVA2 - Gi][BDRIP][720P] [FD37DEA4].mkv", "/d/Extra/Special/[R] Seto no Hanayome - OVA Gi SP (DVDRip).mkv"])],
+    _pl(2, ["/d/Bakuon!!/OVA II.mkv", "/d/Bakuon!!/OVA I.mkv"]), _pl(3, [f"/d/[S] Kenichi OVA - 0{n} (DVD).mkv" for n in (1, 2, 3)] + ["/d/[S] Kenichi OVA 02 - 03 Special (852x480).mkv"])[-1],
+    _pl(3, ["/d/The iDOLM@STER - Shiny Festa - Funky Note - Music is a Friend [720p].mkv", "/d/The iDOLM@STER - Shiny Festa - Groovy Tune - Music of Love [720p].mkv", "/d/The iDOLM@STER - Shiny Festa - Honey Sound - Music in the World [720p].mkv"],
+        {1: "Shiny Festa Harmonic Score: Music in the World", 2: "Shiny Festa Rhythmic Record: Music is a Friend", 3: "Shiny Festa Melodic Disc: Music of Love"}),
+    _pl(2, ["/d/a.mkv", "/d/b.mkv"], {1: "One", 2: "Two"})],
+    [[1, 2], [(1, "OVA I.mkv"), (2, "OVA II.mkv")], (3, "[S] Kenichi OVA - 03 (DVD)"), [(1, "The iDOLM@STER - Shiny Fes"), (2, "The iDOLM@STER - Shiny Fes"), (3, "The iDOLM@STER - Shiny Fes")], []])
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
