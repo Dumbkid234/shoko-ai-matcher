@@ -489,6 +489,48 @@ def adopt_strays(dry=False):
     return out
 
 
+def lost_files(known, roots=("/anime", "/Anime Movies"), now=None):
+    """Videos on disk for two hours or more that Shoko doesn't list: Jellyfin doesn't show them and no duplicate is seen.
+    known: {path under its root}. -> [path]"""
+    now, out = now or time.time(), []
+    for root in roots:
+        for d, _, fs in os.walk(root):
+            for f in fs:
+                p = os.path.join(d, f)
+                if f.lower().endswith(_VIDEO) and os.path.relpath(p, root) not in known:
+                    try:
+                        if now - os.stat(p).st_ctime > 7200:
+                            out.append(p)
+                    except OSError:
+                        pass
+    return sorted(out)
+
+
+def find_lost():
+    """Daily: files Shoko lost are asked for again with a scan of its folders. One it still doesn't list a day later is in its
+    database but not in its memory (renamed while it was being added: 'UNIQUE constraint failed: VideoLocal.Hash'), which
+    only a restart of Shoko cures: that is said, never done here. -> (ok, message)"""
+    import json
+    from . import db
+    old = json.loads(db.get_setting("shoko_lost", "{}") or "{}")
+    if time.time() - int(old.get("at") or 0) < 86400:
+        return True, "Looked for files Shoko lost today"
+    config.ttl_invalidate("adopt_shoko_index")
+    known = {rp for rows in _shoko_index().values() for rp, _ in rows}
+    if not known:
+        return False, "Shoko lists no files"
+    lost = lost_files(known)
+    stuck = [p for p in lost if p in set(old.get("files") or [])]
+    if lost:
+        for fo in http_pool.shoko_req("GET", "/api/v3/ManagedFolder", timeout=20) or []:
+            http_pool.shoko_req("GET", f"/api/v3/ManagedFolder/{int(fo['ID'])}/Scan", timeout=60)
+    db.set_setting("shoko_lost", json.dumps({"at": int(time.time()), "files": lost[:500]}))
+    msg = f"Files Shoko lost: {len(lost)}" + (", scan asked" if lost else "") + (
+        f"; {len(stuck)} still lost since yesterday, restart Shoko: " + "; ".join(os.path.basename(p)[:80] for p in stuck[:5]) if stuck else "")
+    config.diag_log("SHOKO", msg)
+    return True, msg
+
+
 def unmanaged_folders(root="/anime"):
     """Top-level library folders Sonarr/Radarr don't know (hand-added packs)."""
     app, what = ("sonarr", "series") if root == "/anime" else ("radarr", "movie")

@@ -364,6 +364,11 @@ check("file's own title", slot("[AT] Pokemon Chronicles - 019 - Of Meowth And Po
 check("opening", slot("[smol] Show - NCED 01 (BD).mkv", [("Credits", 1, "Chapter L", "2005-12-23")], 1.5, "Show", *HC), None)
 check("same day, another length", slot("[X] Show - Extra.mkv", [("Special", 3, "Extra", "2005-12-23")], 3, "Show", *HC), None)
 SHOWS = [{"title": "Mobile Suit Gundam", "tmdbId": 1}, {"title": "Mobile Suit Gundam ZZ", "tmdbId": 0}, {"title": "Mobile Suit Zeta Gundam", "tmdbId": 13674}]
+import tempfile as _tf
+with _tf.TemporaryDirectory() as _d:
+    os.makedirs(_d + "/Show")
+    for _f in ("a.mkv", "b.mkv", "c.ass"): open(f"{_d}/Show/{_f}", "w").close()
+    check("lost files", [[os.path.basename(p) for p in adopt.lost_files({"Show/a.mkv"}, (_d,), time.time() + x)] for x in (0, 9000)], [[], ["b.mkv"]])
 check("longest show name first", [[x["title"] for x in g] for g in adopt._show_groups("[h] Mobile Suit Gundam ZZ S00E01 [BD].mkv", "Mobile Suit Gundam ZZ", {13674}, SHOWS)], [["Mobile Suit Gundam ZZ"], ["Mobile Suit Zeta Gundam"]])
 check("show name with an accent", [x["title"] for g in adopt._show_groups("[AT] Pokemon Chronicles - 020 - Trouble In Big Town.mkv", "Pocket Monsters", set(), [{"title": "Pokémon"}, {"title": "Pokémon Chronicles"}]) for x in g], ["Pokémon Chronicles"])
 adopt.http_pool.arr_req = lambda *a, **k: [{"quality": {"id": 30, "name": "Remux-1080p"}}]
