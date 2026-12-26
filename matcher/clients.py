@@ -327,10 +327,15 @@ def pull_model(name, progress=None):
 def wait_for_vram_budget():
     # A separate llama.cpp server (LLM_OPENAI_URL) holds its own small, fixed share of VRAM and keeps it either way:
     # pausing frees nothing, so the matcher only yields while it is falling back to Ollama
-    if config.LLM_OPENAI_URL and time.time() >= http_pool._openai_down["until"]:
-        return
     paused_at = None
     while True:
+        # asked every time round: the server was gone for a minute on Dec 25, 2026, a film was being transcoded, and the
+        # guard waited 3 hours for the film to end, with every hunt and subtitle check behind it
+        if config.LLM_OPENAI_URL and time.time() >= http_pool._openai_down["until"]:
+            if paused_at is not None:
+                config.set_state(paused_vram=False)
+                telemetry.record_vram_pause(time.time() - paused_at)
+            return
         est_mb, vid_trans = check_jellyfin_vram(force=True)
         if est_mb < config.VRAM_PAUSE_MB:
             config.set_state(paused_vram=False)
