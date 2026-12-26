@@ -1687,7 +1687,9 @@ def hunt_sonarr(budget, now, report):
     def _turn_of(sid):
         logged = [rows.get(f"sonarr:ep:{e['id']}") for _, e in by_series[sid]]
         retry = any(r and r["pushed_at"] and now - int(r["pushed_at"]) < 3 * _DAY for r in logged)   # sent recently yet due again
-        return not retry, min(int(r["last_hunt"] or 0) if r else 0 for r in logged)
+        # then a show just added, with nothing of it yet (Mermaid Melody, 91 episodes, waited behind 200 never-hunted specials)
+        whole = not any(logged) and any(int(e.get("seasonNumber") or 0) > 0 for _, e in by_series[sid]) and len(logged) > 1
+        return not retry, not whole, min(int(r["last_hunt"] or 0) if r else 0 for r in logged)
     order = _missing_first(sorted(by_series, key=_turn_of), lambda sid: any(k == "missing" for k, _ in by_series[sid]))
     lib = audit._sonarr_title_library()
     for sid in order:
@@ -2050,7 +2052,10 @@ _RE_UNKNOWN_SERIES = _re.compile(r"^unknown series", _re.I)
 _RE_FOREIGN_ONLY = _re.compile(r"\b(?:leg|legendad[oa]s?|legendas|dublad[oa]|vostfr|vosta|vosi|sub[\s._-]?(?:esp|ita|french|fra?|ptbr|pt)|"
                                r"castellano|latino|pt[\s._-]?br|vff|vfq|vfi|vf2|truefrench|multi(?![\s._-]?(?:audio|subs?|lang)))\b|"
                                r"\b(?:french|german)(?=[\s._-]*(?:\d{3,4}p|web|blu-?ray|bd|dvd|hdtv|dl\b|subs?\b|dub|[xh]\.?26|aac|ac3|e?ac-?3|flac|[\])]|$))|"
-                               r"\bsub\b.*-fw$", _re.I)   # group FW: French web releases, 'SUB' = French subtitles
+                               r"\bsub\b.*-fw$|"   # group FW: French web releases, 'SUB' = French subtitles
+                               # Chinese web groups and iQIYI: Chinese subtitles only (all five of CHDWEB's Great Teacher Onizuka OVAs;
+                               # 50 GB of 'Mermaid.Melody.S01.2160p.IQ.WEB-DL-HDSWEB' taken over an English-subtitled DVD pack)
+                               r"-(?:hdsweb|chdweb|hhweb|adweb|mweb|ourtv)\b|\b(?:iq|iqiyi|youku)[\s._-]+web", _re.I)
 _RE_ENGLISH = _re.compile(r"\b(?:eng(?:lish)?|en|dual[\s._-]?audio|multi[\s._-]?subs?|multisub)\b", _re.I)
 
 
