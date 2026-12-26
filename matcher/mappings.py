@@ -350,6 +350,9 @@ class MappingIndex:
             nums = resolve_episode_in_range_dict(int(ep_num), rng)
             if nums:
                 out.append((tv, season_num, nums))
+        if not out and scope == SHOKO_TYPE_TO_SCOPE.get("episode", "R"):
+            from . import speclinks
+            out = speclinks.special_of(anidb_id, ep_num, tvdb_id)
         return out
 
     def anidb_matches_external(self, anidb_id, tvdb_id=None, tmdb_id=None, imdb_id=None):

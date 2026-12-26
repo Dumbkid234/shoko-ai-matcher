@@ -9,10 +9,11 @@ import re
 import time
 import urllib.parse
 
-from . import arrs, config, db, http_pool, parser
+from . import arrs, config, db, http_pool, parser, speclinks
 
 ENTRIES_PER_RUN = 40     # AniDB entries searched per run
 PUSHES_PER_RUN = 40
+RULES = "10.189"
 TITLES_PER_ENTRY = 2     # names searched per entry
 WAIT_DAYS = 14           # out this long before any version is taken
 _KIND = re.compile(r"\b(?:ovas?|oads?|onas?|specials?|sp|movie|the movie)\b", re.I)
@@ -65,6 +66,9 @@ def entries(wanted, now):
         if kind != "missing" or int(e.get("seasonNumber") or 0) or not e.get("monitored") or not "" < str(e.get("airDateUtc") or "") <= old:
             continue
         hits = mappings.MAPPINGS.resolve_episode(tvdb_id=(e.get("series") or {}).get("tvdbId"), season=0, episode=int(e["episodeNumber"]), media_type="show") or []
+        if not hits:
+            known = speclinks.entry_of((e.get("series") or {}).get("tvdbId"), e["episodeNumber"])
+            hits = [(known[0], "Episode", [known[1]])] if known else []
         if len(hits) == 1 and hits[0][1] == "Episode" and len(hits[0][2]) == 1:
             out.setdefault((int(hits[0][0]), int(e["seriesId"])), {})[int(hits[0][2][0])] = e
     return out
@@ -94,6 +98,7 @@ def names(aid):
         a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}", timeout=15) or {}
         e.setdefault("episodes", a.get("EpisodeCount"))
         ts = [t for t in a.get("Titles") or [] if t.get("Language") in ("x-jat", "en")]
+        e["known"] = {parser.norm_title(t["Name"]) for t in ts}   # English or Japanese: a synonym can be Italian
         found = [a.get("Title") or ""] + [t["Name"] for t in ts if t.get("Type") in ("Main", "Official")] + found + [t["Name"] for t in ts]
     except Exception:
         pass
@@ -111,14 +116,16 @@ def own_names(aid, titles, show_names, show_year=0):
     the OVA's title and the TV show's), and long enough to mean something. -> set"""
     from . import animedb
     show = {parser.norm_title(re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in show_names}
-    out = set()
+    out, year = set(), int((animedb.by_id(anidb_id=aid) or {}).get("year") or 0)
+    # the offline database has some anime twice, once without an AniDB number: the same year is the same anime
+    other = lambda h: int(h.get("anidb_id") or 0) != int(aid) and not (not h.get("anidb_id") and year and int(h.get("year") or 0) == year)
     for t in titles:
         n = parser.norm_title(t)
         y = re.search(r"^(.+) ((?:19|20)\d\d)$", n)
         if n in show or len(n) < 8 or len(n.split()) < 2 or (y and y.group(1) in show and (not show_year or int(y.group(2)) == int(show_year))):
             continue   # 'Haikyuu 2014' is the TV show, 'Drifters 2017' isn't the 2016 one
         # 'Magi: Sinbad no Bouken' is the OVA of 2014 and, as 'Magi: Sinbad no Bouken (TV)', the show of 2016
-        if any(int(h.get("anidb_id") or 0) != int(aid) for x in (t, f"{t} (TV)", f"{t} TV") for h in animedb.lookup_title(x, limit=8)):
+        if any(other(h) for x in (t, f"{t} (TV)", f"{t} TV") for h in animedb.lookup_title(x, limit=8)):
             continue
         out.add(n)
     return out
@@ -139,7 +146,7 @@ def sibling_titles(aid, tvdb):
 
 def _canon(n):
     """OVA, OVAs and OAD are one word: 'Food Wars! OVAs' is posted as 'Shokugeki no Souma OVA' and AniDB says 'OAD'"""
-    return re.sub(r"\b(?:ovas?|oads?)\b", "ova", n)
+    return re.sub(r"\s+", " ", re.sub(r"\bthe\b", " ", re.sub(r"\b(?:ovas?|oads?)\b", "ova", n))).strip()
 
 
 def _is_own(name, own):
@@ -163,9 +170,18 @@ def _open_numbers(t):
     return re.sub(r"\[(\d{1,3}(?:v\d)?(?:\s*[-~]\s*\d{1,3})?)\]", r" \1 ", str(t or ""))
 
 
+def _plain(t):
+    """What Prowlarr and uploaders put into a name: BakaBT's 'Long Goodbye  Season 1 (BD 1080p)', Nyaa's 'Creamy Mami S01  - The
+    Long Goodbye', '(BD 720p) [8465C3E3]-Chamele0n'"""
+    t = re.sub(r"\bS01\s{2,}(?=-\s)", " ", str(t or "").replace("\u00bd", " 1/2"))
+    t = re.sub(r"\s+Season 1\b(?=\s*(?:[(\[|]|$))", " ", t)
+    return re.sub(r"\]-[A-Za-z0-9]{2,20}(\.mkv)?\s*$", r"]\1", t)
+
+
 def _name_of(t):
     """The name in front of numbers and tags, normalised"""
     from . import hunter
+    t = _plain(t)
     flat = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", str(t or "")).replace("_", " ")
     flat = re.sub(r"\.(?:mkv|mp4|avi|ogm)\b.*$", "", flat, flags=re.I)
     flat = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", flat)
@@ -175,6 +191,22 @@ def _name_of(t):
         flat = re.split(r"(?<!\d)0*%d\s*(?:-|~|to)\s*0*%d(?!\d)" % rng, flat, maxsplit=1)[0]
     flat = re.sub(r"\b(?:episodes?|ep|vol(?:ume)?|complete|batch|collection)\b\.?\s*$", " ", flat.strip(" -~"), flags=re.I)
     return parser.norm_title(flat.strip(" -~"))
+
+
+def heading(eps, show):
+    """What three or more specials' titles all start with, behind the show's name. -> title or None"""
+    heads = {str(t or "").split(":")[0].strip() for t in eps}
+    h = next(iter(heads)) if len(heads) == 1 and len(eps) >= 3 and all(":" in str(t) for t in eps) else ""
+    show = re.sub(r"\s*\(\d{4}\)\s*$", "", show or "")
+    if len(re.sub(r"\W|\d", "", h)) < 8 or parser.norm_title(h) == parser.norm_title(show):
+        return None
+    return h if parser.norm_title(h).startswith(parser.norm_title(show)) else f"{show} {h}"
+
+
+def twin_years(aid, titles):
+    """The years of other anime with one of these titles: 'Magi: Sinbad no Bouken' is the OVA of 2014 and the TV show of 2016"""
+    from . import animedb
+    return {int(h.get("year") or 0) for t in titles for x in (t, f"{t} (TV)", f"{t} TV") for h in animedb.lookup_title(x, limit=8) if int(h.get("anidb_id") or 0) != int(aid)} - {0}
 
 
 def generic(own, show_names):
@@ -188,14 +220,22 @@ def numbers(t, own, total, years=(), plain=()):
     Man-OAD.1' is the first of six shorts, not the one-episode OVA 'Road to Hero'.
     (first, last) episode of the entry a release holds, when its name is one of the entry's own; else None"""
     from . import hunter
-    t = _open_numbers(t)
+    t = _plain(_open_numbers(t))
     n = _name_of(t)
-    if any(all(abs(int(y) - z) > 1 for z in years) for y in hunter._RE_YEAR.findall(re.sub(r"\b\d{3,4}x\d{3,4}\b", " ", t or ""))) and years:
+    named = {y for o in own for y in hunter._RE_YEAR.findall(o)}   # 'Macross Flash Back 2012' came out in 1987
+    if any(all(abs(int(y) - z) > 1 for z in years) for y in hunter._RE_YEAR.findall(re.sub(r"\b\d{3,4}x\d{3,4}\b", " ", t or "")) if y not in named) and years:
         return None
     m = re.search(r"\bS(\d{1,2})(?:E(\d+))?\b", t or "", re.I)
     if m and int(m.group(1)) > 1:
         return None
     forms = [(n, None)]
+    # '1973 Mazinger Z Tai Devilman', 'Special Edition IV The Cost of Freedom 2007'
+    bare_year = " ".join(w for w in n.split() if not (w.isdigit() and int(w) in years and w not in named))
+    # 'Demon Slayer (Kimetsu no Yaiba) - Tsuzumi Mansion Arc'
+    inside = _name_of(re.sub(r"\(([^()]{6,40})\)(?=\s*-\s)", r" \1 ", t))
+    # 'Baki Season 1 (2016) | Baki OVA: Most Evil Death Row Convicts Special Anime (WEB 480p)'
+    sides = [_name_of(x) for x in re.sub(r"\[[^\]]*\]", " ", t).split("|")] if t.count("|") == 1 else []
+    forms += [(x, None) for x in [bare_year, inside] + sides if x and x != n]
     k = re.match(r"^(.*\S)\s+(?:ep(?:isode)? ?)?0*(\d{1,3})(?: ?v\d)?$", n)
     if k:
         forms.append((k.group(1), int(k.group(2))))
@@ -232,7 +272,7 @@ def pick(res, own, total, missing, minutes, years, skip, plain=()):
         num = numbers(t, own, total, years, plain)
         if not num:
             continue
-        if total > 1 and num == (1, total) and not hunter._episode_range(re.sub(r"\[[^\]]*\]", " ", t)) and not _PACK.search(t) and int(r.get("files") or 0) < total:
+        if total > 1 and num == (1, total) and not hunter._episode_range(re.sub(r"\[[^\]]*\]", " ", t)) and not _PACK.search(t) and not re.search(r"\bSeason 1\b", t) and int(r.get("files") or 0) < total:
             continue   # no number and nothing that says 'pack': Sonarr would put a single file on all of them
         n = num[1] - num[0] + 1
         if n > 1 and hunter._one_file(t) or size < 2.5e6 * minutes * n or size / 1e9 > hunter.MAX_GB_PER_MIN * minutes * n:
@@ -352,6 +392,10 @@ def fill(now, report, dry=False):
     q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000", timeout=60) or {}
     queued = {int(x["episodeId"]) for x in q.get("records") or [] if x.get("episodeId")}
     todo = {k: {n: e for n, e in v.items() if int(e["id"]) not in queued} for k, v in entries(hunter._sonarr_wanted(), now).items()}
+    if not dry and db.get_setting("hunt_ova_rules", "") != RULES:   # names are read better now: all are worth another look
+        with db.db_conn() as c:
+            c.execute("UPDATE hunt_log SET last_hunt=0, misses=0 WHERE item_key LIKE 'sonarr:ova:%' AND result LIKE 'nothing usable%'")
+        db.set_setting("hunt_ova_rules", RULES)
     rows = hunter._log_rows()
     order = sorted((k for k in todo if todo[k] and (dry or hunter._due(f"sonarr:ova:{k[0]}", now, missing=True, rows=rows))),
                    key=lambda k: (int(rows[f"sonarr:ova:{k[0]}"]["last_hunt"] or 0) if f"sonarr:ova:{k[0]}" in rows else 0, -len(todo[k])))
@@ -372,14 +416,22 @@ def fill(now, report, dry=False):
             continue
         entry, titles = names(aid)
         if str(entry.get("type") or "").upper() == "MOVIE" and config.ANIME_RADARR_URL:
-            continue   # films go to Radarr (route_film)
+            # films go to Radarr; a short one ('Grendizer vs. Great Mazinger', 25 minutes) or one Radarr can't have is searched here
+            if any(int(e.get("runtime") or 0) >= hunter.FILM_MIN_MINUTES or not e.get("runtime") for e in eps.values()) and (
+                    dry or any(hunter.route_film(ser, e) for e in eps.values())):
+                continue
         label = f"{ser.get('title')}: {titles[0] if titles else aid}"
         show_names = [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or [] if a.get("seasonNumber") in (None, -1)] + sibling_titles(aid, ser.get("tvdbId"))
         own = own_names(aid, titles, show_names, int(ser.get("year") or 0))
         plain = generic(own, show_names)
         ask = [t for t in titles if parser.norm_title(t) in own]
+        head = heading([e.get("title") for e in eps.values()], ser.get("title"))
+        if head:   # 'The Endless Odyssey: ...' thirteen times: 'Space Pirate Captain Harlock The Endless Odyssey'
+            own.add(parser.norm_title(head))
+            ask = ask[:1] + [head]
         if len(ask) > TITLES_PER_ENTRY:   # two different names, not two spellings of one
-            far = min(ask[1:], key=lambda t: len(set(parser.norm_title(t).split()) & set(parser.norm_title(ask[0]).split())))
+            more = [t for t in ask[1:] if parser.norm_title(t) in (entry.get("known") or ())] or ask[1:]
+            far = min(more, key=lambda t: len(set(parser.norm_title(t).split()) & set(parser.norm_title(ask[0]).split())))
             ask = [ask[0], far]
         if not ask:
             if not dry:
@@ -403,7 +455,8 @@ def fill(now, report, dry=False):
         total = max([int(entry.get("episodes") or 0)] + list(eps))
         minutes = max([int(e.get("runtime") or 0) for e in eps.values()] + [int(entry.get("episode_minutes") or 0)]) or 24
         years = {int(str(e.get("airDate") or "0")[:4] or 0) for e in eps.values()} | {int(entry.get("year") or 0)}
-        skip = lambda t: t in failed or hunter._norm_rel(t) in used or any("crc:" + m.upper() in used for m in hunter._RE_CRC.findall(t))
+        twins = twin_years(aid, titles) - {int(entry.get("year") or 0)}
+        skip = lambda t: any(int(y) in twins for y in hunter._RE_YEAR.findall(t)) or t in failed or hunter._norm_rel(t) in used or any("crc:" + m.upper() in used for m in hunter._RE_CRC.findall(t))
         choose = lambda nums: pick(list(res.values()), own, total, nums, minutes, years - {0}, skip, plain)
         picks = choose(set(eps))
         done, why, open_, name_ok = {}, "", set(eps), True
