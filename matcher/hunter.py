@@ -3536,7 +3536,9 @@ def clean_stale_blocked():
             if named[0].get("_lost") and _all_have_files(named):
                 why = "Sonarr lost track of it and every episode it was grabbed for has a file"
                 if str(rows[0].get("protocol") or "").lower() == "torrent":
-                    removed += _untrack(rows[0], why)
+                    # Sonarr answers 200 to a plain 'stop tracking' and then keeps a download with no series ('unable to
+                    # ignore download for unknown series'); marking it blocklisted does end it, and nothing is searched
+                    removed += _untrack(rows[0], why, blocklist=True)
                 else:
                     removed += _remove_queue(rows[0], blocklist=False, why=why)
                 continue
