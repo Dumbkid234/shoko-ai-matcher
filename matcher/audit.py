@@ -389,7 +389,14 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
         elif arr_type == "sonarr" and len(eps) == 1:
             ep_dt = parser.parse_date(eps[0].get("air_date"))
             ser_yr = int(target_year) if target_year else None
-            if ep_dt:
+            try:
+                other = _year_of_other_show(rel, target_title, rel_yr, ser_yr)
+            except Exception as yx:
+                print(f"[WARN] Same-name check failed: {yx}")
+                other = None
+            if other:
+                blatant.append(f"Release is the show of the same name from {other}, which you have too, not the {ser_yr} one")
+            elif ep_dt:
                 if ep_dt > today + datetime.timedelta(days=14) and rel_yr <= today.year:
                     blatant.append(f"Release year ({rel_yr}) conflicts with future Sonarr air date ({ep_dt.isoformat()})")
                 elif abs(rel_yr - ep_dt.year) > 1 and (not ser_yr or abs(rel_yr - ser_yr) > 1):
@@ -506,12 +513,28 @@ def _tvdb_folded(shoko_ep, shoko_series_name, arr_hint):
     return bool(extra) and extra <= set(parser.norm_title(aep.get("title") or "").split())
 
 
+def _year_of_other_show(rel, title, rel_yr, ser_yr, library=None):
+    """The year in the release is the year of the other show with this name: 'Hunter x Hunter (2011) - S01E27' was
+    grabbed 45 times for the 1999 series the day that was added, 100 GB already in the library. -> its year or None"""
+    if not rel_yr or not ser_yr or abs(int(rel_yr) - int(ser_yr)) <= 1:
+        return None
+    base = lambda t: parser.norm_title(re.sub(r"\s*\(\d{4}\)\s*$", "", t or ""))
+    if library is None:
+        library = config.ttl_cached("sonarr_name_years", 600, lambda: [(s.get("title") or "", int(s.get("year") or 0))
+                                                                      for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []])
+    want = base(title)
+    # the year belongs to the name: right behind it, not an episode's date further on
+    if not want or not parser.norm_title(rel).split(str(rel_yr))[0].strip().endswith(want):
+        return None
+    return next((y for t, y in library if y == int(rel_yr) and base(t) == want), None)
+
+
 def _no_research(reason):
     """Refusals that a new search would only repeat: a special reached through a name or number it shares with the
     show (Honey and Clover S00E01 by absolute 12; Pokémon: The Arceus Chronicles S00E01 has the show's own name and
     was refused three times in a row, one re-search after another). The Hunter looks for these by their own title."""
     r = str(reason or "")
-    return r.startswith("Grabbed for special") or r.startswith("The special S00E")
+    return r.startswith("Grabbed for special") or r.startswith("The special S00E") or "the show of the same name from" in r
 
 
 def blocklist_arr_queue_item(arr_type, queue_id=None, download_id="", release_title="", audit_key=None, skip_redownload=False):

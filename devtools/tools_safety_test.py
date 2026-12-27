@@ -569,6 +569,11 @@ hunter.http_pool.arr_req = lambda *a, **k: [{"quality": {"id": 3, "name": "WEBDL
 check("Sonarr's quality for Radarr", [hunter._radarr_quality({"quality": {"name": n, "source": "web"}})["quality"]["id"] for n in ("WEBDL-1080p", "Bluray-1080p Remux", "?")], [3, 30, 2])
 _rc = {"id": 358, "title": "Robot Carnival", "year": 1991, "inCinemas": "1991-01-25T00:00:00Z", "digitalRelease": "1998-03-03T00:00:00Z", "physicalRelease": "1987-07-21T00:00:00Z"}
 check("a film's earlier release year", (audit.movie_years(_rc), audit.movie_years({"year": 2019, "digitalRelease": "2020-01-01"}), audit.movie_years({"year": 1989, "secondaryYear": 1987})), ({1987, 1991}, {2019}, {1987, 1989}))
+_hx = [("Hunter x Hunter (2011)", 2011), ("Hunter x Hunter", 1999), ("Berserk", 1997), ("Berserk (2016)", 2016)]
+check("same name, other year", [audit._year_of_other_show(r, t, y, sy, _hx) for r, t, y, sy in (
+    ("meow meow - Hunter x Hunter (2011) - S01E27 - 027 - Arrival [Bluray]", "Hunter x Hunter", 2011, 1999), ("Hunter x Hunter (1999) - S01E03", "Hunter x Hunter", 1999, 1999),
+    ("Berserk.2016.S01E01.The.Dragonslayer.1080p", "Berserk (2016)", 2016, 2016), ("Berserk.2016.S01E01.The.Dragonslayer.1080p", "Berserk", 2016, 1997),
+    ("Hunter x Hunter - S01E03 (DVD 2011)", "Hunter x Hunter", 2011, 1999), ("Ranma (2005) - 01", "Ranma", 2005, 1989))], [2011, None, None, 2016, None, None])
 check("the grab guard knows it too", [audit.evaluate_grab_rules("radarr", f"Robot.Carnival.{y}.1080p.BluRay.Remux.AVC-X", "Robot Carnival", target_year=1991, target_ids={}, movie_meta=_rc)[0] == "blatant" for y in (1987, 1991, 1975)], [False, False, True])
 audit.http_pool.arr_req = lambda *a, **k: _rc
 check("also from the webhook, without dates", [audit.evaluate_grab_rules("radarr", f"Robot.Carnival.{y}.1080p.BluRay.Remux.AVC-X", "Robot Carnival", target_year=1991, target_ids={}, movie_meta={"id": 358, "title": "Robot Carnival", "year": 1991})[0] == "blatant" for y in (1987, 1975)], [False, True])
