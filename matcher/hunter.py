@@ -3380,6 +3380,24 @@ def _grab_record(download_id):
 LOST_IMPORT_HOURS = 6         # 'importing' this long with no series: the import finished (or never will), Sonarr lost track
 
 
+def _numbered_after_title(paths, titles, episodes):
+    """A pack of a show whose own name ends in a number ('Golgo 13 - 05'): Sonarr reads that number as the episode in
+    every file. The number after the name is the episode. Only for a one-season show, when every file has its own
+    number and every number is an episode of it. -> [(path, episode)] for the episodes without a file, or []"""
+    names = sorted({parser.norm_title(t) for t in titles if t and _re.search(r"\d\s*$", t)}, key=len, reverse=True)
+    regular = [e for e in episodes if int(e.get("seasonNumber") or 0) > 0]
+    if not names or len(paths) < 3 or len({e["seasonNumber"] for e in regular}) != 1:
+        return []
+    by_no, out = {int(e["episodeNumber"]): e for e in regular}, {}
+    for p in paths:
+        stem = parser.norm_title(_re.sub(r"^\s*(?:\[[^\]]*\]\s*)+", "", os.path.splitext(os.path.basename(str(p)))[0]))
+        m = next((m for m in (_re.match(_re.escape(n) + r"\s+(?:ep(?:isode)?\s*)?(\d{1,3})(?:v\d)?(?=\s|$)", stem) for n in names) if m), None)
+        if not m or int(m.group(1)) not in by_no or int(m.group(1)) in out:
+            return []
+        out[int(m.group(1))] = p
+    return [(p, by_no[n]) for n, p in sorted(out.items()) if not by_no[n].get("hasFile")]
+
+
 def _name_lost_rows(rows):
     """Queue rows Sonarr no longer ties to a series: its grab records still say which episodes (specials too) the
     download was for. One row per episode, or the rows as they were when that isn't known. -> rows"""
@@ -4037,6 +4055,15 @@ def import_blocked_regular():
                 filled = {i for i, e in eps.items() if e.get("hasFile")}
         if not whole and r0.get("seriesId"):
             whole = _number_own_title(items, eps, http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(r0['seriesId'])}", timeout=30) or {})
+        if not whole and len(items) >= 3:
+            ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(r0['seriesId'])}", timeout=30) or {}
+            names = [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]
+            if any(_re.search(r"\d\s*$", t or "") for t in names):
+                pairs = dict(_numbered_after_title([i["path"] for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)], names,
+                                                   http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(r0['seriesId'])}", timeout=60) or []))
+                if pairs:
+                    items = [dict(i, episodes=[pairs[i["path"]]], rejections=[]) for i in items if i.get("path") in pairs]
+                    eps, filled, whole = {int(e["id"]): e for e in pairs.values()}, set(), True
         before = _imported_before(dl)
         items = [i for i in items if os.path.basename(str(i.get("path") or "")) not in before]
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6
