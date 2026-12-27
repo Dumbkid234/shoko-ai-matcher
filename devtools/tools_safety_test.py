@@ -364,6 +364,9 @@ check("file's own title", slot("[AT] Pokemon Chronicles - 019 - Of Meowth And Po
 check("opening", slot("[smol] Show - NCED 01 (BD).mkv", [("Credits", 1, "Chapter L", "2005-12-23")], 1.5, "Show", *HC), None)
 check("same day, another length", slot("[X] Show - Extra.mkv", [("Special", 3, "Extra", "2005-12-23")], 3, "Show", *HC), None)
 SHOWS = [{"title": "Mobile Suit Gundam", "tmdbId": 1}, {"title": "Mobile Suit Gundam ZZ", "tmdbId": 0}, {"title": "Mobile Suit Zeta Gundam", "tmdbId": 13674}]
+from matcher import seadex_upgrade as _su
+_ay = [{"messages": []}, {"messages": ["Not a Custom Format upgrade for existing episode file(s). New: [] (0) do not improve on Existing: [10bit, Anime BD Tier 06] (900)"]}]
+check("upgrade held for its score", [_su.score_only(_ay, "TTGA"), _su.score_only(_ay, None), _su.score_only(_ay + [{"messages": ["Sample"]}], "TTGA"), _su.score_only([{"messages": []}], "TTGA")], [True, False, False, False])
 import tempfile as _tf
 with _tf.TemporaryDirectory() as _d:
     os.makedirs(_d + "/Show")
