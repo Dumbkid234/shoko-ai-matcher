@@ -339,4 +339,9 @@ check("downloads without a series", _a, ["1?removeFromClient=false&blocklist=tru
 hunter.decide_stalled_queue()
 check("lost and still missing", [c for c in _calls if c.startswith(("3", "4"))], ["3?removeFromClient=true&blocklist=true"])
 _hp.arr_req = _ar; _cf.ANIME_SONARR_URL, _cf.ANIME_RADARR_URL = _url, _rad
+_g13 = [{"id": 100 + n, "seasonNumber": 1, "episodeNumber": n, "hasFile": n == 2} for n in range(1, 51)]
+_gp = lambda *f: [(p[-8:-4], e["episodeNumber"]) for p, e in hunter._numbered_after_title(list(f), ["Golgo 13", "Duke Togo"], _g13)]
+check("number in the show's name", [_gp("/d/Golgo 13 - 01.mkv", "/d/Golgo 13 - 02.mkv", "/d/[X] Golgo_13_-_13.mkv"), _gp("/d/Golgo 13 - 01.mkv", "/d/Golgo 13.mkv", "/d/Golgo 13 - 03.mkv"),
+      _gp("/d/Golgo 13 - 01.mkv", "/d/Golgo 13 - 01v2.mkv", "/d/Golgo 13 - 03.mkv"), hunter._numbered_after_title(["/d/Black Jack - 1.mkv"] * 3, ["Black Jack"], _g13)],
+      [[("- 01", 1), ("_-_13"[-4:], 13)], [], [], []])
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
