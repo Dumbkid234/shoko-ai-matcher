@@ -535,7 +535,7 @@ def _number_in(name, own):
     stem = _open_numbers(os.path.splitext(os.path.basename(name))[0])
     flat = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", stem).replace("_", " ")
     flat = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", flat)
-    m = re.search(r"\bS\d{1,2}E(\d{1,3})\b", flat, re.I) or re.search(r"\b(?:ep(?:isode)?|ova|oad|vol(?:ume)?|night|act)\.? ?#?0*(\d{1,3})\b", flat, re.I)
+    m = re.search(r"\bS\d{1,2}E(\d{1,3})\b", flat, re.I) or re.search(r"\b(?:ep(?:isode)?|ova|oad|vol(?:ume)?|night|act)\.? ?#?0*(\d{1,3})\b", flat, re.I) or re.search(r"(?<!\w)E(\d{2})(?!\w)", flat)
     if m:
         no = int(m.group(1))
     else:
@@ -560,6 +560,13 @@ def _marked_number(stem):
     if m:
         return int(m.group(1))
     m = re.search(r"\b(?:OVA|OAD|Vol|Part|Episode)[ ._-]+(VIII|VII|VI|IV|IX|III|II|I|V|X)\b", re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", stem))
+    if m:
+        return _ROMAN[m.group(1).lower()]
+    # 'New.Fist.of.the.North.Star.E02.The.Forbidden.Fist.DVD', 'Fate_Stay_Night_-_TV_Reproduction_II_[3xR-FLsnow]'
+    m = re.search(r"(?<![A-Za-z0-9])E(\d{2})(?![A-Za-z0-9])", stem)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"[a-z]{3,}[ ._]+(VIII|VII|VI|IV|IX|III|II|I|V|X)\s*$", re.sub(r"[\s._]*(?:\[[^\]]*\]|\([^)]*\))", "", stem).strip(" ._"))
     return _ROMAN[m.group(1).lower()] if m else 0
 
 

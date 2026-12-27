@@ -309,4 +309,6 @@ with _db.db_conn() as _c:
         _c.execute("INSERT OR REPLACE INTO arr_audits (audit_key, stage, arr_type, title, actual_label, status, severity, target_label, reason) VALUES ('t:1','post_hash','sonarr','S','Shoko ED2K: S (AniDB #10761) | Episode 1 || Pre-import: d/Bleep - 14 [FF1230AB][ZenSub].mkv','remapped','warn','S00E10','r')")
 if _cols:
     check("moved files", ["crc:FF1230AB" in hunter._moved_crcs(), ova.proved_files().get("crc:FF1230AB")], [True, 10761])
+check("E02 and Reproduction II", [[x[0] for x in _pl(3, [f"/d/New.Fist.of.the.North.Star.E0{n}.{w}.DVD.x264.AC3.5.1.mkv" for n, w in ((3, "When.A.Man.Carries.Sorrow"), (2, "The.Forbidden.Fist"), (1, "The.Cursed.City"))])],
+    [(n, f[-4:]) for n, f in _pl(2, [f"/d/Fate_Stay_Night_-_TV_Reproduction_{r}_[3xR-FLsnow][Blu-ray.720p.H264.AAC][{c}].mkv" for r, c in (("II", "E31D8304"), ("I", "119A1DDE"))])] and [x[0] for x in _pl(2, ["/d/F_TV_Reproduction_II_[a].mkv", "/d/F_TV_Reproduction_I_[a].mkv"])]], [[1, 2, 3], [1, 2]])
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
