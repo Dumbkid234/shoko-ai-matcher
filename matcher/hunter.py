@@ -3469,10 +3469,27 @@ def _all_have_files(rows):
     return ids <= have
 
 
-def _untrack(rec, why):
-    """Sonarr stops tracking a finished download; the client keeps it, nothing is blocklisted. -> 1 or 0"""
+def _all_files_used(download_id, left):
+    """Every video in this download was imported from it already, so it holds nothing for the episodes still missing:
+    Hozuki's 'OAD Season 1' was sent for S00E01-07 and has four files, so it sat blocked for the other three. -> bool"""
+    vids = {os.path.basename(str(i.get("path") or "")).lower() for i in left or [] if str(i.get("path") or "").lower().endswith(_VIDEO)}
+    if not vids:
+        return False
     try:
-        http_pool.arr_req("sonarr", "DELETE", f"/api/v3/queue/{int(rec['id'])}?removeFromClient=false&blocklist=false", timeout=60)
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?downloadId={urllib.parse.quote(str(download_id))}&pageSize=500", timeout=30) or {}
+    except Exception:
+        return False
+    h = h.get("records", []) if isinstance(h, dict) else h
+    done = {os.path.basename(str((x.get("data") or {}).get("droppedPath") or "")).lower() for x in h if x.get("eventType") == "downloadFolderImported"}
+    return vids <= done
+
+
+def _untrack(rec, why, blocklist=False):
+    """Sonarr stops tracking a finished download; the client keeps it. Blocklisted only when asked (a pack that turned
+    out to lack the episodes it was sent for must not be sent for them again). -> 1 or 0"""
+    try:
+        http_pool.arr_req("sonarr", "DELETE", f"/api/v3/queue/{int(rec['id'])}?removeFromClient=false"
+                          + ("&blocklist=true&skipRedownload=true" if blocklist else "&blocklist=false"), timeout=60)
         config.diag_log("QUEUE_CLEAN", f"Sonarr stopped tracking '{rec.get('title')}' ({why}); the download client keeps it")
         return 1
     except Exception as ex:
@@ -3516,6 +3533,10 @@ def clean_stale_blocked():
             # pack: 200+ imports for 51 files), or into slots a remap emptied. Sonarr stops tracking it; the client
             # keeps it (it's the source of those files, maybe still seeding), nothing is blocklisted.
             removed += _untrack(rows[0], "its files are already imported and every episode has a file")
+            continue
+        if rows[0].get("seriesId") and isinstance(dl, str) and str(rows[0].get("status") or "").lower() == "completed" \
+                and _all_files_used(dl, left):
+            removed += _untrack(rows[0], "every file in it is imported; it doesn't have the other episodes it was sent for", blocklist=True)
             continue
         eps = [r.get("episode") for r in rows]
         if eps and all(e and e.get("hasFile") for e in eps) and rows[0].get("seriesId") and _same_release_imported(rows[0]):
