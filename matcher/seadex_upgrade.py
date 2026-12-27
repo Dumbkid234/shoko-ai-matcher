@@ -371,6 +371,56 @@ def run(dry=None, check=CHECK_PER_RUN, searches=SEARCH_PER_RUN):
     return rep
 
 
+_ONLY_SCORE = _re.compile(r"^Not (?:a Custom Format|an upgrade)\b|^One or more episodes expected", _re.I)
+
+
+def score_only(messages, group):
+    """Sonarr holds a finished upgrade back for its score alone, because its files don't name their group: '[TTGA] Soredemo
+    Ayumu ... [BD Remux]' holds 'S01E01-You Are Cute, Senpai.mkv'. -> bool"""
+    msgs = [str(m) for st in messages or [] for m in st.get("messages") or []]
+    return bool(group and msgs) and all(_ONLY_SCORE.search(m) for m in msgs) and all("New: [" in m for m in msgs if m.startswith("Not a Custom"))
+
+
+def import_held():
+    """An upgrade this module sent, downloaded and held back for its score: imported under its group's name. -> downloads"""
+    from . import arrs
+    if not config.ANIME_SONARR_URL or config.HUNT_DRY_RUN:
+        return 0
+    with db.db_conn() as c:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='seadex_log'").fetchone():
+            return 0
+        sent = {}
+        for r in c.execute("SELECT detail_json FROM seadex_log WHERE pushed_at>?", (int(time.time()) - 14 * _DAY,)):
+            d = json.loads(r["detail_json"] or "{}")
+            if d.get("release") and (d.get("target") or {}).get("group"):
+                sent[_re.sub(r"[\W_]+", "", d["release"].lower())] = d["target"]["group"]
+    if not sent:
+        return 0
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000", timeout=60) or {}
+    done, seen = 0, set()
+    for x in q.get("records") or []:
+        dl = x.get("downloadId")
+        if not dl or dl in seen or x.get("trackedDownloadState") not in ("importPending", "importBlocked") or not x.get("statusMessages"):
+            continue
+        seen.add(dl)
+        hist = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?pageSize=50&downloadId={dl}&eventType=1", timeout=30) or {}
+        names = {_re.sub(r"[\W_]+", "", str(h.get("sourceTitle") or "").lower()) for h in hist.get("records") or []}
+        group = next((g for n, g in sent.items() if n in names), None)
+        if not score_only(x["statusMessages"], group):
+            continue
+        want = {int(h["episodeId"]) for h in hist.get("records") or []}
+        files = [{"path": m["path"], "seriesId": x["seriesId"], "episodeIds": [int(e["id"]) for e in m["episodes"]], "quality": m["quality"],
+                  "languages": m.get("languages") or [], "releaseGroup": group, "downloadId": dl, "indexerFlags": 0}
+                 for m in http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={dl}&filterExistingFiles=false", timeout=90) or []
+                 if m.get("episodes") and {int(e["id"]) for e in m["episodes"]} <= want]
+        if {i for f in files for i in f["episodeIds"]} != want or len(files) > len(want):
+            continue   # not every episode has its one file
+        arrs.manual_import("sonarr", files)
+        config.diag_log("IMPORT", f"Imported {len(files)} file(s) of the upgrade '{x.get('title')}' as {group}")
+        done += 1
+    return done
+
+
 def summary():
     _ensure_table()
     with db.db_conn() as c:
