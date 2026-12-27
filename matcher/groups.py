@@ -57,7 +57,7 @@ _RANK = {"strong": 3, "opinion": 2, "loose": 1}
 #   continuity  prequel/sequel/side-story film...      -> same show
 #   samecast    'Horimiya: The Missing Pieces' style   -> same show (title continues the show's title, same TVDB show)
 #   film        film/OVA/special tied by any non-remake -> special of that show (spin-off films go to the main show)
-#   universe    AniDB 'same setting'                   -> same show: one show per universe (rule, default on)
+#   universe    AniDB 'same setting'                   -> asked: same show only when the leads carry on
 #   newshow     TV sequel TVDB lists as its own show   -> taste: asked (Fate/Zero, Boruto)
 #   spinoff     side-story series with another cast    -> own show (rule)
 #   remake      'alternative version'                  -> own show (rule), unless the collection keeps versions together
@@ -106,7 +106,7 @@ def verdict(cat, rules, versions_together=False):
     if cat == "setting":
         return "separate"   # same world, different story and cast: your answer (Burn the Witch, The Night Is Short, Mononoke)
     if cat == "universe":
-        return "ask"   # titles match but casts may not (Garo/Macross yes, White Album 2/Wagnaria no): the AI decides with your past calls
+        return "ask"   # titles match but casts may not (Garo yes, Macross/White Album 2/Wagnaria no): the AI decides with your past calls
     if cat == "remake" and versions_together:
         return "together"
     if cat in _SEPARATE:
@@ -121,8 +121,9 @@ def rules_text(rules=None):
              "a shared world with a different story and cast is NOT enough: Burn the Witch vs Bleach, A.D. Police vs Bubblegum Crisis, "
              "White Album 2 vs White Album, Blood+ vs Blood: The Last Vampire, Durarara!! vs Baccano! are separate shows"]
     if rules.get("universe"):
-        parts.append("one show per franchise universe only for a series sold as one brand with numbered/sequential entries, like Macross, "
-                     "Garo or the owner's Gundam timelines; when unsure, keep them separate")
+        parts.append("one brand is NOT one show: every TV series with its own leads is its own show with its own films and OVAs, even in one "
+                     "timeline (Macross 1982, Plus, II, 7, Frontier and Delta; the Gundam series); when unsure, keep them separate")
+    parts.append(WATCH_ORDER)
     if rules.get("spinoff"):
         parts.append("spin-off SERIES are their own show even when the lead returns (Konosuba: An Explosion, Mononoke, Railgun vs Index, "
                      "My Hero Academia: Vigilantes), but spin-off FILMS go in the main show")
@@ -152,8 +153,18 @@ AI_TIME_BUDGET_S = 900        # at most 15 minutes of the shared job queue per r
 SECOND_CHECK = True   # every proposed change is argued against once more before it reaches you
 AI_LOGIC = 3          # bump when the evidence or checks change: every case is decided again
 OWN = -1   # target meaning "a show of its own"
-DEFAULT_PREFS = ("Group like Western TV, one show per universe: series set in the same world and continuity go together "
-                 "(all of Macross, all of Lupin, the Gridman universe), with films, OVAs and recaps as specials. Same-cast continuations "
+# The owner's reasons for the regrouping of December 27, 2026 (Macross, Saint Seiya, Getter Robo, Yamato, Evangelion, Ghost in the
+# Shell, Dragon Ball, Naruto): the AI gets them with every case, whatever is written in the preferences box
+WATCH_ORDER = ("an entry goes with the show whose story and cast it CONTINUES, not with a later series that shares the brand (Saint Seiya's Hades "
+               "chapters continue the 1986 series, not Omega; The Last: Naruto the Movie ends Naruto Shippuden, so it is Naruto, while Boruto, "
+               "with a new generation of leads, is its own show; Battle of Gods and Resurrection F are Dragon Ball Z films); a film goes with the "
+               "series named in its title (the Frontier films with Macross Frontier, the Delta films with Macross Delta); a film series that "
+               "retells the TV series is its own show (Evangelion 1.0-3.0+1.01), and so are a remake AND its sequels (Star Blazers 2199, 2202, "
+               "2205, 3199); a film and its own sequel or new cut are one show (Ghost in the Shell 1995, 2.0, Innocence), but another continuity "
+               "of the same title is not (Stand Alone Complex, Arise); 1970s originals never share a show with a later reimagining (Getter Robo "
+               "and G / Armageddon / Arc)")
+DEFAULT_PREFS = ("Group like Western TV: one show = one story with its leads, followed in order (all of Lupin's TV parts), with films, OVAs "
+                 "and recaps as specials; a brand such as Macross or Gundam is several shows. Same-cast continuations "
                  "are the same show. Spin-off SERIES with a different main cast are their own show (Railgun vs Index, Pokemon Concierge), "
                  "but spin-off FILMS go in the main show. Remakes and alternate versions are their own show (Kanon 2002 vs 2006, FMA vs "
                  "Brotherhood) unless I mark a collection 'keep versions together' (Fate/stay night routes). Alternate universes, parodies "
@@ -456,6 +467,21 @@ class Library:
         short, long_ = sorted((wa, wb), key=len)
         return not strict or short <= long_
 
+    def titled_show(self, x, gids):
+        """The one show among gids whose series is named in x's title: 'Macross Delta the Movie' is Delta's though it has as many
+        links to Macross Frontier. The longest name wins; two equally long ones decide nothing. -> group id or None"""
+        def words(sid):
+            t = _norm_title(self.series[sid]["name"].replace("\u0394", "Delta").replace("\u03b4", "delta"))
+            return {w for w in t.split() if w not in _STOP and w not in ("no", "to", "of", "a", "tv")}
+        mine, best = words(x), {}
+        for g in gids:
+            for y in self.members.get(g, ()):
+                w = words(y)
+                if y != x and self.typ(y) in _SERIES_TYPES and w and w <= mine and any(len(z) >= 4 for z in w):
+                    best[g] = max(best.get(g, 0), len(w))
+        top = [g for g, n in best.items() if n == max(best.values())]
+        return top[0] if len(top) == 1 else None
+
     def _refine(self, s1, s2, cat):
         """Same-cast continuations and films/specials of a franchise are part of a show, whatever AniDB calls the link
         (remakes excepted). AniDB 'same setting' only means one universe when the titles share a word."""
@@ -680,12 +706,14 @@ def analyse(lib):
             if not nb:
                 nb = settled
             tops = {S[next(y for y in comp if S[y]['group'] == g)]["top"] for g in nb}
-            tgt = nb.most_common(1)[0][0]
+            own = lib.titled_show(x, nb)
+            tgt = own or nb.most_common(1)[0][0]
             if blocked(x, S[x]["group"], tgt):
                 continue
             ev = [t for t in lib.ties_to_group(x, tgt) if t[0] == "strong"][:4]
-            if len(nb) == 1 or len(tops) == 1:
-                fixes.append(("move", x, tgt, True, f"Alone in its own group, but its continuity relatives are all in '{lib.gname(tgt)}'", ev))
+            if len(nb) == 1 or len(tops) == 1 or own:
+                fixes.append(("move", x, tgt, True, f"Alone in its own group, but its continuity relatives are all in '{lib.gname(tgt)}'" if not own or len(nb) == 1
+                              else f"Alone in its own group; its title names '{lib.gname(tgt)}', which it is tied to by continuity", ev))
             else:
                 opts = ", ".join(f"'{lib.gname(g)}'" for g, _ in nb.most_common(4))
                 fixes.append(("ambiguous", x, tgt, False, f"Related by continuity to several collections ({opts}); suggested '{lib.gname(tgt)}' (most relatives)", ev))
@@ -790,7 +818,7 @@ def _ai_candidates(lib, fixes):
         verdicts = {y: lib.link_verdict(sid, y, S[y]["group"], rules) for y in soft}
         together = collections.Counter(S[y]["group"] for y, (v, c) in verdicts.items() if v == "together")
         if together:
-            tgt = together.most_common(1)[0][0]
+            tgt = lib.titled_show(sid, together) or together.most_common(1)[0][0]
             if any(r[0] == "join" and r[2] == s["group"] and S[r[1]]["group"] == tgt for r in lib.rule_rows):
                 continue   # the other half is already suggested to join this one
             cats = {verdicts[y][1] for y in soft if S[y]["group"] == tgt and verdicts[y][0] == "together"}
