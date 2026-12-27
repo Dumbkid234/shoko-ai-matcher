@@ -299,4 +299,14 @@ with _db.db_conn() as _c:
     check("turned off stays off", [(r[0], bool(r[1])) for r in _c.execute("SELECT episode_id, searched_at FROM specials_log WHERE episode_id IN (901,902,903) ORDER BY 1")], [(902, True), (903, True)])
 _dp = "/d/[Hunter] Azur Lane - S00E04E05 [BDRip 480p]/Bonus/RL/[IrizaRaws] Azur Lane Queen's Orders RL (BDRip 1920x1080).mkv"
 check("extras in an OVA's place", [ova.is_extra(_dp, ["Special"]), ova.is_extra(_dp, ["Normal"]), ova.is_extra(_dp, []), ova.is_extra("/d/Show OVA/01.mkv", ["Special"]), bool(ova._NO_SUBS.search(_dp)), bool(ova._NO_SUBS.search("[Erai-raws] Show OVA"))], [True, False, False, False, True, False])
+_pv = {"crc:7B455E39": 11672, "crc:FF1230AB": 10761}
+check("proved files", [ova.proved_other(x, a, _pv) for x, a in (("[Kami Translation] Magi - Sinbad no Bouken - 01 [720p][7B455E39].mkv", 10268), ("[Kami Translation] Magi - Sinbad no Bouken - 01 [720p][7B455E39].mkv", 11672), ("[ZenSub] Seitokai Yakuindomo Bleep OVA  DVD [FF1230AB]", 10810), ("[X] Magi OVA - 01 [AAAAAAAA]", 10268))], [True, False, True, False])
+from matcher import audit as _au
+check("special named whole", [_au._names_special(r, x) for r, x in (("Room Camp - S00E01 - S01S01 Saunas and Grub and Three-Wheeler Bikes", "Room Camp: Saunas and Grub and Three-Wheeler Bikes"), ("Room Camp - S00E01 - Shizunashi War II", "Room Camp: Saunas and Grub and Three-Wheeler Bikes"), ("Show S00E01", "OVA 1"))], [True, False, False])
+with _db.db_conn() as _c:
+    _cols = [r[1] for r in _c.execute("PRAGMA table_info(arr_audits)")]
+    if _cols:
+        _c.execute("INSERT OR REPLACE INTO arr_audits (audit_key, stage, arr_type, title, actual_label, status, severity, target_label, reason) VALUES ('t:1','post_hash','sonarr','S','Shoko ED2K: S (AniDB #10761) | Episode 1 || Pre-import: d/Bleep - 14 [FF1230AB][ZenSub].mkv','remapped','warn','S00E10','r')")
+if _cols:
+    check("moved files", ["crc:FF1230AB" in hunter._moved_crcs(), ova.proved_files().get("crc:FF1230AB")], [True, 10761])
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
