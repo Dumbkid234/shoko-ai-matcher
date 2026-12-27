@@ -316,4 +316,27 @@ _hp.arr_req = lambda *a, **k: {"records": _hz}
 check("pack used up", [hunter._all_files_used("X", l) for l in ([{"path": "/downloads/p/Hoozuki OVA 01.mkv"}, {"path": "/downloads/p/Hoozuki OVA 02.mkv"}],
       [{"path": "/downloads/p/Hoozuki OVA 01.mkv"}, {"path": "/downloads/p/Hoozuki OVA 03.mkv"}], [], None)], [True, False, False, False])
 _hp.arr_req = _ar
+_calls = []
+def _lost(app, method, path, **k):
+    if method == "DELETE":
+        _calls.append(path.split("/queue/")[1]); return {}
+    if "/queue?" in path:
+        q = lambda i, st, pr, dl: {"id": i, "title": f"T{i}", "status": "completed", "trackedDownloadState": st, "protocol": pr, "downloadId": dl, "added": "2026-01-01T00:00:00Z", "indexer": "X"}
+        return {"records": [q(1, "importing", "torrent", "A"), q(2, "importing", "usenet", "B"), q(3, "importing", "usenet", "C"), q(4, "importing", "usenet", "D")]}
+    if "/history" in path:
+        dl = path.split("downloadId=")[1][0]
+        n = {"A": 11, "B": 12, "C": 13}.get(dl)
+        return {"records": [{"eventType": "grabbed", "seriesId": 7, "episodeId": n, "episode": {"id": n, "seasonNumber": 0, "monitored": True}}] if n else []}
+    if "/episode?" in path:
+        return [{"id": 11, "hasFile": True}, {"id": 12, "hasFile": True}, {"id": 13, "hasFile": False}]
+    return []
+from matcher import config as _cf
+_url, _rad = _cf.ANIME_SONARR_URL, _cf.ANIME_RADARR_URL
+_cf.ANIME_SONARR_URL, _cf.ANIME_RADARR_URL = "http://x", ""
+_hp.arr_req = _lost
+hunter.clean_stale_blocked(); _a = list(_calls); _calls.clear()
+check("downloads without a series", _a, ["1?removeFromClient=false&blocklist=false", "2?removeFromClient=true&blocklist=false"])
+hunter.decide_stalled_queue()
+check("lost and still missing", [c for c in _calls if c.startswith(("3", "4"))], ["3?removeFromClient=true&blocklist=true"])
+_hp.arr_req = _ar; _cf.ANIME_SONARR_URL, _cf.ANIME_RADARR_URL = _url, _rad
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")

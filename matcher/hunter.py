@@ -3377,6 +3377,25 @@ def _grab_record(download_id):
             "quality": recs[0].get("quality"), "languages": recs[0].get("languages") or []}
 
 
+LOST_IMPORT_HOURS = 6         # 'importing' this long with no series: the import finished (or never will), Sonarr lost track
+
+
+def _name_lost_rows(rows):
+    """Queue rows Sonarr no longer ties to a series: its grab records still say which episodes (specials too) the
+    download was for. One row per episode, or the rows as they were when that isn't known. -> rows"""
+    if not rows or rows[0].get("seriesId") or not rows[0].get("downloadId"):
+        return rows
+    try:
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?downloadId={urllib.parse.quote(str(rows[0]['downloadId']))}&eventType=1"
+                              "&includeEpisode=true&pageSize=500", timeout=30) or {}
+    except Exception:
+        return rows
+    recs = {int(r["episodeId"]): r for r in (h.get("records") if isinstance(h, dict) else h) or [] if r.get("episodeId") and r.get("seriesId")}
+    if not recs or len({int(r["seriesId"]) for r in recs.values()}) != 1:
+        return rows
+    return [dict(rows[0], seriesId=int(r["seriesId"]), episodeId=i, episode=r.get("episode") or {}, _lost=True) for i, r in recs.items()]
+
+
 def _remove_queue(rec, blocklist, why):
     """Take a download that can never be imported out of Sonarr's queue and delete its data from the download client
     (it never reached the library). Blocklisted when Sonarr would otherwise grab the same release again."""
@@ -3509,6 +3528,18 @@ def clean_stale_blocked():
         by_dl.setdefault(x.get("downloadId") or x["id"], []).append(x)
     now, removed = time.time(), 0
     for dl, rows in by_dl.items():
+        if not rows[0].get("seriesId") and str(rows[0].get("status") or "").lower() == "completed" \
+                and rows[0].get("trackedDownloadState") in ("importing", "importBlocked", "importPending") and _age_hours(rows[0]) >= LOST_IMPORT_HOURS:
+            # placed by hand or by us, file by file: Sonarr leaves the entry at 'importing' for good and without a
+            # series, so nothing that reads the queue saw it (five Kinnikuman files, Yamato season 1: two days)
+            named = _name_lost_rows(rows)
+            if named[0].get("_lost") and _all_have_files(named):
+                why = "Sonarr lost track of it and every episode it was grabbed for has a file"
+                if str(rows[0].get("protocol") or "").lower() == "torrent":
+                    removed += _untrack(rows[0], why)
+                else:
+                    removed += _remove_queue(rows[0], blocklist=False, why=why)
+                continue
         nothing = all(r.get("trackedDownloadState") == "importPending" and "no files found are eligible" in
                       " ".join(m for st in r.get("statusMessages") or [] for m in st.get("messages") or []).lower() for r in rows)
         if not nothing and any(r.get("trackedDownloadState") != "importBlocked" for r in rows):
@@ -4246,16 +4277,20 @@ def decide_stalled_queue():
     for arr in ("sonarr", "radarr"):
         if not (config.ANIME_SONARR_URL if arr == "sonarr" else config.ANIME_RADARR_URL):
             continue
-        q = http_pool.arr_req(arr, "GET", f"/api/v3/queue?pageSize=2000&{'includeEpisode' if arr == 'sonarr' else 'includeMovie'}=true", timeout=60) or {}
+        q = http_pool.arr_req(arr, "GET", f"/api/v3/queue?pageSize=2000&{'includeEpisode=true&includeUnknownSeriesItems' if arr == 'sonarr' else 'includeMovie'}=true", timeout=60) or {}
         by_dl = {}
         for x in q.get("records") or []:
             by_dl.setdefault(x.get("downloadId") or f"id{x['id']}", []).append(x)
         for dl, rows in by_dl.items():
+            if arr == "sonarr" and not rows[0].get("seriesId"):
+                rows = _name_lost_rows(rows)
+                if not rows[0].get("_lost"):
+                    continue   # not a download this Sonarr grabbed: someone's own, left alone
             r0 = rows[0]
             state, status, hrs = r0.get("trackedDownloadState"), (r0.get("status") or "").lower(), _age_hours(r0)
             msgs = "; ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or []) or r0.get("errorMessage") or ""
             why = None
-            if state in ("importBlocked", "importPending") and hrs >= BLOCKED_DECIDE_HOURS:
+            if (state in ("importBlocked", "importPending") or (state == "importing" and r0.get("_lost"))) and hrs >= BLOCKED_DECIDE_HOURS:
                 why = f"blocked at import for {int(hrs)} h ({msgs[:120]})"
             elif state in ("importBlocked", "importPending") and dl in flagged and hrs >= FLAGGED_BLOCKED_HOURS:
                 why = f"blocked at import for {int(hrs)} h and the grab guard flagged it as the wrong release"
