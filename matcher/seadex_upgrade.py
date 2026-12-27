@@ -378,7 +378,7 @@ def score_only(messages, group):
     """Sonarr holds a finished upgrade back for its score alone, because its files don't name their group: '[TTGA] Soredemo
     Ayumu ... [BD Remux]' holds 'S01E01-You Are Cute, Senpai.mkv'. -> bool"""
     msgs = [str(m) for st in messages or [] for m in st.get("messages") or []]
-    return bool(group and msgs) and all(_ONLY_SCORE.search(m) for m in msgs) and all("New: [" in m for m in msgs if m.startswith("Not a Custom"))
+    return bool(group) and any(_ONLY_SCORE.search(m) for m in msgs)   # its openings and menus are refused for reasons of their own
 
 
 def import_held():
@@ -412,7 +412,8 @@ def import_held():
         files = [{"path": m["path"], "seriesId": x["seriesId"], "episodeIds": [int(e["id"]) for e in m["episodes"]], "quality": m["quality"],
                   "languages": m.get("languages") or [], "releaseGroup": group, "downloadId": dl, "indexerFlags": 0}
                  for m in http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={dl}&filterExistingFiles=false", timeout=90) or []
-                 if m.get("episodes") and {int(e["id"]) for e in m["episodes"]} <= want]
+                 if m.get("episodes") and {int(e["id"]) for e in m["episodes"]} <= want
+                 and m.get("rejections") and all(_ONLY_SCORE.search(str(r.get("reason"))) for r in m["rejections"])]
         if {i for f in files for i in f["episodeIds"]} != want or len(files) > len(want):
             continue   # not every episode has its one file
         arrs.manual_import("sonarr", files)
