@@ -335,7 +335,7 @@ _url, _rad = _cf.ANIME_SONARR_URL, _cf.ANIME_RADARR_URL
 _cf.ANIME_SONARR_URL, _cf.ANIME_RADARR_URL = "http://x", ""
 _hp.arr_req = _lost
 hunter.clean_stale_blocked(); _a = list(_calls); _calls.clear()
-check("downloads without a series", _a, ["1?removeFromClient=false&blocklist=false", "2?removeFromClient=true&blocklist=false"])
+check("downloads without a series", _a, ["1?removeFromClient=false&blocklist=true&skipRedownload=true", "2?removeFromClient=true&blocklist=false"])
 hunter.decide_stalled_queue()
 check("lost and still missing", [c for c in _calls if c.startswith(("3", "4"))], ["3?removeFromClient=true&blocklist=true"])
 _hp.arr_req = _ar; _cf.ANIME_SONARR_URL, _cf.ANIME_RADARR_URL = _url, _rad
