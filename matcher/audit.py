@@ -22,6 +22,14 @@ _RE_TITLE_NOISE = re.compile(
     r"19\d\d|20\d\d|ii|iii|iv)\b", re.I)
 
 
+
+def _names_special(rel, title):
+    """The release carries the special's whole title, so it is that one whatever number it has: 'Room Camp - S00E01 - S01S01
+    Saunas and Grub and Three-Wheeler Bikes' is Laid-Back Camp's S00E17 'Room Camp: Saunas and Grub and Three-Wheeler Bikes'. -> bool"""
+    w = [x for x in parser.norm_title(title or "").split() if not x.isdigit()]
+    return len(w) >= 4 and sum(len(x) for x in w) >= 16 and set(w) <= set(parser.norm_title(re.sub(r"[\[\]()._]", " ", rel or "")).split())
+
+
 def _title_tokens(t):
     t = parser.norm_title(t)
     words = [w for w in _RE_TITLE_NOISE.sub(" ", t).split() if len(w) >= 2 or w.isdigit()]
@@ -334,7 +342,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
         s_rel, e_rel = parsed["season"], parsed["episode"]
         if e_rel is not None and e_arr is not None:
             if s_rel is not None and s_arr is not None:
-                if s_rel == s_arr and e_rel != e_arr and e_rel != abs_arr:
+                if s_rel == s_arr and e_rel != e_arr and e_rel != abs_arr and not (s_rel == 0 and _names_special(rel, aep.get("title"))):
                     blatant.append(f"Release says S{s_rel:02d}E{e_rel:02d} but Sonarr matched S{s_arr:02d}E{e_arr:02d}")
                 elif (s_rel == 0 or s_arr == 0) and s_rel != s_arr and e_rel != 0:   # 'S01E00' is no episode number
                     # Sonarr's own scene mapping says the release's SxxEyy is this slot (TVDB moved Trigun Stampede E12

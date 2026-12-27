@@ -1345,6 +1345,12 @@ def _utc(stamp):
     return calendar.timegm(time.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S"))
 
 
+def _moved_crcs():
+    with db.db_conn() as c:
+        rows = c.execute("SELECT actual_label FROM arr_audits WHERE status='remapped' AND actual_label LIKE '%Pre-import:%'").fetchall()
+    return {"crc:" + m.upper() for (t,) in rows for m in _RE_CRC.findall(t.split("Pre-import:")[-1])}
+
+
 def _imported_titles(sid):
     """Release titles already imported into this show (Sonarr history, recent first). Grabbing one again for its
     'missing' episodes re-imports files that were moved where they belong: the DragsterPS 'Saint Seiya S02' pack is
@@ -1369,7 +1375,9 @@ def _imported_titles(sid):
                   and "manually marked" in str((x.get("data") or {}).get("message") or "").lower())
                   and (x.get("eventType") == "downloadFailed" or (x.get("eventType") == "grabbed" and x.get("downloadId") in imported))]
         out |= {"crc:" + m.upper() for t in broken for m in _RE_CRC.findall(t)}
-        return out
+        # and of files the Arr Guard moved to the episode they really are: they are in the library ('Seitokai Yakuindomo Bleep -
+        # 14 [FF1230AB]', moved from S00E10 to S00E09, was fetched for S00E10 again under another name)
+        return out | _moved_crcs()
     try:
         return config.ttl_cached(f"imported_titles:{int(sid)}", 600, _load)
     except Exception as ex:

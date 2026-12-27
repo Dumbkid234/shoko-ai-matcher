@@ -258,6 +258,32 @@ def numbers(t, own, total, years=(), plain=()):
     return None
 
 
+_RE_PROVED = re.compile(r"\(AniDB #(\d+)\).*\|\| Pre-import: (.*)$", re.S)
+_flat = lambda t: re.sub(r"[\W_]+", "", os.path.splitext(str(t))[0].lower())
+
+
+def proved_files():
+    """Files a hash has already proved to be something else than they were fetched for. -> {CRC or file name: AniDB id}"""
+    from . import hunter
+    out = {}
+    with db.db_conn() as c:
+        for (label,) in c.execute("SELECT actual_label FROM arr_audits WHERE stage='post_hash' AND actual_label LIKE '%Pre-import:%'").fetchall():
+            m = _RE_PROVED.search(label or "")
+            if m:
+                f = m.group(2).replace("\\", "/").rsplit("/", 1)[-1]
+                for k in ["crc:" + x.upper() for x in hunter._RE_CRC.findall(f)] + [_flat(f)]:
+                    out[k] = int(m.group(1))
+    return out
+
+
+def proved_other(t, aid, proved):
+    """This very file was fetched before and is another anime's: '[Kami Translation] Magi - Sinbad no Bouken - 01 [7B455E39]' is
+    the 2016 series' first episode, and came again as the OVA of 2014 for another show. -> bool"""
+    from . import hunter
+    t = re.sub(r"\.(?:mkv|mp4|avi)$", "", str(t or ""), flags=re.I)
+    return any(proved.get(k, aid) != aid for k in ["crc:" + x.upper() for x in hunter._RE_CRC.findall(t)] + [_flat(t + ".mkv")])
+
+
 def _by_year(t, own):
     """Only the year tells the name from the show's: 'Kill Me Baby (2013)', and nothing says OVA. -> bool"""
     n = _name_of(t)
@@ -465,7 +491,8 @@ def fill(now, report, dry=False):
         minutes = max([int(e.get("runtime") or 0) for e in eps.values()] + [int(entry.get("episode_minutes") or 0)]) or 24
         years = {int(str(e.get("airDate") or "0")[:4] or 0) for e in eps.values()} | {int(entry.get("year") or 0)}
         twins = twin_years(aid, titles) - {int(entry.get("year") or 0)}
-        skip = lambda t: any(int(y) in twins for y in hunter._RE_YEAR.findall(t)) or t in failed or hunter._norm_rel(t) in used or any("crc:" + m.upper() in used for m in hunter._RE_CRC.findall(t))
+        proved = proved_files()
+        skip = lambda t: proved_other(t, aid, proved) or any(int(y) in twins for y in hunter._RE_YEAR.findall(t)) or t in failed or hunter._norm_rel(t) in used or any("crc:" + m.upper() in used for m in hunter._RE_CRC.findall(t))
         choose = lambda nums: pick(list(res.values()), own, total, nums, minutes, years - {0}, skip, plain)
         picks = choose(set(eps))
         done, why, open_, name_ok = {}, "", set(eps), True
