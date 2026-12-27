@@ -367,6 +367,13 @@ SHOWS = [{"title": "Mobile Suit Gundam", "tmdbId": 1}, {"title": "Mobile Suit Gu
 from matcher import seadex_upgrade as _su
 _ay = [{"messages": []}, {"messages": ["Not a Custom Format upgrade for existing episode file(s). New: [] (0) do not improve on Existing: [10bit, Anime BD Tier 06] (900)"]}]
 check("upgrade held for its score", [_su.score_only(_ay, "TTGA"), _su.score_only(_ay, None), _su.score_only(_ay + [{"messages": ["Sample"]}], "TTGA"), _su.score_only([{"messages": ["Sample"]}], "TTGA")], [True, False, True, False])
+from matcher import groups as _gr
+_gl = _gr.Library.__new__(_gr.Library)
+_gl.series = {i: {"id": i, "name": n, "aid": i} for i, n in enumerate(("Macross Frontier", "Macross \u0394", "Macross 7", "Macross Delta the Movie: Absolute Live!!!!!!", "Macross Frontier: The Wings of Goodbye", "Naruto", "Boruto: Naruto Next Generations", "The Last: Naruto the Movie", "Macross FB7: Listen to My Song!"))}
+_gl.anime = {i: {"type": "TV" if i in (0, 1, 2, 5, 6) else "Movie"} for i in range(9)}
+_gl.members = {10: {0}, 11: {1}, 12: {2}, 13: {5}, 14: {6}}
+check("film with the series in its title", [_gl.titled_show(x, g) for x, g in ((3, (10, 11, 12)), (4, (10, 11, 12)), (7, (13, 14)), (8, (10, 12)))], [11, 10, 13, None])
+check("grouping logic reaches the AI", ["Hades" in _gr.rules_text(_r) and "Macross" in _gr.rules_text(_r) for _r in ({"universe": True, "spinoff": True},)], [True])
 import tempfile as _tf
 with _tf.TemporaryDirectory() as _d:
     os.makedirs(_d + "/Show")
