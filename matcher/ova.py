@@ -19,7 +19,7 @@ WAIT_DAYS = 14           # out this long before any version is taken
 _KIND = re.compile(r"\b(?:ovas?|oads?|onas?|specials?|sp|movie|the movie)\b", re.I)
 _PACK = re.compile(r"\b(?:complete|batch|collection|box|pack|series|ovas|all episodes|episodes)\b", re.I)
 # groups that release without subtitles (your profile scores them -10000 too), and posts that say their subtitles aren't English
-_NO_SUBS = re.compile(r"\b(?:Moozzi2|ReinForce|Snow-?Raws|Ohys-?Raws|Leopard-?Raws|UCCUSS|raws?)\b|\bnon[\W_]*eng(?:lish)?\b", re.I)
+_NO_SUBS = re.compile(r"\b(?:Moozzi2|ReinForce|Snow-?Raws|Ohys-?Raws|Leopard-?Raws|IrizaRaws|UCCUSS|(?<!erai-)(?<!erai )raws?)\b|\bnon[\W_]*eng(?:lish)?\b", re.I)
 _LATIN = re.compile(r"^[\x20-\x7e\u00c0-\u024f\u2010-\u2027\u00b7~]+$")
 
 
@@ -643,3 +643,49 @@ def import_grabs():
             config.diag_log("IMPORT", f"Imported {len(files)} special(s) of '{x.get('title')}' by their number in AniDB entry {g['anidb_id']}")
             done += 1
     return done
+
+
+def is_extra(dropped, kinds):
+    """The file Sonarr imported by itself lay in the disc's extras folder and AniDB files it as no episode: the live show in
+    'Bonus/RL/' of 'Azur Lane Queen's Orders' became both of its OVAs, because the folder's name was the only one Sonarr could
+    read. kinds: AniDB's type of each episode the hash is linked to. -> bool"""
+    return bool(kinds) and "episode" not in {str(k).lower() for k in kinds} and "normal" not in {str(k).lower() for k in kinds} \
+        and bool(_EXTRA_DIR.search(str(dropped or "").replace("\\", "/")))
+
+
+_CHECKED = set()
+
+
+def drop_extras():
+    """Downloads this module sent in the last three days that Sonarr imported by itself: extras in an OVA's place go. -> files removed"""
+    from . import audit
+    if not config.ANIME_SONARR_URL or config.HUNT_DRY_RUN or db.get_setting("guard_auto", "false").lower() != "true":
+        return 0
+    with db.db_conn() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM ova_grabs WHERE at>?", (int(time.time()) - 3 * 86400,))]
+    gone = 0
+    for g in rows:
+        ids = {int(i) for i in json.loads(g["episodes"]).values()}
+        eps = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={g['series_id']}", timeout=60) or [] if int(e["id"]) in ids and e.get("hasFile")]
+        new = {int(e["episodeFileId"]) for e in eps} - _CHECKED
+        if not new:
+            continue
+        hist = http_pool.arr_req("sonarr", "GET", f"/api/v3/history/series?seriesId={g['series_id']}&eventType=downloadFolderImported", timeout=60) or []
+        for fid in new:
+            h = next((h for h in hist if str((h.get("data") or {}).get("fileId") or "") == str(fid)), None)
+            dropped = ((h or {}).get("data") or {}).get("droppedPath")
+            if not _EXTRA_DIR.search(str(dropped or "").replace("\\", "/")):
+                _CHECKED.add(fid)
+                continue
+            path = (http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{fid}", timeout=20) or {}).get("path") or ""
+            f = (http_pool.shoko_req("GET", "/api/v3/File/PathEndsWith?include=XRefs&path=" + urllib.parse.quote(os.path.basename(path)), timeout=30) or [{}])[0]
+            kinds = [((http_pool.shoko_req("GET", f"/api/v3/Episode/{e['ID']}?includeDataFrom=AniDB", timeout=20) or {}).get("AniDB") or {}).get("Type")
+                     for s in f.get("SeriesIDs") or [] for e in s.get("EpisodeIDs") or [] if e.get("ID")]
+            if not kinds:
+                continue   # not linked yet: asked again
+            _CHECKED.add(fid)
+            if is_extra(dropped, kinds) and not audit.users_own_file("sonarr", fid):
+                config.diag_log("GUARD", f"Extra in an OVA's place removed: {os.path.basename(path)} (came from {dropped})")
+                audit.delete_arr_bad_file("sonarr", fid)
+                gone += 1
+    return gone

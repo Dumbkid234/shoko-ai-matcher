@@ -297,4 +297,6 @@ arrs.monitor([901], True); arrs.monitor([902, 903], False)
 _hp.arr_req = _ar
 with _db.db_conn() as _c:
     check("turned off stays off", [(r[0], bool(r[1])) for r in _c.execute("SELECT episode_id, searched_at FROM specials_log WHERE episode_id IN (901,902,903) ORDER BY 1")], [(902, True), (903, True)])
+_dp = "/d/[Hunter] Azur Lane - S00E04E05 [BDRip 480p]/Bonus/RL/[IrizaRaws] Azur Lane Queen's Orders RL (BDRip 1920x1080).mkv"
+check("extras in an OVA's place", [ova.is_extra(_dp, ["Special"]), ova.is_extra(_dp, ["Normal"]), ova.is_extra(_dp, []), ova.is_extra("/d/Show OVA/01.mkv", ["Special"]), bool(ova._NO_SUBS.search(_dp)), bool(ova._NO_SUBS.search("[Erai-raws] Show OVA"))], [True, False, False, False, True, False])
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
