@@ -386,8 +386,8 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                 blatant.append(f"Release year ({rel_yr}) conflicts with Radarr movie year ({target_year})")
             elif diff > 1:
                 warns.append(f"Release year ({rel_yr}) differs from Radarr movie year ({target_year})")
-        elif arr_type == "sonarr" and len(eps) == 1:
-            ep_dt = parser.parse_date(eps[0].get("air_date"))
+        elif arr_type == "sonarr" and eps:   # whole packs too: 'Hunter x Hunter 2011 - S03' was queued for the 1999 S03
+            ep_dt = parser.parse_date(eps[0].get("air_date")) if len(eps) == 1 else None
             ser_yr = int(target_year) if target_year else None
             try:
                 other = _year_of_other_show(rel, target_title, rel_yr, ser_yr)
@@ -401,6 +401,15 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                     blatant.append(f"Release year ({rel_yr}) conflicts with future Sonarr air date ({ep_dt.isoformat()})")
                 elif abs(rel_yr - ep_dt.year) > 1 and (not ser_yr or abs(rel_yr - ser_yr) > 1):
                     warns.append(f"Release year ({rel_yr}) conflicts with Sonarr air year ({ep_dt.year})")
+
+    # 6. No year, but the episode title is the other show's ('Berserk.S01E02.The.Band.of.the.Hawk' for Berserk (2016))
+    if arr_type == "sonarr" and not blatant and len(eps) == 1 and not is_batch:
+        try:
+            oth = _title_of_same_named(rel, target_title, eps[0])
+            if oth:
+                blatant.append(oth)
+        except Exception as nx:
+            print(f"[WARN] Same-name episode check failed: {nx}")
 
     if blatant:
         return "blatant", "; ".join(blatant + warns)
@@ -529,12 +538,94 @@ def _year_of_other_show(rel, title, rel_yr, ser_yr, library=None):
     return next((y for t, y in library if y == int(rel_yr) and base(t) == want), None)
 
 
+def _same_named(title, library):
+    """The other shows in the library with this name, year aside: 'Berserk' for 'Berserk (2016)'. -> [(title, id)]"""
+    base = lambda t: parser.norm_title(re.sub(r"\s*\(\d{4}\)\s*$", "", t or ""))
+    want = base(title)
+    return [(t, i) for t, i in library if want and t != title and base(t) == want]
+
+
+def _sonarr_names():
+    return config.ttl_cached("sonarr_names_ids", 600, lambda: [(s.get("title") or "", int(s["id"])) for s in
+                                                               http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or [] if s.get("id")])
+
+
+def _title_of_same_named(rel, title, ep, library=None, episodes_of=None):
+    """A release without a year carries the title that the same-numbered episode has in ANOTHER show of this name, and no
+    title of this show: 'Berserk.S01E02.The.Band.of.the.Hawk' (1997) became Berserk (2016) S01E02, 'Black.Jack.S01E01.
+    The.Order.of.Operations' (2004) became the 1993 OVA. -> reason or ''"""
+    if int(ep.get("season") or 0) <= 0:
+        return ""
+    library = _sonarr_names() if library is None else library
+    others = _same_named(title, library)
+    if not others:
+        return ""
+    if episodes_of is None:
+        episodes_of = lambda i: config.ttl_cached(f"sonarr_eps:{i}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={i}", timeout=60) or [])
+    p = parser.parse_anime_filename(rel or "")
+    s, e = p.get("season"), p.get("episode")
+    if e is None:
+        return ""
+    words = f" {parser.norm_title(rel)} "
+    core = lambda t: re.sub(r"^(?:the|a|an) ", "", parser.norm_title(t or ""))
+    show = core(re.sub(r"\s*\(\d{4}\)\s*$", "", title or ""))
+    says = lambda t: len(core(t)) >= 8 and core(t) not in show and not re.match(r"(?:episode|part|tba|tbd)\b", core(t)) and f" {core(t)} " in words
+    own = next((i for t, i in library if t == title), None)
+    if says(ep.get("title")) or any(says(x.get("title")) for x in (episodes_of(own) if own else [])):
+        return ""
+    for t, i in others:
+        for x in episodes_of(i):
+            if int(x.get("seasonNumber") or 0) <= 0 or not says(x.get("title")) or parser.titles_genuinely_match(x.get("title") or "", ep.get("title") or ""):
+                continue
+            if x.get("episodeNumber") == e and s in (None, x.get("seasonNumber")) or (s is None and x.get("absoluteEpisodeNumber") == e):
+                return f"Release is the show of the same name from '{t}': '{x.get('title')}' is its S{int(x['seasonNumber']):02d}E{int(x['episodeNumber']):02d}, not an episode of {title}"
+    return ""
+
+
+def remove_same_named_imports(days=14):
+    """Files of the last two weeks that are an episode of another show with the same name, by the name they were downloaded
+    under. Shoko's hash finds most of them; these two it didn't know at all. Downloads only, never your own. -> removed"""
+    lib, done = _sonarr_names(), 0
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
+    for title, sid in lib:
+        if not _same_named(title, lib):
+            continue
+        fresh = {int(f["id"]) for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=60) or [] if str(f.get("dateAdded") or "") >= since}
+        if not fresh:
+            continue
+        named = {}
+        for h in http_pool.arr_req("sonarr", "GET", f"/api/v3/history/series?seriesId={sid}", timeout=60) or []:
+            fid = str((h.get("data") or {}).get("fileId") or "")
+            if h.get("eventType") == "downloadFolderImported" and fid.isdigit():
+                named[int(fid)] = h.get("sourceTitle") or ""
+        slots = {}
+        for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or []:
+            slots.setdefault(int(e.get("episodeFileId") or 0), []).append(e)
+        for fid in sorted(fresh & set(named)):
+            es = slots.get(fid) or []
+            if len(es) != 1:
+                continue
+            why = _title_of_same_named(named[fid], title, {"season": es[0].get("seasonNumber"), "title": es[0].get("title")}, lib)
+            if not why or not downloaded_file("sonarr", fid) or users_own_file("sonarr", fid):
+                continue
+            key = f"samename:sonarr:{fid}"
+            upsert_arr_audit(key, "post_hash", "sonarr", "blatant", title, f"S{int(es[0]['seasonNumber']):02d}E{int(es[0]['episodeNumber']):02d}",
+                             named[fid], why, arr_file_id=fid)
+            try:
+                delete_arr_bad_file("sonarr", fid, audit_key=key, trigger_search=True)
+                done += 1
+                print(f"[GUARD] Removed {title}: {named[fid][:90]} ({why})")
+            except Exception as ex:
+                print(f"[WARN] Same-name file #{fid} not removed: {str(ex)[:140]}")
+    return done
+
+
 def _no_research(reason):
     """Refusals that a new search would only repeat: a special reached through a name or number it shares with the
     show (Honey and Clover S00E01 by absolute 12; Pokémon: The Arceus Chronicles S00E01 has the show's own name and
     was refused three times in a row, one re-search after another). The Hunter looks for these by their own title."""
     r = str(reason or "")
-    return r.startswith("Grabbed for special") or r.startswith("The special S00E") or "the show of the same name from" in r
+    return r.startswith("Grabbed for special") or r.startswith("The special S00E") or ("the show of the same name from" in r and "you have too" in r)
 
 
 def blocklist_arr_queue_item(arr_type, queue_id=None, download_id="", release_title="", audit_key=None, skip_redownload=False):
@@ -3143,7 +3234,7 @@ def auto_guard():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     _close_stale_tasks()
-    for step in (_close_kept_duplicates, shield_protected):
+    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports):
         try:
             step()
         except Exception as ex:

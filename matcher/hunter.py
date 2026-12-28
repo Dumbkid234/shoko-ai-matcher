@@ -3641,7 +3641,9 @@ def _release_is_series(rec, cache):
     ser = cache[sid]
     if not ser:
         return ""
-    rel = rec.get("title") or ""
+    # a Usenet post named '<pack> [1+9] - <file name>': the file name says which show and episode it is, the front half
+    # hides it from Sonarr (13 finished episodes of Four Knights of the Apocalypse waited for a hand)
+    rel = _re.sub(r"^.*\[\d{1,4}\+\d{1,4}\]\s*-\s*(?=\S{6})", "", rec.get("title") or "")
     own, sn = _own_title_season(rel, ser), (rec.get("episode") or {}).get("seasonNumber")
     if own and sn in (None, own):
         return "same"   # the season's own title ('Scramble for the Throne'): the model called it another show and two finished packs were thrown away
