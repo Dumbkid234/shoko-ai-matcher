@@ -574,6 +574,15 @@ check("same name, other year", [audit._year_of_other_show(r, t, y, sy, _hx) for 
     ("meow meow - Hunter x Hunter (2011) - S01E27 - 027 - Arrival [Bluray]", "Hunter x Hunter", 2011, 1999), ("Hunter x Hunter (1999) - S01E03", "Hunter x Hunter", 1999, 1999),
     ("Berserk.2016.S01E01.The.Dragonslayer.1080p", "Berserk (2016)", 2016, 2016), ("Berserk.2016.S01E01.The.Dragonslayer.1080p", "Berserk", 2016, 1997),
     ("Hunter x Hunter - S01E03 (DVD 2011)", "Hunter x Hunter", 2011, 1999), ("Ranma (2005) - 01", "Ranma", 2005, 1989))], [2011, None, None, 2016, None, None])
+_sl = [("Berserk", 1), ("Berserk (2016)", 2), ("Black Jack", 3), ("Black Jack (2004)", 4), ("Nana", 5)]
+_se = lambda *t: [{"seasonNumber": 1, "episodeNumber": n, "absoluteEpisodeNumber": n, "title": x} for n, x in t]
+_so = {1: _se((2, "Band of the Hawk"), (9, "Assassination"), (3, "First Battle")), 2: _se((2, "The Holy Iron Chain Knights"), (9, "Blood Flow of the Dead"), (3, "Night of Miracles")),
+       3: _se((1, "Clinical Chart 1: Iceberg, Chimaera Man")), 4: _se((1, "The Order of Operations")), 5: []}
+check("the other show's episode title", [bool(audit._title_of_same_named(r, t, {"season": 1, "title": e}, _sl, _so.get)) for r, t, e in (
+    ("Berserk.S01E02.The.Band.of.the.Hawk.1080p.BluRay.REMUX-KiNGSMAN", "Berserk (2016)", "The Holy Iron Chain Knights"), ("[BNDR] Berserk - 09 - Assassination [Dual Audio] [1080p]", "Berserk (2016)", "Blood Flow of the Dead"),
+    ("Black.Jack.S01E01.The.Order.of.Operations.The.Vanished.Needle.1080p.ROKU", "Black Jack", "Clinical Chart 1: Iceberg, Chimaera Man"), ("Berserk.S01E02.The.Band.of.the.Hawk.1080p", "Berserk", "Band of the Hawk"),
+    ("Berserk.2016.S01E03.Night.of.Miracles.1080p", "Berserk (2016)", "Night of Miracles"), ("[HorribleSubs] Berserk - 09 [1080p]", "Berserk (2016)", "Blood Flow of the Dead"), ("Nana - 01 - Prologue", "Nana", "Prologue"))],
+      [True, True, True, False, False, False, False])
 check("the grab guard knows it too", [audit.evaluate_grab_rules("radarr", f"Robot.Carnival.{y}.1080p.BluRay.Remux.AVC-X", "Robot Carnival", target_year=1991, target_ids={}, movie_meta=_rc)[0] == "blatant" for y in (1987, 1991, 1975)], [False, False, True])
 audit.http_pool.arr_req = lambda *a, **k: _rc
 check("also from the webhook, without dates", [audit.evaluate_grab_rules("radarr", f"Robot.Carnival.{y}.1080p.BluRay.Remux.AVC-X", "Robot Carnival", target_year=1991, target_ids={}, movie_meta={"id": 358, "title": "Robot Carnival", "year": 1991})[0] == "blatant" for y in (1987, 1975)], [False, True])
