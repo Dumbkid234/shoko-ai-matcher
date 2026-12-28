@@ -1184,6 +1184,12 @@ def scan_arr_queues():
                     if not sev and parent and rel:
                         sc = release_season_conflict(rel, eps, [int(x.get("seasonNumber") or 0) for x in parent.get("seasons") or []])
                         if sc:
+                            # 'Hunter x Hunter: Greed Island  Season 1' is that show's season 3 under its own title: the
+                            # 'Season 1' counts within that title (a finished, right pack was thrown away for it)
+                            from . import hunter as _h
+                            if {_h._own_title_season(rel, parent)} == {int(e.get("season") or 0) for e in eps}:
+                                sc = ""
+                        if sc:
                             sev, rsn = "blatant", sc
                     if not sev and parent and rel:
                         ab = special_by_shared_absolute(rel, eps, parent.get("id"))

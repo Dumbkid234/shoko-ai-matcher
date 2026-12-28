@@ -59,6 +59,27 @@ def english_line(text):
     return len(w) >= 3 and any(len(x) >= 3 for x in common) and (len(common) >= 2 or sum(len(x) >= 4 for x in w) >= 2)
 
 
+def english_text(path):
+    """A subtitle track labelled another language whose lines are English all the same: Exiled-Destiny's Dirty Pair calls
+    its English track 'jpn'. Text tracks only. -> bool"""
+    p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name", "-of", "json", path], capture_output=True, timeout=120)
+    for i, s in enumerate(json.loads(p.stdout or b"{}").get("streams") or []):
+        if s.get("codec_name") not in ("subrip", "ass", "ssa", "mov_text", "webvtt"):
+            continue
+        t = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", f"0:s:{i}", "-f", "srt", "-"], capture_output=True, timeout=600).stdout.decode("utf-8", "replace")
+        if english_lines(t):
+            return True
+    return False
+
+
+def english_lines(srt):
+    """At least 20 lines of English, and a quarter of everything said. -> bool"""
+    said = [re.sub(r"<[^>]+>|\{[^}]*\}", "", b).strip() for b in re.split(r"\n\s*\n", re.sub(r"(?m)^(?:\d+|[\d:,. ]+-->.*)\r?$", "", srt or ""))]
+    said = [x for x in said if x]
+    n = sum(english_line(x) for x in said)
+    return n >= 20 and n >= len(said) / 4
+
+
 def frames(path, minutes):
     """The lower part of the picture at several places. -> [jpeg bytes]"""
     out = []
@@ -80,8 +101,9 @@ def read(jpg):
     return p.stdout.decode("utf-8", "replace")
 
 
-def check(path):
-    """-> ('yes'|'no'|'unsure', why). 'no' only when enough frames were read and none carried a line of English."""
+def check(path, need=2):
+    """-> ('yes'|'no'|'unsure', why). 'no' only when enough frames were read and none carried a line of English.
+    need: lines that prove subtitles in the picture; more for a release known to have none (credits and signs are read too)."""
     has, audio, minutes = tracks(path)
     if has:
         return "yes", "subtitle track"
@@ -90,13 +112,15 @@ def check(path):
         return "yes", "subtitle file beside it"
     if any(a.startswith("en") for a in audio):
         return "yes", "English audio"
+    if english_text(path):
+        return "yes", "English subtitles under another language's label"
     if minutes < MIN_MINUTES:
         return "unsure", "too short to tell"
     fr, hits = frames(path, minutes), 0
     for j in fr:
         hits += english_line(read(j))
-        if hits >= 2:
-            return "yes", "burned into the picture"
+        if hits >= need:
+            return "yes", "burned into the picture" + (f" ({need} lines read)" if need > 2 else "")
     if hits or len(fr) < 25:
         return "unsure", f"{hits} line(s) in {len(fr)} frames"
     return "no", f"no subtitle track you can read, no English audio, no English text in {len(fr)} frames"
@@ -107,7 +131,40 @@ def _raw_set(rel):
     Japanese) were removed while episode 61 stayed, one stray line of text having been read off it. -> bool"""
     names = sorted(set(arrs.sent_names(rel)))
     with db.db_conn() as c:
-        return c.execute(f"SELECT COUNT(DISTINCT item_key) FROM hunt_failed WHERE title IN ({','.join('?' * len(names))})", names).fetchone()[0] >= 3
+        if c.execute(f"SELECT COUNT(DISTINCT item_key) FROM hunt_failed WHERE title IN ({','.join('?' * len(names))})", names).fetchone()[0] >= 3:
+            return True
+        # episodes sent one by one each have a name of their own ('Eyeshield.21.S01E84...OLYMPUS'): the set counts
+        from . import hunter
+        fam = {hunter._family(n) for n in names} & hunter.raw_families()
+        return bool(fam) and len({r[0] for r in c.execute("SELECT item_key, title FROM hunt_failed") if hunter._family(r[1]) in fam}) >= 3
+
+
+def _foreign_subs(f):
+    """Sonarr's own reading of the file: subtitle tracks, but none English or unnamed, and no English audio. -> bool"""
+    mi = f.get("mediaInfo") or {}
+    lang = lambda k: [x.strip().lower() for x in str(mi.get(k) or "").split("/") if x.strip()]
+    subs = lang("subtitles")
+    return bool(subs) and not any(readable({"language": x}) for x in subs) and not any(a.startswith("en") for a in lang("audioLanguages"))
+
+
+def _sonarr_own(seen, had):
+    """Downloads Sonarr found by itself (a new show's first search: 33 Eyeshield 21 episodes with Portuguese and Spanish
+    subtitles only) never were the Hunter's, so nothing looked at them. -> [(arr, file record, item key, release)]"""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - WINDOW_DAYS * 86400))
+    imp = {}
+    for x in http_pool.arr_req("sonarr", "GET", f"/api/v3/history/since?date={since}&eventType=downloadFolderImported", timeout=90) or []:
+        fid = str((x.get("data") or {}).get("fileId") or "")
+        if x.get("eventType") == "downloadFolderImported" and fid.isdigit() and x.get("episodeId"):
+            imp[int(fid)] = (int(x["episodeId"]), x.get("sourceTitle") or "", int(x.get("seriesId") or 0))
+    # two lines 'read off the picture' of a release known to have none were noise on nine Eyeshield 21 files: once more
+    done = lambda fid, rel: ("sonarr", fid) in had or (("sonarr", fid) in seen and not (seen[("sonarr", fid)][1] == "burned into the picture" and _raw_set(rel)))
+    out = []
+    for sid in sorted({v[2] for k, v in imp.items() if not done(k, v[1])}):
+        for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=60) or []:
+            if int(f["id"]) in imp and _foreign_subs(f) and not done(int(f["id"]), imp[int(f["id"])][1]):
+                ep, rel, _ = imp[int(f["id"])]
+                out.append(("sonarr", f, f"sonarr:ep:{ep}", rel))
+    return out
 
 
 def _recent():
@@ -140,6 +197,10 @@ def _recent():
         had.add((arr, fid))
         if str(f.get("dateAdded") or "") >= time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(int(r["pushed_at"]))):
             out.append((arr, f, r["item_key"], r["pushed_title"]))
+    try:
+        out += _sonarr_own(seen, had)
+    except Exception as ex:
+        print(f"[WARN] Subtitle check, Sonarr's own downloads: {str(ex)[:120]}")
     return out
 
 
@@ -156,7 +217,7 @@ def run():
         if not os.path.isfile(path):
             continue
         try:
-            v, why = check(path)
+            v, why = check(path, 4) if _raw_set(rel) else check(path)
         except Exception as ex:
             v, why = "unsure", str(ex)[:120]
         if v == "unsure" and "frames" in why and _raw_set(rel):
