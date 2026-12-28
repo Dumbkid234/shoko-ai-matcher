@@ -685,7 +685,7 @@ check("swap: only the waiting episodes go in", [x["path"] for x in _rs.plan_impo
 with _rs.db.db_conn() as _c:
     _c.execute("CREATE TABLE IF NOT EXISTS hunt_failed (item_key TEXT, title TEXT, at INTEGER, PRIMARY KEY (item_key, title))")
     _c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,1)", [(f"sonarr:ep:{n}", "Kai.S02-RMZ") for n in range(3)] + [("sonarr:ep:9", "Other-X")])
-    _c.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+    _c.execute("CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT)")
     _c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,1)", [(f"sonarr:ep:{n}", f"Eye.21.S01E{n}.DUAL-OLY") for n in range(20, 23)])
 hunter.learn_raw(["Eye.21.S01E20.DUAL-OLY"])
 check("a set sent one episode at a time", [_rs.subcheck._raw_set(x) for x in ("Eye.21.S01E99.DUAL-OLY", "Eye.21.S01E99.DUAL-OTH")], [True, False])
