@@ -1458,8 +1458,14 @@ def _season_titles(ser):
             base = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]}
             names = {}
             for sn, (aid, first) in entry.items():
-                a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{aid}", timeout=15) or {}
-                for t in {x.get("Name") or "" for x in a.get("Titles") or []} | {a.get("Title") or ""}:
+                try:
+                    a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{aid}", timeout=15) or {}
+                    own = {x.get("Name") or "" for x in a.get("Titles") or []} | {a.get("Title") or ""}
+                except Exception:   # Shoko only knows anime you have or had: the offline database knows the others
+                    from . import animedb
+                    a = animedb.by_id(anidb_id=aid) or {}
+                    own = {a.get("title") or ""} | set(a.get("synonyms") or [])
+                for t in own:
                     n = parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", t))
                     if n:
                         names.setdefault(n, set()).add((sn, first))
@@ -1481,8 +1487,15 @@ def _own_title_season(t, ser):
     if _re.search(r"\bS\d{1,2}(?:E\d+)?\b", flat, _re.I):
         return None   # it gives a season number itself
     n = parser.norm_title(_re.sub(r"\([^)]*\)", " ", flat.replace(".", " ")))
-    hit = {sn for name, sn in names.items() if n == name or n.startswith(name + " ")}
+    # the longest title counts, and a word that makes it the next anime ends it: 'Greed Island Final' (season 4) was
+    # taken for 'Greed Island' (season 3)
+    fits = [name for name in names if n == name or (n.startswith(name + " ") and n[len(name) + 1:].split()[0] not in _SEQUEL_WORDS)]
+    top = max(map(len, fits), default=0)
+    hit = {names[x] for x in fits if len(x) == top}
     return next(iter(hit)) if len(hit) == 1 else None
+
+
+_SEQUEL_WORDS = {"final", "finale", "kanketsuhen", "zoku", "ii", "iii", "iv", "2nd", "3rd", "second", "third", "after", "next", "encore", "movie", "gekijouban"}
 
 
 def _own_title_number(t):
@@ -3712,6 +3725,7 @@ _RE_JP_NO = _re.compile(r"\u7b2c\s*0*(\d{1,3})\s*[\u8a71\u56de]")
 
 def _file_numbers(name):
     """The episode numbers in a file name; '\u7b2c136\u8a71' is Japanese for episode 136 (Kinnikuman's pack, 87-137). -> set"""
+    name = str(name or "").replace("_", " ")   # '[Exiled-Destiny]_Midori_Days_Ep03v2_(1F46E8D6)'
     jp = {int(m.group(1)) for m in _RE_JP_NO.finditer(name)}
     return jp or {int(m.group(1)) for m in _RE_FILE_EPNUM.finditer(name)}
 

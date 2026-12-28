@@ -61,6 +61,9 @@ def _title_score(rel_title, names, df=None):
             return 1.0
         nt = _title_tokens(n)
         if rt and nt:
+            words = parser.norm_title(n).split()
+            if len(nt) == 1 and len(words) > 1 and any(len(w) == 1 for w in words) and f" {' '.join(w for w in words if w not in ('the', 'a', 'an'))} " not in f" {parser.norm_title(rel_title)} ":
+                continue   # only 'level' is left of 'Level E', which 'Level 1 Demon Lord and One Room Hero' has too: the whole name then
             if len(nt) == 1 and _word_weight(next(iter(nt)), df) < 1.0 and nt != rt:
                 continue   # a one-word name made of a common word ("咲日和 ANIMATION" -> "animation") identifies nothing
             shared = rt & nt
