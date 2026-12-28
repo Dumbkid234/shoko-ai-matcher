@@ -690,6 +690,11 @@ with _rs.db.db_conn() as _c:
 hunter.learn_raw(["Eye.21.S01E20.DUAL-OLY"])
 check("a set sent one episode at a time", [_rs.subcheck._raw_set(x) for x in ("Eye.21.S01E99.DUAL-OLY", "Eye.21.S01E99.DUAL-OTH")], [True, False])
 _srt = lambda ls: "".join(f"{i}\n00:00:{i:02d},000 --> 00:00:{i:02d},900\n{x}\n\n" for i, x in enumerate(ls, 1))
+check("one word and a letter", [audit._title_score(r, [n], {}) >= 0.5 for r, n in (("Level 1 Demon Lord and One Room Hero", "Level E"), ("Level E", "Level E"), ("Level E Complete", "Level E"), ("Wallflower", "The Wallflower"))], [False, True, True, True])
+_ost, hunter._season_titles = hunter._season_titles, lambda s: {"hunter x hunter greed island": 3, "greed island": 3}
+check("the next season's title is longer", [hunter._own_title_season(t, {}) for t in ("Hunter x Hunter: Greed Island  Season 1 [Yellow-Flash]", "Hunter x Hunter: Greed Island Final  Season 1 [Yellow-Flash]", "[X] Greed Island 05 [DVD]")], [3, None, 3])
+hunter._season_titles = _ost
+check("numbers between underscores", [hunter._file_numbers(n) for n in ("[Exiled-Destiny]_Midori_Days_Ep03v2_", "Space Battleship Yamato 2205 E05")], [{3}, {5}])
 check("the text says which language", [_rs.subcheck.english_lines(_srt(x * 10)) for x in (["What are you doing here?", "We have to go with them now.", "Yuri!"], ["O que voce esta fazendo aqui?", "Nos temos que ir com eles agora.", "Para o time!"])], [True, False])
 check("only foreign subtitles", [_rs.subcheck._foreign_subs({"mediaInfo": {"subtitles": s, "audioLanguages": a}}) for s, a in (("por/spa", "por/jpn"), ("por/eng", "jpn"), ("", "jpn"), ("por", "eng/jpn"), ("und", "jpn"))], [True, False, False, False, False])
 check("a release whose other episodes have no subtitles", [_rs.subcheck._raw_set(x) for x in ("Kai.S02-RMZ", "Other-X", "Clean  (released as: Kai.S02-RMZ)")], [True, False, True])
