@@ -685,6 +685,11 @@ check("swap: only the waiting episodes go in", [x["path"] for x in _rs.plan_impo
 with _rs.db.db_conn() as _c:
     _c.execute("CREATE TABLE IF NOT EXISTS hunt_failed (item_key TEXT, title TEXT, at INTEGER, PRIMARY KEY (item_key, title))")
     _c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,1)", [(f"sonarr:ep:{n}", "Kai.S02-RMZ") for n in range(3)] + [("sonarr:ep:9", "Other-X")])
+    _c.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+    _c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,1)", [(f"sonarr:ep:{n}", f"Eye.21.S01E{n}.DUAL-OLY") for n in range(20, 23)])
+hunter.learn_raw(["Eye.21.S01E20.DUAL-OLY"])
+check("a set sent one episode at a time", [_rs.subcheck._raw_set(x) for x in ("Eye.21.S01E99.DUAL-OLY", "Eye.21.S01E99.DUAL-OTH")], [True, False])
+check("only foreign subtitles", [_rs.subcheck._foreign_subs({"mediaInfo": {"subtitles": s, "audioLanguages": a}}) for s, a in (("por/spa", "por/jpn"), ("por/eng", "jpn"), ("", "jpn"), ("por", "eng/jpn"), ("und", "jpn"))], [True, False, False, False, False])
 check("a release whose other episodes have no subtitles", [_rs.subcheck._raw_set(x) for x in ("Kai.S02-RMZ", "Other-X", "Clean  (released as: Kai.S02-RMZ)")], [True, False, True])
 _rs.subcheck.tracks, _rs.subcheck.check = _ot, _oc; config.DB_PATH = _odb
 _we = {n: {"absoluteEpisodeNumber": n, "seasonNumber": 1 if n <= 20 else 2, "episodeNumber": n if n <= 20 else n - 20, "hasFile": n < 5} for n in range(1, 31)}

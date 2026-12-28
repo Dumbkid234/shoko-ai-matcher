@@ -80,8 +80,9 @@ def read(jpg):
     return p.stdout.decode("utf-8", "replace")
 
 
-def check(path):
-    """-> ('yes'|'no'|'unsure', why). 'no' only when enough frames were read and none carried a line of English."""
+def check(path, need=2):
+    """-> ('yes'|'no'|'unsure', why). 'no' only when enough frames were read and none carried a line of English.
+    need: lines that prove subtitles in the picture; more for a release known to have none (credits and signs are read too)."""
     has, audio, minutes = tracks(path)
     if has:
         return "yes", "subtitle track"
@@ -95,8 +96,8 @@ def check(path):
     fr, hits = frames(path, minutes), 0
     for j in fr:
         hits += english_line(read(j))
-        if hits >= 2:
-            return "yes", "burned into the picture"
+        if hits >= need:
+            return "yes", "burned into the picture" + (f" ({need} lines read)" if need > 2 else "")
     if hits or len(fr) < 25:
         return "unsure", f"{hits} line(s) in {len(fr)} frames"
     return "no", f"no subtitle track you can read, no English audio, no English text in {len(fr)} frames"
@@ -107,7 +108,39 @@ def _raw_set(rel):
     Japanese) were removed while episode 61 stayed, one stray line of text having been read off it. -> bool"""
     names = sorted(set(arrs.sent_names(rel)))
     with db.db_conn() as c:
-        return c.execute(f"SELECT COUNT(DISTINCT item_key) FROM hunt_failed WHERE title IN ({','.join('?' * len(names))})", names).fetchone()[0] >= 3
+        if c.execute(f"SELECT COUNT(DISTINCT item_key) FROM hunt_failed WHERE title IN ({','.join('?' * len(names))})", names).fetchone()[0] >= 3:
+            return True
+        # episodes sent one by one each have a name of their own ('Eyeshield.21.S01E84...OLYMPUS'): the set counts
+        from . import hunter
+        fam = {hunter._family(n) for n in names} & hunter.raw_families()
+        return bool(fam) and len({r[0] for r in c.execute("SELECT item_key, title FROM hunt_failed") if hunter._family(r[1]) in fam}) >= 3
+
+
+def _foreign_subs(f):
+    """Sonarr's own reading of the file: subtitle tracks, but none English or unnamed, and no English audio. -> bool"""
+    mi = f.get("mediaInfo") or {}
+    lang = lambda k: [x.strip().lower() for x in str(mi.get(k) or "").split("/") if x.strip()]
+    subs = lang("subtitles")
+    return bool(subs) and not any(readable({"language": x}) for x in subs) and not any(a.startswith("en") for a in lang("audioLanguages"))
+
+
+def _sonarr_own(seen):
+    """Downloads Sonarr found by itself (a new show's first search: 33 Eyeshield 21 episodes with Portuguese and Spanish
+    subtitles only) never were the Hunter's, so nothing looked at them. -> [(arr, file record, item key, release)]"""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - WINDOW_DAYS * 86400))
+    imp = {}
+    for x in http_pool.arr_req("sonarr", "GET", f"/api/v3/history/since?date={since}&eventType=downloadFolderImported", timeout=90) or []:
+        fid = str((x.get("data") or {}).get("fileId") or "")
+        if x.get("eventType") == "downloadFolderImported" and fid.isdigit() and x.get("episodeId"):
+            imp[int(fid)] = (int(x["episodeId"]), x.get("sourceTitle") or "", int(x.get("seriesId") or 0))
+    out = []
+    for sid in sorted({v[2] for k, v in imp.items() if ("sonarr", k) not in seen}):
+        for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=60) or []:
+            k = ("sonarr", int(f["id"]))
+            if int(f["id"]) in imp and k not in seen and _foreign_subs(f):
+                ep, rel, _ = imp[int(f["id"])]
+                out.append(("sonarr", f, f"sonarr:ep:{ep}", rel))
+    return out
 
 
 def _recent():
@@ -117,7 +150,7 @@ def _recent():
         rows = [dict(r) for r in c.execute("SELECT item_key, pushed_title, pushed_at FROM hunt_log WHERE pushed_at > ? AND pushed_title IS NOT NULL", (since,))]
         seen = {(r["arr"], r["file_id"]): (r["verdict"], r["why"]) for r in c.execute("SELECT arr, file_id, verdict, why FROM sub_checks")}
     out, had = [], set()
-    done = lambda k, rel: k in had or (k in seen and not (seen[k][0] == "unsure" and "frames" in str(seen[k][1]) and _raw_set(rel)))
+    done = lambda k, rel: k in had or (k in seen and not ((seen[k][0] == "unsure" and "frames" in str(seen[k][1]) or seen[k][1] == "burned into the picture") and _raw_set(rel)))
     for r in rows:
         m = re.match(r"(sonarr:ep|radarr:movie):(\d+)$", r["item_key"])
         if not m:
@@ -140,6 +173,10 @@ def _recent():
         had.add((arr, fid))
         if str(f.get("dateAdded") or "") >= time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(int(r["pushed_at"]))):
             out.append((arr, f, r["item_key"], r["pushed_title"]))
+    try:
+        out += _sonarr_own(set(seen) | had)
+    except Exception as ex:
+        print(f"[WARN] Subtitle check, Sonarr's own downloads: {str(ex)[:120]}")
     return out
 
 
@@ -156,7 +193,7 @@ def run():
         if not os.path.isfile(path):
             continue
         try:
-            v, why = check(path)
+            v, why = check(path, 8) if _raw_set(rel) else check(path)
         except Exception as ex:
             v, why = "unsure", str(ex)[:120]
         if v == "unsure" and "frames" in why and _raw_set(rel):
