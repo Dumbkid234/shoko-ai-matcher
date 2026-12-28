@@ -689,6 +689,8 @@ with _rs.db.db_conn() as _c:
     _c.executemany("INSERT OR IGNORE INTO hunt_failed VALUES (?,?,1)", [(f"sonarr:ep:{n}", f"Eye.21.S01E{n}.DUAL-OLY") for n in range(20, 23)])
 hunter.learn_raw(["Eye.21.S01E20.DUAL-OLY"])
 check("a set sent one episode at a time", [_rs.subcheck._raw_set(x) for x in ("Eye.21.S01E99.DUAL-OLY", "Eye.21.S01E99.DUAL-OTH")], [True, False])
+_srt = lambda ls: "".join(f"{i}\n00:00:{i:02d},000 --> 00:00:{i:02d},900\n{x}\n\n" for i, x in enumerate(ls, 1))
+check("the text says which language", [_rs.subcheck.english_lines(_srt(x * 10)) for x in (["What are you doing here?", "We have to go with them now.", "Yuri!"], ["O que voce esta fazendo aqui?", "Nos temos que ir com eles agora.", "Para o time!"])], [True, False])
 check("only foreign subtitles", [_rs.subcheck._foreign_subs({"mediaInfo": {"subtitles": s, "audioLanguages": a}}) for s, a in (("por/spa", "por/jpn"), ("por/eng", "jpn"), ("", "jpn"), ("por", "eng/jpn"), ("und", "jpn"))], [True, False, False, False, False])
 check("a release whose other episodes have no subtitles", [_rs.subcheck._raw_set(x) for x in ("Kai.S02-RMZ", "Other-X", "Clean  (released as: Kai.S02-RMZ)")], [True, False, True])
 _rs.subcheck.tracks, _rs.subcheck.check = _ot, _oc; config.DB_PATH = _odb

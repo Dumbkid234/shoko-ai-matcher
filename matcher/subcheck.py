@@ -59,6 +59,27 @@ def english_line(text):
     return len(w) >= 3 and any(len(x) >= 3 for x in common) and (len(common) >= 2 or sum(len(x) >= 4 for x in w) >= 2)
 
 
+def english_text(path):
+    """A subtitle track labelled another language whose lines are English all the same: Exiled-Destiny's Dirty Pair calls
+    its English track 'jpn'. Text tracks only. -> bool"""
+    p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name", "-of", "json", path], capture_output=True, timeout=120)
+    for i, s in enumerate(json.loads(p.stdout or b"{}").get("streams") or []):
+        if s.get("codec_name") not in ("subrip", "ass", "ssa", "mov_text", "webvtt"):
+            continue
+        t = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", f"0:s:{i}", "-f", "srt", "-"], capture_output=True, timeout=600).stdout.decode("utf-8", "replace")
+        if english_lines(t):
+            return True
+    return False
+
+
+def english_lines(srt):
+    """At least 20 lines of English, and a quarter of everything said. -> bool"""
+    said = [re.sub(r"<[^>]+>|\{[^}]*\}", "", b).strip() for b in re.split(r"\n\s*\n", re.sub(r"(?m)^(?:\d+|[\d:,. ]+-->.*)\r?$", "", srt or ""))]
+    said = [x for x in said if x]
+    n = sum(english_line(x) for x in said)
+    return n >= 20 and n >= len(said) / 4
+
+
 def frames(path, minutes):
     """The lower part of the picture at several places. -> [jpeg bytes]"""
     out = []
@@ -91,6 +112,8 @@ def check(path, need=2):
         return "yes", "subtitle file beside it"
     if any(a.startswith("en") for a in audio):
         return "yes", "English audio"
+    if english_text(path):
+        return "yes", "English subtitles under another language's label"
     if minutes < MIN_MINUTES:
         return "unsure", "too short to tell"
     fr, hits = frames(path, minutes), 0
@@ -124,7 +147,7 @@ def _foreign_subs(f):
     return bool(subs) and not any(readable({"language": x}) for x in subs) and not any(a.startswith("en") for a in lang("audioLanguages"))
 
 
-def _sonarr_own(seen):
+def _sonarr_own(seen, had):
     """Downloads Sonarr found by itself (a new show's first search: 33 Eyeshield 21 episodes with Portuguese and Spanish
     subtitles only) never were the Hunter's, so nothing looked at them. -> [(arr, file record, item key, release)]"""
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - WINDOW_DAYS * 86400))
@@ -133,11 +156,12 @@ def _sonarr_own(seen):
         fid = str((x.get("data") or {}).get("fileId") or "")
         if x.get("eventType") == "downloadFolderImported" and fid.isdigit() and x.get("episodeId"):
             imp[int(fid)] = (int(x["episodeId"]), x.get("sourceTitle") or "", int(x.get("seriesId") or 0))
+    # two lines 'read off the picture' of a release known to have none were noise on nine Eyeshield 21 files: once more
+    done = lambda fid, rel: ("sonarr", fid) in had or (("sonarr", fid) in seen and not (seen[("sonarr", fid)][1] == "burned into the picture" and _raw_set(rel)))
     out = []
-    for sid in sorted({v[2] for k, v in imp.items() if ("sonarr", k) not in seen}):
+    for sid in sorted({v[2] for k, v in imp.items() if not done(k, v[1])}):
         for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=60) or []:
-            k = ("sonarr", int(f["id"]))
-            if int(f["id"]) in imp and k not in seen and _foreign_subs(f):
+            if int(f["id"]) in imp and _foreign_subs(f) and not done(int(f["id"]), imp[int(f["id"])][1]):
                 ep, rel, _ = imp[int(f["id"])]
                 out.append(("sonarr", f, f"sonarr:ep:{ep}", rel))
     return out
@@ -150,7 +174,7 @@ def _recent():
         rows = [dict(r) for r in c.execute("SELECT item_key, pushed_title, pushed_at FROM hunt_log WHERE pushed_at > ? AND pushed_title IS NOT NULL", (since,))]
         seen = {(r["arr"], r["file_id"]): (r["verdict"], r["why"]) for r in c.execute("SELECT arr, file_id, verdict, why FROM sub_checks")}
     out, had = [], set()
-    done = lambda k, rel: k in had or (k in seen and not ((seen[k][0] == "unsure" and "frames" in str(seen[k][1]) or seen[k][1] == "burned into the picture") and _raw_set(rel)))
+    done = lambda k, rel: k in had or (k in seen and not (seen[k][0] == "unsure" and "frames" in str(seen[k][1]) and _raw_set(rel)))
     for r in rows:
         m = re.match(r"(sonarr:ep|radarr:movie):(\d+)$", r["item_key"])
         if not m:
@@ -174,7 +198,7 @@ def _recent():
         if str(f.get("dateAdded") or "") >= time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(int(r["pushed_at"]))):
             out.append((arr, f, r["item_key"], r["pushed_title"]))
     try:
-        out += _sonarr_own(set(seen) | had)
+        out += _sonarr_own(seen, had)
     except Exception as ex:
         print(f"[WARN] Subtitle check, Sonarr's own downloads: {str(ex)[:120]}")
     return out
@@ -193,7 +217,7 @@ def run():
         if not os.path.isfile(path):
             continue
         try:
-            v, why = check(path, 8) if _raw_set(rel) else check(path)
+            v, why = check(path, 4) if _raw_set(rel) else check(path)
         except Exception as ex:
             v, why = "unsure", str(ex)[:120]
         if v == "unsure" and "frames" in why and _raw_set(rel):
