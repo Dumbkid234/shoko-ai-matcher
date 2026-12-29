@@ -1001,6 +1001,9 @@ def _never_wanted(e, show):
     return (int(e.get("runtime") or 0) >= 40 or bool(_re.match(r"\W*live[- ]action", str(e.get("overview") or ""), _re.I))) and _live_action(e, show)
 
 
+_RE_STAGE = _re.compile(r"^\W*(?:a |the )?(?:stage )?(?:musical|play) (?:by|of|based|adaptation|version|starring)\b|\bTakarazuka Revue\b|\bstage (?:musical|play|adaptation|production)\b", _re.I)
+
+
 def _live_action(e, show):
     """A film-length special TMDB knows as a live-action film (Lupin III S00E02 'Strange Psychokinetic Strategy',
     1974), tried both as '<show>: <title>' and as the title alone. -> bool"""
@@ -1008,6 +1011,8 @@ def _live_action(e, show):
     y = str(e.get("airDate") or "")[:4]
     if _re.match(r"\W*live[- ]action\b\W*", str(e.get("overview") or ""), _re.I):
         return True   # TVDB says so: '(Live Action) Two alchemist brothers go on a quest ...'
+    if _RE_STAGE.search(str(e.get("overview") or "")):
+        return True   # Lupin III S00E70: 'Musical by the Takarazuka Revue ...'
     if not t or not y.isdigit():
         return False
     try:
