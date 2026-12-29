@@ -1404,6 +1404,8 @@ def _imported_titles(sid):
 MISNUMBERED_MIN = 3
 
 
+# without subtitles: 'Lilith-Raws', 'NanakoRaws'. Erai-raws has them, for all its name
+_RE_RAWS = _re.compile(r"(?i:(?<!erai-)(?<!erai )\braws?\b)|[a-z]Raws\b")
 _RE_NUMBERED_TITLE = _re.compile(r"\b(?:season|staffel|saison|sezon|temporada|series|part|cour|stage|ova|ovas|oad|ona|movie|specials?|final|second|third|fourth|ii|iii|iv|"
                                  r"s\d+|\d+(?:st|nd|rd|th)|\d+(?:ki|wei))\b|\b\d+$")
 
@@ -1553,7 +1555,7 @@ def _own_title_picks(res, sn, missing, all_eps, ser, clean, guard_ok, max_gb):
     cands = []
     for r in res:
         t = r.get("title") or ""
-        if _own_title_season(t, ser) != sn or _foreign_only(t) or _re.search(r"\braws?\b", t, _re.I):
+        if _own_title_season(t, ser) != sn or _foreign_only(t) or _RE_RAWS.search(t):
             continue
         # 'Getter Robo G  Season 1 [H264]': all of it, counted from 1 (BakaBT's titles get a 'Season 1' from Prowlarr)
         num = (1, max(by_no or [0])) if r.get("fullSeason") and _re.search(r"\bSeason 1\b(?!\d)", t, _re.I) else _own_title_number(t)
@@ -2542,7 +2544,7 @@ def _direct_picks(res, ser, missing, all_eps, tgt, failed, used):
     seasons = sorted({int(e["seasonNumber"]) for e in missing.values()})
     for r in res:
         t = r.get("title") or ""
-        if not (r.get("downloadUrl") or r.get("magnetUrl")) or t in failed or _norm_rel(t) in used or _re.search(r"\braws?\b|\bAV1\b", t, _re.I):
+        if not (r.get("downloadUrl") or r.get("magnetUrl")) or t in failed or _norm_rel(t) in used or _RE_RAWS.search(t) or _re.search(r"\bAV1\b", t, _re.I):
             continue
         if any("crc:" + m.upper() in used for m in _RE_CRC.findall(t)) or _RE_SUBS_ONLY.search(t) or _foreign_only(t) or not _alive(r):
             continue
@@ -2573,7 +2575,7 @@ def _direct_packs(res, ser, sn, size_sn, all_eps, tgt, failed, used, gb):
         gig = int(r.get("size") or 0) / 1e9
         if not (r.get("downloadUrl") or r.get("magnetUrl")) or t in failed or _norm_rel(t) in used or not _alive(r) or gig > gb or gig * 1000 < 25 * size_sn:
             continue
-        if _re.search(r"\braws?\b|\bAV1\b|\bmoozzi2\b|\.par2|\.part?\d+|\.rar|\.r\d\d\b|\[\d+/\d+\]", t, _re.I) or _not_a_video(t) or _RE_SUBS_ONLY.search(t) or _foreign_only(t) or _too_heavy(r, ser, size_sn, whole=True):
+        if _RE_RAWS.search(t) or _re.search(r"\bAV1\b|\bmoozzi2\b|\.par2|\.part?\d+|\.rar|\.r\d\d\b|\[\d+/\d+\]", t, _re.I) or _not_a_video(t) or _RE_SUBS_ONLY.search(t) or _foreign_only(t) or _too_heavy(r, ser, size_sn, whole=True):
             continue
         own = _own_title_season(t, ser)
         if own not in (None, sn) or (own is None and not _names_exactly(t, tgt)) or _other_year(t, ser.get("year")):
@@ -4510,7 +4512,7 @@ def _rescue_own_title(evs, root, ser):
     for d in ls(root).get("directories") or []:
         vids = [f["name"] for f in ls(d["path"]).get("files") or [] if str(f.get("name") or "").lower().endswith(_VIDEO)]
         hit = own_title_files(vids, ser, eps) if vids and _own_title_season(os.path.splitext(vids[0])[0], ser) else {}
-        if not hit or _foreign_only(" ".join(vids)) or any(_re.search(r"\braws?\b", v, _re.I) for v in vids):
+        if not hit or _foreign_only(" ".join(vids)) or any(_RE_RAWS.search(v) for v in vids):
             continue
         items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?folder={urllib.parse.quote(d['path'].rstrip('/'))}&filterExistingFiles=false", timeout=90) or []
         files = [{"path": i["path"], "seriesId": int(ser["id"]), "episodeIds": [int(hit[n]["id"])], "quality": i.get("quality"), "languages": i.get("languages") or [],
