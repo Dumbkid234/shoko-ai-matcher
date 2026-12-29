@@ -637,6 +637,10 @@ _pp = {"season": "x", "w": 1000, "page": ("movie", 7)}
 check("proof by its own page", [bool(_pk.proof(dict(_pp, **x), "z", dict(_e1, pages=p, guess=True), [dict(_e1, pages=p), _ov], {}, {1: [], 4: []})) for x, p in (({}, [("movie", 7)]), ({}, []), ({"w": 700}, [("movie", 7)]), ({"more_seasons": True}, [("movie", 7)]))], [True, False, False, False])
 _fl = lambda f: imgsig.flaw({"cols": 24, "rows": 36, "map": [f(c, r) for r in range(36) for c in range(24)]})
 check("padded pictures and bare logos", [bool(x) for x in (_fl(lambda c, r: 255 if r < 9 or r > 26 else 60 + 7 * (c * 5 + r) % 90), _fl(lambda c, r: 255 if r not in (16, 17, 18) else 90), _fl(lambda c, r: 30 + (c * 37 + r * 53) % 190), _fl(lambda c, r: 255 if (c - 12) ** 2 + (r - 22) ** 2 > 130 else 40 + (c * 37 + r * 53) % 150))], [True, True, False, False])
+check("no poster worth keeping", [_pk.poor_cover({"w": w, "h": h}) for w, h in ((400, 225), (354, 354), (400, 565), (220, 340), (355, 600))], [True, True, False, True, False])
+_kb = {"alt": True, "key": "k", "w": 845, "text": False}
+check("the first suggestion stays", [_pk.keep_first(dict(_kb, **b), {"certain": c, "best": dict({"w": 2000, "text": False}, **n)}) for b, c, n in (({}, True, {"w": 660, "text": True}), ({}, True, {}), ({"text": None, "w": 460}, True, {"text": True}), ({"text": None}, False, {}), ({"why": "x"}, False, {}))], [True, False, False, True, False])
+check("a relative's show", _pk.proof({"season": "fanart.tv", "tvdb": 80675}, "z", dict(_e1, tvdb=121611), [dict(_e1, tvdb=121611), _ov], {}, {1: [], 4: []}), None)
 check("a guessed page proves nothing", [_pk.proof(c, "z", dict(_e1, guess=True, shows=[9]), [_e1, _ov], {}, {1: [], 4: []}) for c in ({"season": "x", "show": 9}, {"season": "x", "film": 1}, {"season": "x", "listed": _T(1)})], [None, None, None])
 check("the only TV entry owns the show's posters", bool(_pk.proof({"season": "x"}, "z", _e1, [_e1, _ov], {}, {1: [], 4: []})), True)
 _pk.same_picture = _sp

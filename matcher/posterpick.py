@@ -120,6 +120,8 @@ def proof(cand, sig, entry, entries, own, covers):
         return None                # Shoko only guessed that TMDB page: it may be another show's
     if cand.get("film"):
         return "the film's own" if cand["film"] == entry["sid"] else None
+    if cand.get("tvdb") and entry.get("tvdb") and int(entry["tvdb"]) != cand["tvdb"]:
+        return None                # a relative's show: Gundam 00's posters for Gundam Evolve
     if cand.get("listed"):
         o = own.get(cand["listed"])
         if o == entry["sid"]:
@@ -227,7 +229,7 @@ def candidates(entries):
         for c in _tmdb_images(f"/{kind}/{ident}", "its own TMDB page") + (_fanart("movies", ident) if kind == "movie" else []):
             out.append(dict(c, page=(kind, ident), more_seasons=more, listed=None))
     for t in sorted({int(e["tvdb"]) for e in entries if e["tvdb"] and e["tv"]}):
-        out += _fanart("tv", t)
+        out += [dict(c, tvdb=t) for c in _fanart("tv", t)]
     seen, uniq = {}, []
     for c in out:
         if not big_enough(c):
@@ -242,6 +244,19 @@ def candidates(entries):
 
 
 LOOKS = 5              # candidates looked at per entry before it is left as it is
+
+
+def poor_cover(sig):
+    """The entry's cover is no poster (a wide screenshot, a square) or tiny: only then is a picture without proof worth offering"""
+    w, h = int(sig.get("w") or 0), int(sig.get("h") or 0)
+    return not w or not h or not 0.55 <= w / h <= 0.8 or w < 260
+
+
+def writing_on(c, e):
+    """The model read words on a poster its site lists as clean -> bool"""
+    from . import look as _l
+    r = _l.remembered(c["key"], e["aid"])
+    return bool(r) and r.get("mark") not in (None, "none")
 
 
 def seen_good(c, e, why, left):
@@ -279,8 +294,12 @@ def pick_show(entries, wanted, shown, per_entry=60):
             pairs.append((bool(why), order(c), e["sid"], c, why))
     pairs.sort(key=lambda p: (p[0], p[1]), reverse=True)
     out, used, left, by = {}, {sid: list(v) for sid, v in shown.items()}, {}, {e["sid"]: e for e in entries}
+    poor = {sid: not covers.get(sid) or poor_cover(covers[sid][0]) for sid in by}
+    written = {}                       # {sid: [(candidate, why)]}: good, but with words on them: used when nothing clean turns up
     for certain, _, sid, c, why in pairs:
         have = out.get(sid)
+        if not certain and not c.get("page") and not poor[sid]:
+            continue                   # what you have is a poster of this entry; the other may be of another season
         if have and (len(have["alternatives"]) >= 3 or c["key"] == have["best"]["key"]):
             continue
         others = {k: v for k, v in used.items() if k != sid}
@@ -291,6 +310,9 @@ def pick_show(entries, wanted, shown, per_entry=60):
             if good is False:
                 continue
             certain = good is True
+            if certain and not posters.has_text(c) and writing_on(c, by[sid]):
+                written.setdefault(sid, []).append((dict(c, lang="ja"), why))
+                continue
         elif not have:                 # a suggestion is looked at too: other shows' posters waste your time
             e = by[sid]
             if left.get(sid, LOOKS) <= 0:
@@ -304,6 +326,15 @@ def pick_show(entries, wanted, shown, per_entry=60):
             continue
         out[sid] = {"best": item, "why": why, "certain": certain, "alternatives": []}
         used[sid] = [("the new poster", sigs[c["key"]])]
+    for sid, cs in written.items():
+        have = out.get(sid)
+        items = [dict(c, alt=True, certain=True, why=why, sim=None, text=True, upload=True, v6=True, available=True) for c, why in sorted(cs, key=lambda x: order(x[0]), reverse=True)]
+        if not have:
+            out[sid] = {"best": items[0], "why": items[0]["why"], "certain": True, "alternatives": items[1:4]}
+        elif not have["certain"] or order(items[0]) > order(have["best"]):
+            out[sid] = {"best": items[0], "why": items[0]["why"], "certain": True, "alternatives": ([have["best"]] + have["alternatives"] + items[1:])[:4]}
+        else:
+            have["alternatives"] = (have["alternatives"] + items)[:4]
     return out
 
 
@@ -320,6 +351,17 @@ def _needs(r):
 PREVIEW = 30                          # suggestions prepared for you to look at before the picker applies anything
 PER_RUN = 600
 TURN_MIN = 20              # minutes at a time, then other waiting jobs get their turn
+
+
+def keep_first(b, g):
+    """The suggestion posters.py made stays ahead of the picker's: it is the entry's own (its Kitsu or AniList page, its film) while
+    the new one is unproven, or it is clean and the new one is smaller or carries a title. -> bool"""
+    new = g["best"]
+    if not b.get("alt") or not b.get("key") or b.get("why"):      # 'why' is the picker's own from an earlier run
+        return False
+    if not g["certain"] and not new.get("page"):
+        return True
+    return b.get("text") is False and int(b.get("w") or 0) >= int(new.get("w") or 0)
 
 
 def mode():
@@ -438,8 +480,8 @@ def run(limit=400, only=None, dry=False, hold=False, minutes=0):
                 continue
             d["picked_at"] = 0 if hold else now     # a preview is looked at again by the real run
             b = d.get("best") or {}
-            if g and not g["certain"] and not g["best"].get("page") and r["status"] == "candidate" and b.get("alt") and b.get("source") in ("Kitsu", "AniList"):
-                d["alternatives"] = ((d.get("alternatives") or []) + [g["best"]])[:4]   # its own page's cover before a picture that may be another season's
+            if g and r["status"] == "candidate" and keep_first(b, g):
+                d["alternatives"] = ((d.get("alternatives") or []) + [g["best"]])[:4]
                 g = None
                 picks.pop(x, None)
             if g and r["status"] != "applied":

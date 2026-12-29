@@ -234,8 +234,9 @@ def assess(sid, aid=None, v6_hint=None, ours=None):
         except Exception as ex:
             scored.append({"key": c["key"], "source": c["source"], "error": str(ex)[:120]})
 
-    def usable():
-        return [s for s in scored if "sim" in s and s["sim"] >= REVIEW_SIM and (s["gain"] or 0) >= MIN_GAIN]
+    def usable():      # a copy that only adds a title logo to the artwork you have (it matches just when that part is left out) is no gain
+        return [s for s in scored if "sim" in s and s["sim"] >= REVIEW_SIM and (s["gain"] or 0) >= MIN_GAIN
+                and not (s.get("text") and (s.get("raw_sim") or 0) < AUTO_SIM)]
 
     for c in cands:
         score(c)
