@@ -390,6 +390,59 @@ def _repeats(sig, shown):
     return ""
 
 
+GUESSED = ("", "None", "FirstAvailable")     # Shoko's ratings for "no idea, the first free one"
+
+
+def is_guess(ratings, titles=(), linked=()):
+    """Shoko linked this entry to a TMDB show or film without evidence: most episodes only got the first free one, or only the
+    date fits while the names have no word in common (VOTOMS: Case;Irvine is linked to a Naruto OVA). -> bool"""
+    ratings = [str(r or "") for r in ratings]
+    if not ratings:
+        return False
+    if sum(r in GUESSED for r in ratings) * 2 > len(ratings):
+        return True
+    if any("Title" in r for r in ratings) or not titles or not linked:
+        return False
+    words = lambda ts: {w for t in ts for w in re.findall(r"[^\W_]{3,}", str(t).lower())} - {"the", "and", "ova", "movie", "special", "season"}
+    a, b = words(titles), words(linked)
+    return bool(a and b) and not a & b
+
+
+def guessed_link(sid):
+    """is_guess() for the entry's link in Shoko; False when Shoko can't be asked. -> bool"""
+    def _get():
+        for kind, path in (("Show", "Show/CrossReferences/Episode?pageSize=0"), ("Movie", "Movie/CrossReferences")):
+            x = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}/TMDB/{path}", timeout=20) or []
+            x = x.get("List") or [] if isinstance(x, dict) else x
+            if not x:
+                continue
+            ratings = [r.get("Rating") for r in x]
+            if any("Title" in str(r) for r in ratings):
+                return is_guess(ratings)
+            ser = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}?includeDataFrom=AniDB", timeout=20) or {}
+            titles = [t.get("Name") for t in (ser.get("AniDB") or {}).get("Titles") or [] if t.get("Language") in ("en", "x-jat")]
+            linked = [m.get("Title") for m in http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}/TMDB/{kind}", timeout=20) or []]
+            return is_guess(ratings, titles, linked)
+        return False
+    try:
+        return config.ttl_cached(f"guessed_link:{int(sid)}", 86400, _get)
+    except Exception as ex:
+        print(f"[WARN] Posters: TMDB link of series {sid} could not be checked: {str(ex)[:100]}")
+        return False
+
+
+def looks_right(sid, aid, name, cover, cand, part=False):
+    """May this artwork, which differs from the entry's cover, be suggested? -> True, False, or None when it can't look"""
+    from . import look
+    if not aid or not cover:
+        return None
+    try:
+        r = look.judge(cand["key"], cover, cand.get("preview") or cand.get("url"), name, aid, part)
+    except Exception:
+        return None
+    return None if r is None else not look.plainly_wrong(r)
+
+
 def unique_alternatives(sid, imgs, ref_w, same_art_keys, extra=()):
     """Different, larger artwork that is this entry's own (see the module notes) and that no other entry of its series
     shows or is being offered. extra: per-season covers from other sites ('own' says whose). -> up to 3, best first"""
@@ -400,6 +453,8 @@ def unique_alternatives(sid, imgs, ref_w, same_art_keys, extra=()):
                if int(s.get("SeasonNumber") or 0) > 0]
     by_key = {i["key"]: i for i in imgs}
     pool, min_w = [], (ref_w or 400) * MIN_GAIN
+    if guessed_link(sid):      # the pictures of a show or film that may be another one
+        seasons, tmdb = [], {}
 
     def add(img, whose):
         if (img["key"] in same_art_keys or img["key"] not in by_key or has_text(img) or img.get("disabled")
@@ -446,12 +501,19 @@ def unique_alternatives(sid, imgs, ref_w, same_art_keys, extra=()):
     if not pool and not late:
         return []
     shown, out, mine = _shown_by(_family_of(sid)), [], {}
+    cover = next((_probe_url(i) for i in imgs if i["source"].lower() == "anidb"), None)
+    aid, wrong = (ser.get("IDs") or {}).get("AniDB"), 0
     for a in pool[:12] + late:   # clean artwork first; whether another site's cover carries a title isn't known
         try:
             sg = _sig(a["probe"])
         except Exception:
             continue
         if _repeats(sg, shown) or _repeats(sg, mine):
+            continue
+        if looks_right(sid, aid, ser.get("Name") or "", cover, a) is False:
+            wrong += 1
+            if wrong == 3:     # a look takes over a minute
+                break
             continue
         mine[a["key"]] = [("another suggestion", sg)]
         out.append(a)

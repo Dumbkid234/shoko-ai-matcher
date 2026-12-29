@@ -12,7 +12,8 @@ And it is out when it shows the same picture as ANOTHER entry's own cover, or as
 Only proven posters are applied by themselves; a poster of the right show without proof is a suggestion to review.
 
 What the lists prove, the eye checks (look.py): about one listed poster in six is another show's, one arc's, a disc cover or an
-advert. Only the same picture as the entry's own cover needs no second look. Without the model's eye the rest are suggestions.
+advert. Only the same picture as the entry's own cover needs no second look. Without the model's eye the rest are suggestions,
+and with it a suggestion it finds wrong isn't made. A TMDB page Shoko only guessed proves nothing.
 
 Among the proven ones: no title logo first, then the sites' votes, then resolution. Nothing under MIN_W x MIN_H counts.
 """
@@ -106,6 +107,8 @@ def proof(cand, sig, entry, entries, own, covers):
             return None
     if any(same_picture(sig, s) for s in covers.get(entry["sid"], [])):
         return "the same picture as its own cover"
+    if entry.get("guess") and (cand.get("film") or cand.get("show") or str((cand.get("listed") or ("",))[0]).startswith("tmdb:")):
+        return None                # Shoko only guessed that TMDB page: it may be another show's
     if cand.get("film"):
         return "the film's own" if cand["film"] == entry["sid"] else None
     if cand.get("listed"):
@@ -158,7 +161,8 @@ def _entry(sid, aid):
     cover = next((posters._probe_url(i) for i in posters.series_posters(sid) if i["source"].lower() == "anidb"), None)
     return {"sid": int(sid), "aid": int(aid), "cover": cover, "name": ser.get("Name") or f"#{sid}", "seasons": seasons, "tvdb": rec.get("tvdb_id"),
             "tv": typ in ("TV", "ONA") or (not typ and int((((ser.get("Sizes") or {}).get("Total") or {}).get("Episodes")) or 0) > 3),
-            "shows": [int(x) for x in t.get("Show") or []], "films": [int(x) for x in t.get("Movie") or []]}
+            "shows": [int(x) for x in t.get("Show") or []], "films": [int(x) for x in t.get("Movie") or []],
+            "guess": bool(t.get("Show") or t.get("Movie")) and posters.guessed_link(sid)}
 
 
 def _covers(e):
@@ -255,6 +259,13 @@ def pick_show(entries, wanted, shown, per_entry=60):
             if good is False:
                 continue
             certain = good is True
+        elif not have:                 # a suggestion is looked at too: other shows' posters waste your time
+            e = by[sid]
+            if left.get(sid, LOOKS) <= 0:
+                continue
+            left[sid] = left.get(sid, LOOKS) - 1
+            if posters.looks_right(sid, e.get("aid"), e.get("name") or "", e.get("cover"), c, any(s[1] > 1 for s in e["seasons"])) is False:
+                continue
         item = dict(c, alt=True, certain=certain, why=why, sim=None, text=posters.has_text(c), upload=True, v6=True, available=True)
         if have:
             have["alternatives"].append(item)

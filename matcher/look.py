@@ -77,6 +77,12 @@ def passes(r, part=False, name=""):
         return False
 
 
+def plainly_wrong(r):
+    """Not even worth suggesting: another show, real people or an advert. Who is on it and how well it stands for the show are
+    a matter of taste, and yours: the model gave 2 of 10 to good covers of Haganai, Nisekoi and Noragami. -> bool"""
+    return r.get("same_show") == "no" or bool(r.get("live_action")) or r.get("mark") in ("other show", "date or advert")
+
+
 def judge(key, cover_url, cand_url, name, aid, part=False):
     """-> the model's answer (remembered per poster and entry), or None when it can't be asked"""
     from . import posters
