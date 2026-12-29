@@ -276,6 +276,14 @@ def _segments_of_film(eps, mi):
     return bool(dur and 2 <= len(eps) <= 12 and not any(e.get("has_file") for e in eps) and abs(total - dur) <= 0.1 * dur)
 
 
+def _film_in_stories(s, eps, arr_hint):
+    """An anthology AniDB lists by its stories: 'Neo Tokyo' is Labyrinth, Running Man and Construction Cancellation Order."""
+    return {"series_id": s["series_id"], "series_name": s["name"], "episode_ids": [e["episode_id"] for e in eps],
+            "anidb_id": None, "range_start": None, "range_end": None, "episode_label": " + ".join(f"Episode {e['number']} - {e['title']}" for e in eps),
+            "confidence": 99, "source": "IDs+Arr", "meta_flag": "",
+            "reason": f"Film in {len(eps)} stories on AniDB, together as long as the file, via {arr_hint.get('arr')} (TMDB #{arr_hint.get('tmdb_id')})"}
+
+
 def _special_of_own_entry(arr_hint, day, mi, cache=None):
     """TheTVDB files other anime as specials of the show ('Magi: Sinbad no Bouken' OVA 2 is Magi S00E15, the 2016 film is
     Assassination Classroom S00E15) and no mapping lists them. Entries related to the show, from that year, that Shoko doesn't
@@ -353,6 +361,8 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
                     print(f"[MATCH] {src_lbl} coordinate AniDB #{aid} {etype} {ep_nums} ignored: Sonarr's '{a_t}' ({a_dt}) "
                           f"disagrees with '{matched_shoko[0].get('title')}' ({e_dt}) on title and date")
                     matched_shoko = []
+            if mtype == "movie" and etype == "Episode" and _segments_of_film(all_s_eps, mi):
+                return _film_in_stories(s_obj, all_s_eps, arr_hint), did_imp
             whole = _whole_of_parts(all_s_eps, matched_shoko, mi)
             if whole:
                 return {
@@ -396,13 +406,7 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
                 "reason": f"Exact 1-ep movie match via {arr_hint.get('arr')} (TMDB #{arr_hint.get('tmdb_id')})" + (f" [WARN: {rt_warn}]" if rt_warn else ""),
             }, False
         if _segments_of_film(all_normal, mi):
-            # an anthology AniDB lists by its stories: 'Neo Tokyo' is Labyrinth, Running Man and Construction Cancellation Order
-            return {
-                "series_id": s["series_id"], "series_name": s["name"], "episode_ids": [e["episode_id"] for e in all_normal],
-                "anidb_id": None, "range_start": None, "range_end": None, "episode_label": " + ".join(f"Episode {e['number']} - {e['title']}" for e in all_normal),
-                "confidence": 99, "source": "IDs+Arr", "meta_flag": "",
-                "reason": f"Film in {len(all_normal)} stories on AniDB, together as long as the file, via {arr_hint.get('arr')} (TMDB #{arr_hint.get('tmdb_id')})",
-            }, False
+            return _film_in_stories(s, all_normal, arr_hint), False
         return None, False
 
     if len(arr_eps) != 1:

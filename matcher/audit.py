@@ -588,7 +588,10 @@ def remove_misnamed_specials(days=30):
         length = lambda i: _minutes((files[i].get("mediaInfo") or {}).get("runTime"))
         for fid in sorted(fresh & set(named) & set(slots)):
             e = slots[fid]
-            others = films + [(x.get("title") or "", length(i)) for i, x in slots.items() if i != fid and i in files]
+            # another special counts only when its own file was downloaded under its own title
+            base = _title_tokens(s.get("title") or "")
+            others = films + [(x.get("title") or "", length(i)) for i, x in slots.items() if i != fid and i in files
+                              and _title_tokens(x.get("title") or "") - base <= _title_tokens(re.sub(r"[._]", " ", named.get(i) or ""))]
             t = _is_another_you_have(named[fid], length(fid), s.get("title") or "", e.get("title") or "", others)
             if not t or not downloaded_file("sonarr", fid) or users_own_file("sonarr", fid):
                 continue
