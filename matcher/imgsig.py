@@ -627,3 +627,28 @@ def _trimmed(p, q, frac=TRIM_FRAC):
         return 0.0
     return round(_dot(zp, zq) / len(keep), 3)
 
+
+
+FLAT, EDGE = 5.0, 14.0     # brightness steps of 255: a band this even is empty; a picture that starts beyond it is this different
+
+
+def flaw(sig):
+    """What is wrong with a picture as a poster -> 'a band' (a wide picture padded to poster shape, a stripe at the side),
+    'nearly empty' (a logo on a plain ground), or ''. A figure on a white ground has soft, broken edges and passes."""
+    m, cols, rows = sig["map"], sig["cols"], sig["rows"]
+    lines_h = [m[r * cols:(r + 1) * cols] for r in range(rows)]
+    lines_v = [m[c::cols] for c in range(cols)]
+    for lines, least in ((lines_h, 0.12), (lines_v, 0.10)):
+        n = len(lines)
+        for order in (lines, lines[::-1]):
+            base = sum(order[0]) / len(order[0])
+            k = 0
+            while k < n and max(abs(v - base) for v in order[k]) <= FLAT:
+                k += 1
+            if not least <= k / n < 0.6 or k + 1 >= n:
+                continue
+            step = [max(abs(a - base), abs(b - base)) for a, b in zip(order[k], order[k + 1])]
+            if sum(v > EDGE for v in step) >= 0.85 * len(step):
+                return "a band"
+    top = max(range(0, 256, 4), key=lambda b: sum(b <= v < b + 8 for v in m))
+    return "nearly empty" if sum(top - 4 <= v < top + 12 for v in m) >= 0.72 * len(m) else ""

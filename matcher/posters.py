@@ -44,7 +44,7 @@ from . import config, db, http_pool, imgsig
 
 AUTO_SIM, REVIEW_SIM, MIN_GAIN = 0.90, 0.72, 1.5
 TRIM_SAME, TRIM_MIN_LUMA = 0.95, 0.70   # logo-tolerant 'same artwork' (imgsig._trimmed)
-RULES = 2                               # raised when new sources or rules make a 'nothing found' worth checking again
+RULES = 3                               # raised when new sources or rules make a 'nothing found' worth checking again
 BATCH = int(os.environ.get("POSTER_BATCH", "400"))      # series checked per run (oldest checks first)
 RECHECK_DAYS = 30
 _last = {"ran_at": None, "summary": None}
@@ -508,7 +508,7 @@ def unique_alternatives(sid, imgs, ref_w, same_art_keys, extra=()):
             sg = _sig(a["probe"])
         except Exception:
             continue
-        if _repeats(sg, shown) or _repeats(sg, mine):
+        if imgsig.flaw(sg) or _repeats(sg, shown) or _repeats(sg, mine):
             continue
         if looks_right(sid, aid, ser.get("Name") or "", cover, a) is False:
             wrong += 1
@@ -538,7 +538,7 @@ def scan(batch=None, auto=None):
     with db.db_conn() as c:
         seen = {r["series_id"]: dict(r) for r in c.execute("SELECT series_id, status, checked_at, json_extract(detail_json, '$.rules') AS rules FROM poster_upgrades")}
     due = [sid for sid in series if sid not in seen or seen[sid]["status"] == "error"
-           or (seen[sid]["status"] == "none" and int(seen[sid]["rules"] or 0) < RULES)
+           or (seen[sid]["status"] in ("none", "candidate") and int(seen[sid]["rules"] or 0) < RULES)
            or (seen[sid]["status"] not in ("applied", "dismissed") and now - (seen[sid]["checked_at"] or 0) > RECHECK_DAYS * 86400)]
     due.sort(key=lambda x: (seen.get(x, {}).get("checked_at") or 0, x))
     todo = due[:batch]
@@ -567,6 +567,9 @@ def scan(batch=None, auto=None):
             first_error = first_error or f"{name}: {str(ex)[:160]}"
         counts[status] = counts.get(status, 0) + 1
         with db.db_conn() as c:
+            old = c.execute("SELECT json_extract(detail_json, '$.rejected') FROM poster_upgrades WHERE series_id=?", (sid,)).fetchone()
+            if old and old[0]:
+                detail["rejected"] = json.loads(old[0])      # taken down once, never again
             c.execute("INSERT INTO poster_upgrades (series_id, name, status, detail_json, checked_at) VALUES (?, ?, ?, ?, ?) "
                       "ON CONFLICT(series_id) DO UPDATE SET name=excluded.name, status=excluded.status, detail_json=excluded.detail_json, "
                       "checked_at=excluded.checked_at, updated_at=CURRENT_TIMESTAMP", (sid, name, status, json.dumps(detail), now))

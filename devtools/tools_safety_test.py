@@ -626,6 +626,17 @@ _cv = {1: ["c1"], 2: ["c2"], 3: ["c3"], 4: []}
 _pf = lambda c, sg, e: _pk.proof(dict({"season": "x"}, **c), sg, e, _es, _own, _cv)
 check("proof of a season's poster", [bool(_pf({"listed": _T(1)}, "z", _e1)), _pf({"listed": _T(1)}, "z", _e2), _pf({"listed": _T(2)}, "z", _e2), bool(_pf({"listed": ("tvdb", 2)}, "z", _e2)), _pf({"listed": _T(1)}, "c2", _e1), bool(_pf({"listed": _T(2)}, "c3", _e3)), _pf({}, "z", _e1), _pf({}, "z", _ov), bool(_pf({"film": 4}, "z", _ov)), _pf({"film": 4}, "z", _e1)],
       [True, None, "", True, None, True, "", None, True, None])
+from matcher import tmdb_page as _tp, imgsig
+_pg = lambda n, y, g=(16,), k="title": {k: n, "release_date": f"{y}-01-01", "genre_ids": list(g)}
+check("its own TMDB page", [_tp.fits(t, y, n, k, p) > 0 for t, y, n, k, p in (
+    (["\u88c5\u7532\u9a0e\u5175\u30dc\u30c8\u30e0\u30ba Case;IRVINE", "Soukou Kihei Votoms: Case;Irvine"], 2010, 1, "movie", _pg("\u88c5\u7532\u9a0e\u5175\u30dc\u30c8\u30e0\u30ba Case; IRVINE", 2010)),
+    (["Dragon Ball Super"], 2015, 131, "tv", _pg("Dragon Ball Super", 2015)), (["Dragon Ball Super"], 2015, 131, "movie", _pg("Dragon Ball Super", 2016)),
+    (["Black Clover"], 2016, 1, "tv", _pg("Black Clover", 2017)), (["Pikachu 2000"], 1999, 2, "movie", _pg("Pikachu 2001", 2000)), (["Recently"], 2014, 1, "movie", _pg("Recently", 2014, ())),
+    (["Macross 7"], 1994, 49, "tv", _pg("Macross Plus", 1994)), (["Kyousougiga (2013)"], 2013, 10, "tv", _pg("Kyousougiga", 2013)))], [True, True, False, False, False, False, False, True])
+_pp = {"season": "x", "w": 1000, "page": ("movie", 7)}
+check("proof by its own page", [bool(_pk.proof(dict(_pp, **x), "z", dict(_e1, pages=p, guess=True), [dict(_e1, pages=p), _ov], {}, {1: [], 4: []})) for x, p in (({}, [("movie", 7)]), ({}, []), ({"w": 700}, [("movie", 7)]), ({"more_seasons": True}, [("movie", 7)]))], [True, False, False, False])
+_fl = lambda f: imgsig.flaw({"cols": 24, "rows": 36, "map": [f(c, r) for r in range(36) for c in range(24)]})
+check("padded pictures and bare logos", [bool(x) for x in (_fl(lambda c, r: 255 if r < 9 or r > 26 else 60 + 7 * (c * 5 + r) % 90), _fl(lambda c, r: 255 if r not in (16, 17, 18) else 90), _fl(lambda c, r: 30 + (c * 37 + r * 53) % 190), _fl(lambda c, r: 255 if (c - 12) ** 2 + (r - 22) ** 2 > 130 else 40 + (c * 37 + r * 53) % 150))], [True, True, False, False])
 check("a guessed page proves nothing", [_pk.proof(c, "z", dict(_e1, guess=True, shows=[9]), [_e1, _ov], {}, {1: [], 4: []}) for c in ({"season": "x", "show": 9}, {"season": "x", "film": 1}, {"season": "x", "listed": _T(1)})], [None, None, None])
 check("the only TV entry owns the show's posters", bool(_pk.proof({"season": "x"}, "z", _e1, [_e1, _ov], {}, {1: [], 4: []})), True)
 _pk.same_picture = _sp

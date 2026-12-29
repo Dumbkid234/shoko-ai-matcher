@@ -9,6 +9,8 @@ Sites rarely say reliably which season a poster is for, so each candidate has to
   3. it shows the same picture as the entry's own cover on AniDB, AniList or Kitsu (they have one page per season),
      whatever season it is listed under.
 And it is out when it shows the same picture as ANOTHER entry's own cover, or as a poster another entry already uses.
+  4. it is on the TMDB page with this entry's name and year (tmdb_page.py), which Shoko's link often misses.
+Pictures padded to poster shape and bare logos are out (imgsig.flaw).
 Only proven posters are applied by themselves; a poster of the right show without proof is a suggestion to review.
 
 What the lists prove, the eye checks (look.py): about one listed poster in six is another show's, one arc's, a disc cover or an
@@ -22,10 +24,11 @@ import math
 import os
 import time
 
-from . import config, db, http_pool, imgsig, look, posters
+from . import config, db, http_pool, imgsig, look, posters, tmdb_page
 
 MIN_W, MIN_H = 1000, 1400            # fanart.tv's posters are 1000x1426, TMDB's up to 2000x3000
 SHARP_W, FULL_W = 1400, 2000
+OWN_W = 640
 SHOWN_LANGS = ("ja", "en")           # a title logo is only acceptable in these, and only when no clean poster exists
 
 
@@ -107,6 +110,12 @@ def proof(cand, sig, entry, entries, own, covers):
             return None
     if any(same_picture(sig, s) for s in covers.get(entry["sid"], [])):
         return "the same picture as its own cover"
+    if cand.get("page"):           # found by name and year, not through Shoko's link
+        kind, ident = cand["page"]
+        if (kind, ident) not in entry.get("pages", ()):
+            return None
+        alone = sum((kind, ident) in e.get("pages", ()) for e in entries) == 1
+        return "from its own TMDB page (same name, same year)" if alone and not cand.get("more_seasons") and int(cand.get("w") or 0) >= MIN_W else ""
     if entry.get("guess") and (cand.get("film") or cand.get("show") or str((cand.get("listed") or ("",))[0]).startswith("tmdb:")):
         return None                # Shoko only guessed that TMDB page: it may be another show's
     if cand.get("film"):
@@ -141,14 +150,23 @@ def order(c):
 
 def big_enough(c):
     w, h = int(c.get("w") or 0), int(c.get("h") or 0)
-    return w >= MIN_W and h >= MIN_H and posters._poster_shaped(w, h) and (not posters.has_text(c) or str(c.get("lang")).lower() in SHOWN_LANGS)
+    least = OWN_W if c.get("page") else MIN_W      # rare OVAs have nothing larger; the entry's own is worth showing
+    return w >= least and h >= least * MIN_H // MIN_W and posters._poster_shaped(w, h) and (not posters.has_text(c) or str(c.get("lang")).lower() in SHOWN_LANGS)
 
 
 # ------------------------------------------------------------------------------------------------ one show
-def _entry(sid, aid):
+def own_names(ani):
+    """AniDB's names of an entry, the ones TMDB is most likely to have first -> [str]"""
+    order_ = {"ja": 0, "x-jat": 1, "en": 2, "zh-Hans": 3, "x-zht": 4}
+    ts = [t for t in ani.get("Titles") or [] if t.get("Language") in order_ and t.get("Type") in ("Main", "Official") and t.get("Name")]
+    return [t["Name"] for t in sorted(ts, key=lambda t: order_[t["Language"]])]
+
+
+def _entry(sid, aid, search=True):
     from . import animedb
     from .anidata import kometa_index
-    ser = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}", timeout=20) or {}
+    ser = http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}?includeDataFrom=AniDB", timeout=20) or {}
+    ani, eps = ser.get("AniDB") or {}, int(((ser.get("Sizes") or {}).get("Total") or {}).get("Episodes") or 0)
     t = (ser.get("IDs") or {}).get("TMDB") or {}
     seasons = set()
     for s in http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}/TMDB/Season", timeout=20) or []:
@@ -159,10 +177,20 @@ def _entry(sid, aid):
         seasons.add(("tvdb", int(rec["tvdb_season"])))
     typ = str((animedb.by_id(anidb_id=int(aid)) or {}).get("type") or "").upper()
     cover = next((posters._probe_url(i) for i in posters.series_posters(sid) if i["source"].lower() == "anidb"), None)
-    return {"sid": int(sid), "aid": int(aid), "cover": cover, "name": ser.get("Name") or f"#{sid}", "seasons": seasons, "tvdb": rec.get("tvdb_id"),
-            "tv": typ in ("TV", "ONA") or (not typ and int((((ser.get("Sizes") or {}).get("Total") or {}).get("Episodes")) or 0) > 3),
-            "shows": [int(x) for x in t.get("Show") or []], "films": [int(x) for x in t.get("Movie") or []],
-            "guess": bool(t.get("Show") or t.get("Movie")) and posters.guessed_link(sid)}
+    shows, films = [int(x) for x in t.get("Show") or []], [int(x) for x in t.get("Movie") or []]
+    guess = bool(shows or films) and posters.guessed_link(sid)
+    if guess:                      # Shoko only guessed that page: forget it and look for the right one
+        shows, films, seasons = [], [], {x for x in seasons if not x[0].startswith("tmdb:")}
+    names, pages = own_names(ani), []
+    try:
+        year = str(ani.get("AirDate") or "")[:4]
+        pages = [p for p in tmdb_page.find(names, year, eps, _tmdb) if p[1] not in (shows if p[0] == "tv" else films)] if search and year else []
+    except Exception as ex:
+        print(f"[WARN] Posters: TMDB search for {ser.get('Name')}: {str(ex)[:100]}")
+    called = next((x["Name"] for x in ani.get("Titles") or [] if x.get("Language") == "en" and x.get("Type") == "Official"), None) or (names or [None])[-1]
+    return {"sid": int(sid), "aid": int(aid), "cover": cover, "name": called or ser.get("Name") or f"#{sid}", "pages": pages, "seasons": seasons, "tvdb": rec.get("tvdb_id"),
+            "tv": typ in ("TV", "ONA") or (not typ and eps > 3),
+            "shows": shows, "films": films, "guess": guess}
 
 
 def _covers(e):
@@ -194,6 +222,10 @@ def candidates(entries):
         if len(e["films"]) == 1 and not e["shows"]:
             for c in _tmdb_images(f"/movie/{e['films'][0]}", "TMDB, the film") + _fanart("movies", e["films"][0]):
                 out.append(dict(c, film=e["sid"], listed=None))
+    for kind, ident in sorted({p for e in entries for p in e.get("pages", ())}):
+        more = kind == "tv" and int(_tmdb(f"/tv/{ident}").get("number_of_seasons") or 1) > 1
+        for c in _tmdb_images(f"/{kind}/{ident}", "its own TMDB page") + (_fanart("movies", ident) if kind == "movie" else []):
+            out.append(dict(c, page=(kind, ident), more_seasons=more, listed=None))
     for t in sorted({int(e["tvdb"]) for e in entries if e["tvdb"] and e["tv"]}):
         out += _fanart("tv", t)
     seen, uniq = {}, []
@@ -242,7 +274,7 @@ def pick_show(entries, wanted, shown, per_entry=60):
             except Exception:
                 continue
             why = proof(c, sg, e, entries, own, covers)
-            if why is None:
+            if why is None or imgsig.flaw(sg):
                 continue
             pairs.append((bool(why), order(c), e["sid"], c, why))
     pairs.sort(key=lambda p: (p[0], p[1]), reverse=True)
@@ -387,7 +419,7 @@ def run(limit=400, only=None, dry=False, hold=False, minutes=0):
         n += len(wanted)
         config.set_state(progress=f"Posters: best poster for {names.get(sid)} ({n}/{len(todo)})")
         try:
-            entries = [dict(_entry(x, aids[x]), rejected=set(json.loads(rows[x]["detail_json"] or "{}").get("rejected") or []) if x in rows else set()) for x in fam]
+            entries = [dict(_entry(x, aids[x], search=x in wanted), rejected=set(json.loads(rows[x]["detail_json"] or "{}").get("rejected") or []) if x in rows else set()) for x in fam]
             shown = posters._shown_by([x for x in fam if x not in wanted], pending=False)
             got = pick_show(entries, wanted, shown)
         except Exception as ex:
@@ -405,6 +437,11 @@ def run(limit=400, only=None, dry=False, hold=False, minutes=0):
             if dry:
                 continue
             d["picked_at"] = 0 if hold else now     # a preview is looked at again by the real run
+            b = d.get("best") or {}
+            if g and not g["certain"] and not g["best"].get("page") and r["status"] == "candidate" and b.get("alt") and b.get("source") in ("Kitsu", "AniList"):
+                d["alternatives"] = ((d.get("alternatives") or []) + [g["best"]])[:4]   # its own page's cover before a picture that may be another season's
+                g = None
+                picks.pop(x, None)
             if g and r["status"] != "applied":
                 keep = [a for a in [d.get("best")] + (d.get("alternatives") or []) if a and not a.get("alt")]
                 d.update(best=g["best"], alternatives=(g["alternatives"] + keep)[:4], unique_alts=[], v6=True)
