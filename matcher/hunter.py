@@ -2514,6 +2514,18 @@ def _direct_picks(res, ser, missing, all_eps, tgt, failed, used):
     return {i: r for i, (_, r) in best.items()}
 
 
+def _own_title_searches(ser, seasons, most=3):
+    """The own titles of the seasons with gaps, one each: 'Hunter x Hunter' alone finds 2000 releases of the 2011 series and
+    few of 'Hunter x Hunter Greed Island Final'. The show's name with the season's words, else the longest title. -> [query]"""
+    base, out = parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", (ser or {}).get("title") or "")), []
+    names = _season_titles(ser)
+    for sn in sorted(seasons):
+        own = sorted((n for n, x in names.items() if x == sn and n.isascii()), key=lambda n: (not n.startswith(base + " "), len(n)))
+        if own:
+            out.append(own[0])
+    return out[:most]
+
+
 def direct_fill(now, report):
     """Episodes Sonarr's own search can't see: it asks the indexers for 'Kinnikuman 27', the files are called
     '[HnG Muscle Subs] Kinnikuman 027 (DVD)'. Prowlarr is searched by the show's name (and by the names of the groups that
@@ -2545,8 +2557,9 @@ def direct_fill(now, report):
         failed = _Names(failed)
         failed.families = raw_families()
         try:
-            for r in _prowlarr_search(title):
-                res.setdefault(r.get("title") or "", r)
+            for ask in [title] + _own_title_searches(ser, {int(e["seasonNumber"]) for e in missing.values()}):
+                for r in _prowlarr_search(ask):
+                    res.setdefault(r.get("title") or "", r)
             groups = {}
             for t in res:
                 m = _re.match(r"\s*\[([^\]]{3,40})\]", t)
