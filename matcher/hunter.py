@@ -4280,6 +4280,7 @@ def import_orphaned(days=5):
         # client is still unpacking ('Souten No Ken (2006 DVD)', 26 episodes, then read cleanly an hour later)
         tried = {r[0] for r in c.execute("SELECT download_id, tries, last_try FROM orphan_tried")
                  if int(r[1] or 1) >= ORPHAN_TRIES or time.time() - float(r[2] or 0) < ORPHAN_RETRY_HOURS * 3600}
+    rescued = set()
     for dl, evs in by_dl.items():
         kinds = {str(e.get("eventType")) for e in evs}
         if dl in queued or dl in tried or not kinds or not kinds <= {"grabbed", "downloadFailed"} or "grabbed" not in kinds:
@@ -4291,12 +4292,16 @@ def import_orphaned(days=5):
         root = roots.get(d.get("downloadClient") or "") or roots.get(d.get("downloadClientName") or "")
         title = g.get("sourceTitle") or ""
         if root and "downloadFailed" in kinds:
+            if g.get("seriesId") in rescued:
+                continue   # two failed downloads of one show: the import just sent has to finish first
             ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(g.get('seriesId') or 0)}", timeout=30) or {}
             if not _season_titles(ser):
                 continue
             with db.db_conn() as c:      # one look: the files don't change any more
                 c.execute("INSERT OR REPLACE INTO orphan_tried (download_id, tries, last_try) VALUES (?, ?, ?)", (dl, ORPHAN_TRIES, time.time()))
-            done += int(_rescue_own_title([g], root, ser) > 0)
+            if _rescue_own_title([g], root, ser):
+                rescued.add(g.get("seriesId"))
+                done += 1
             continue
         if not root or not title or "/" in title:
             continue
