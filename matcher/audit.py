@@ -559,7 +559,7 @@ def _is_another_you_have(name, minutes, show, slot_title, others):
     mine = _title_tokens(slot_title) - base
     if not minutes or (mine and mine <= words):
         return None
-    for t, m in others:
+    for t, m, *_ in others:
         own = _title_tokens(t) - base - {"movie", "film"}
         if m and abs(m - minutes) <= 1 and own and max(map(len, own)) >= 6 and own <= words:
             return t
@@ -583,20 +583,23 @@ def remove_misnamed_specials(days=30):
             if h.get("eventType") == "downloadFolderImported" and fid.isdigit():
                 named[int(fid)] = h.get("sourceTitle") or ""
         if films is None:
-            films = [(m.get("title") or "", _minutes(((m.get("movieFile") or {}).get("mediaInfo") or {}).get("runTime"))) for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=90) or [] if m.get("hasFile")]
+            films = [(m.get("title") or "", _minutes(((m.get("movieFile") or {}).get("mediaInfo") or {}).get("runTime")), int((m.get("movieFile") or {}).get("size") or 0)) for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=90) or [] if m.get("hasFile")]
         slots = {int(e["episodeFileId"]): e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}&seasonNumber=0", timeout=60) or [] if e.get("episodeFileId")}
         length = lambda i: _minutes((files[i].get("mediaInfo") or {}).get("runTime"))
         for fid in sorted(fresh & set(named) & set(slots)):
             e = slots[fid]
             # another special counts only when its own file was downloaded under its own title
             base = _title_tokens(s.get("title") or "")
-            others = films + [(x.get("title") or "", length(i)) for i, x in slots.items() if i != fid and i in files
+            others = films + [(x.get("title") or "", length(i), int(files[i].get("size") or 0)) for i, x in slots.items() if i != fid and i in files
                               and _title_tokens(x.get("title") or "") - base <= _title_tokens(re.sub(r"[._]", " ", named.get(i) or ""))]
             t = _is_another_you_have(named[fid], length(fid), s.get("title") or "", e.get("title") or "", others)
             if not t or not downloaded_file("sonarr", fid) or users_own_file("sonarr", fid):
                 continue
+            kept = max(o[2] for o in others if o[0] == t)
             key, lbl = f"misnamed:sonarr:{fid}", f"S00E{int(e['episodeNumber']):02d} - {e.get('title')}"
             upsert_arr_audit(key, "post_hash", "sonarr", "blatant", s.get("title") or "", lbl, named[fid], f"It is '{t}', which you already have, not '{e.get('title')}'", arr_file_id=fid)
+            if kept < 0.9 * int(files[fid].get("size") or 0):
+                continue   # this copy is the bigger one (a remux beside an encode): you choose, it stays on the list
             try:
                 delete_arr_bad_file("sonarr", fid, audit_key=key)
                 done += 1
