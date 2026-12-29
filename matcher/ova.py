@@ -66,6 +66,7 @@ def entries(wanted, now):
         if kind != "missing" or int(e.get("seasonNumber") or 0) or not e.get("monitored") or not "" < str(e.get("airDateUtc") or "") <= old:
             continue
         hits = mappings.MAPPINGS.resolve_episode(tvdb_id=(e.get("series") or {}).get("tvdbId"), season=0, episode=int(e["episodeNumber"]), media_type="show") or []
+        hits = [h for h in hits if speclinks.fits_length(h[0], e.get("runtime"))]
         if not hits:
             known = speclinks.entry_of((e.get("series") or {}).get("tvdbId"), e["episodeNumber"])
             hits = [(known[0], "Episode", [known[1]])] if known else []

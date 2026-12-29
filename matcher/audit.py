@@ -701,6 +701,12 @@ def _no_episode_reason(minutes, languages, listed, release, show, regular=None, 
     from . import hunter
     if hunter._RE_GAME.search(str(release or "").strip()):
         return "it is a game"
+    if 0 < listed <= 10 and minutes >= 60:
+        return f"{int(minutes)} minutes, the special is a short of {int(listed)}"
+    half = re.search(r"\bepisode (\d+)[.,]5\b", str(slot_title or ""), re.I)   # 'Episode 41.5' is not 'Episode 43 - Like I'd Lose'
+    says = re.search(r"\b(?:episode|ep)[ ._]*0*(\d{1,3})(?![\d.,]*[.,]5)\b", re.sub(r"_", " ", str(release or "")), re.I)
+    if half and says and not re.search(rf"\b0*{half.group(1)}[.,]5\b", str(release or "")):
+        return f"it says episode {int(says.group(1))}, the special is episode {half.group(1)}.5"
     langs = {x for x in re.split(r"[^a-z]+", str(languages or "").lower()) if x}
     words, own = _title_tokens(re.sub(r"[._]", " ", str(release or ""))), _title_tokens(show)
     if minutes >= 90 and listed >= 10 and minutes >= 3 * listed and langs and not langs & {"jpn", "ja", "japanese"} and own and not own & words:

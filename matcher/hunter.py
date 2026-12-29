@@ -1149,12 +1149,14 @@ def _real_short_ova(e, show):
     if _RE_SHORT_OVA.search(t) and (rt == 0 or rt >= 5):
         return True   # ('Kenichi: OVA Special 4' runs 2 minutes)
     try:
-        from . import animedb
+        from . import animedb, speclinks
         if show.get("tvdbId"):
             mappings.MAPPINGS.refresh_if_needed()
             for aid, typ, _eps, _src in (mappings.MAPPINGS.resolve_episode(tvdb_id=show["tvdbId"], season=0, episode=int(e.get("episodeNumber") or 0),
                                                                           media_type="show") or [])[:1]:
                 a = animedb.by_id(anidb_id=aid) or {}
+                if not speclinks.fits_length(aid, rt):
+                    continue   # the list is wrong: a 2-minute short is no 90-minute film
                 if (typ == "Episode" and str(a.get("type") or "").upper() in ("OVA", "ONA", "SPECIAL", "MOVIE")
                         and (int(a.get("episode_minutes") or 0) >= 10
                              or (0 < int(a.get("episodes") or 0) <= 2 and (rt == 0 or rt >= 5)))):   # not a 2-minute clip ('3DCG')
@@ -1207,6 +1209,9 @@ def monitor_specials(dry=False):
                 # specials this app turned on earlier that the judge now calls extras go off again
                 undo += [e["id"] for e in eps if e["id"] in done_before and e.get("monitored") and not e.get("hasFile")
                          and _judged(e) == "skip" and not _overview_hint(e) and not _real_short_ova(e, s)]
+        # turned on here because a list tied a short to a film's entry (Kuroko's 2-minute 'NG-Shuu 3 2')
+        undo += [e["id"] for e in eps if e.get("seasonNumber") == 0 and e["id"] in done_before and e.get("monitored") and not e.get("hasFile") and e["id"] not in undone
+                 and e["id"] not in undo and 0 < int(e.get("runtime") or 0) < 5 and not _special_wanted(e, today, s)]
         # what you never want goes off even when this app didn't turn it on, once: live action and cast shows by
         # their description. One you turn on again after that stays on
         undo += [e["id"] for e in eps if e.get("seasonNumber") == 0 and e.get("monitored") and not e.get("hasFile")
@@ -2549,6 +2554,10 @@ def _release_group_of(t):
     return (m.group(1) if m else t).lower()
 
 
+# 'Hello.World.2019.1080p.BDRip.AC-3.x265', a film, was read as episode 3 of Another World
+_RE_AUDIO_TAG = _re.compile(r"(?<![A-Za-z0-9])(?:E-?AC-?3|AC-?3|DD[P+]?[ .]?[257][ .][01]|DTS(?:-?HD)?(?:[ .-]?MA)?(?:[ .]?[257][ .][01])?|(?:AAC|FLAC|OPUS|PCM|TrueHD)[ .]?[1257][ .][01])(?![A-Za-z0-9])", _re.I)
+
+
 def _direct_picks(res, ser, missing, all_eps, tgt, failed, used):
     """One release per missing episode out of Prowlarr's own results. The number is the episode of the season whose title
     the name carries, else the show's absolute number. Nothing is taken on a name that isn't exactly this show's.
@@ -2561,13 +2570,16 @@ def _direct_picks(res, ser, missing, all_eps, tgt, failed, used):
             continue
         if any("crc:" + m.upper() in used for m in _RE_CRC.findall(t)) or _RE_SUBS_ONLY.search(t) or _foreign_only(t) or not _alive(r):
             continue
+        if _re.search(r"\b(?:batch|complete)\b", t, _re.I) or _episode_range(t):
+            continue   # 'Getter Robo Go - Batch 1 (Episode 01 ~ 14)' is no episode 1
         ep, own = None, _own_title_season(t, ser)
+        plain = _RE_AUDIO_TAG.sub(" ", t)
         if own:
-            num = _own_title_number(t)
+            num = _own_title_number(plain)
             if num and num[0] == num[1] and int(r.get("size") or 0) >= 40e6:
                 ep = next((e for e in missing.values() if int(e["seasonNumber"]) == own and int(e["episodeNumber"]) == num[0]), None)
         else:
-            probe = dict(r, mappedSeriesId=0, rejections=["Unknown Series"])
+            probe = dict(r, title=plain, mappedSeriesId=0, rejections=["Unknown Series"])
             hits = [e for e in (_unknown_single(probe, sn, all_eps, ser, tgt) for sn in seasons) if e]
             ep = hits[0] if len(hits) == 1 else None
         if not ep or int(ep["id"]) not in missing or _too_heavy(r, ser, 1):

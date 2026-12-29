@@ -107,6 +107,17 @@ def link(free, candidates, show):
     return {ep: next(iter(v.values())) for ep, v in found.items() if len(v) == 1}
 
 
+def fits_length(aid, runtime, by_id=None):
+    """A list can point a special at the wrong AniDB entry: Kuroko's 2-minute gag short S00E25 at the 90-minute 'Winter Cup
+    Highlights', whose first film was then filed there. Lengths that can't both be right undo it. -> bool"""
+    if not 0 < int(runtime or 0) <= 10:
+        return True
+    if by_id is None:
+        from . import animedb
+        by_id = animedb.by_id
+    return int((by_id(anidb_id=int(aid)) or {}).get("episode_minutes") or 0) < 40
+
+
 def _candidates(ser, taken):
     from . import animedb, mappings
     def record(a):
@@ -158,7 +169,7 @@ def run(now, minutes=MINUTES, dry=False):
             free = []
             for e in eps:
                 if int(e.get("seasonNumber") or 0) == 0:
-                    h = lists(tvdb, 0, int(e["episodeNumber"]))
+                    h = [x for x in lists(tvdb, 0, int(e["episodeNumber"])) if fits_length(x[0], e.get("runtime"))]
                     taken |= {int(x[0]) for x in h if x[1] == "Episode"}
                     free += [] if h else [e]
             show = [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]
