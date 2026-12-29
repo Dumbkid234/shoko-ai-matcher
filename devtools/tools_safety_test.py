@@ -738,6 +738,7 @@ check("OVA for Original Video Animation", [(hunter._own_title_season(t, {}), hun
 hunter._season_titles = lambda s: dict(_so, **{"x greed island final": 4, "hunter x hunter greed island final": 4})
 check("searched by the season's title", hunter._own_title_searches({"title": "Hunter x Hunter"}, {2, 4, 1}), ["hunter x hunter ova", "hunter x hunter greed island final"])
 hunter._season_titles = _sst
+check("a title ending in Final", hunter._clear_titles({"greed island": 3, "greed island final": 4, "attack on titan final": 4}), {"greed island": 3, "greed island final": 4})
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
