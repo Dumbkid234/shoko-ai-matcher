@@ -373,6 +373,15 @@ _gl.series = {i: {"id": i, "name": n, "aid": i} for i, n in enumerate(("Macross 
 _gl.anime = {i: {"type": "TV" if i in (0, 1, 2, 5, 6) else "Movie"} for i in range(9)}
 _gl.members = {10: {0}, 11: {1}, 12: {2}, 13: {5}, 14: {6}}
 check("film with the series in its title", [_gl.titled_show(x, g) for x, g in ((3, (10, 11, 12)), (4, (10, 11, 12)), (7, (13, 14)), (8, (10, 12)))], [11, 10, 13, None])
+_gl.series[20] = {"id": 20, "name": "Pilot", "aid": 20, "eps": 1, "files": 1}; _gl.anime[20] = {"type": "TVSpecial"}
+_gl.series[21] = {"id": 21, "name": "Film", "aid": 21, "eps": 1, "files": 0}; _gl.anime[21] = {"type": "Movie"}
+_gl.series[22] = {"id": 22, "name": "Series", "aid": 22, "eps": 12, "files": 12}; _gl.anime[22] = {"type": "TV"}
+check("a lone pilot stays with its show", [_gl.extra(x) for x in (20, 21, 22)], [True, False, False])
+check("nothing for entries without files", [_gl.empty(x) for x in ([21], [21, 22], [22], [0])], [True, False, False, False])
+from matcher import posters as _po
+_ig = _po.is_guess
+check("a TMDB page Shoko guessed", [_ig(["FirstAvailable"] * 50 + ["None"] * 28), _ig(["DateMatches"], ["Soukou Kihei Votoms: Case;Irvine"], ["Naruto OVA 7: Naruto, the Genie, and the Three Wishes, Believe It!"]),
+    _ig(["DateMatches"] * 2, ["Creamy Mami: Long Goodbye"], ["Magical Angel Creamy Mami: Long Goodbye"]), _ig(["DateAndTitleMatches"] * 48 + ["None"] * 18), _ig([]), _ig(["DateMatches"], ["Seisenshi Dunbine"], [])], [True, True, False, False, False, False])
 check("grouping logic reaches the AI", ["Hades" in _gr.rules_text(_r) and "Macross" in _gr.rules_text(_r) for _r in ({"universe": True, "spinoff": True},)], [True])
 import tempfile as _tf
 with _tf.TemporaryDirectory() as _d:
@@ -617,6 +626,7 @@ _cv = {1: ["c1"], 2: ["c2"], 3: ["c3"], 4: []}
 _pf = lambda c, sg, e: _pk.proof(dict({"season": "x"}, **c), sg, e, _es, _own, _cv)
 check("proof of a season's poster", [bool(_pf({"listed": _T(1)}, "z", _e1)), _pf({"listed": _T(1)}, "z", _e2), _pf({"listed": _T(2)}, "z", _e2), bool(_pf({"listed": ("tvdb", 2)}, "z", _e2)), _pf({"listed": _T(1)}, "c2", _e1), bool(_pf({"listed": _T(2)}, "c3", _e3)), _pf({}, "z", _e1), _pf({}, "z", _ov), bool(_pf({"film": 4}, "z", _ov)), _pf({"film": 4}, "z", _e1)],
       [True, None, "", True, None, True, "", None, True, None])
+check("a guessed page proves nothing", [_pk.proof(c, "z", dict(_e1, guess=True, shows=[9]), [_e1, _ov], {}, {1: [], 4: []}) for c in ({"season": "x", "show": 9}, {"season": "x", "film": 1}, {"season": "x", "listed": _T(1)})], [None, None, None])
 check("the only TV entry owns the show's posters", bool(_pk.proof({"season": "x"}, "z", _e1, [_e1, _ov], {}, {1: [], 4: []})), True)
 _pk.same_picture = _sp
 _im = lambda w, h, lang=None, v=0: {"w": w, "h": h, "lang": lang, "votes": v}

@@ -316,7 +316,9 @@ class Library:
                 self.series[int(ids["ID"])] = {"id": int(ids["ID"]), "aid": aid, "name": s.get("Name") or f"Series #{ids['ID']}",
                                                "group": int(ids.get("ParentGroup") or 0), "top": int(ids.get("TopLevelGroup") or 0),
                                                "tvdb": k.get("tvdb_id"), "tvdb_season": k.get("tvdb_season"), "anilist": k.get("anilist_id"),
-                                               "tmdb_movie": k.get("tmdb_movie_id")}
+                                               "tmdb_movie": k.get("tmdb_movie_id"),
+                                               "eps": int(((s.get("Sizes") or {}).get("Total") or {}).get("Episodes") or 0),
+                                               "files": sum(int(v or 0) for v in ((s.get("Sizes") or {}).get("Local") or {}).values())}
         self.groups = {}
         # includeEmpty: Shoko hides groups whose series have no files yet; they still exist and hold series
         for g in shoko_list_all("/api/v3/Group", "&topLevelOnly=false&includeEmpty=true"):
@@ -348,6 +350,14 @@ class Library:
         if ids.get("ID"):
             self.groups[int(ids["ID"])] = {"id": int(ids["ID"]), "name": g.get("Name"), "custom": bool(g.get("HasCustomName")),
                                            "parent": ids.get("ParentGroup"), "preferred": ids.get("PreferredSeries"), "main": ids.get("MainSeries")}
+
+    def extra(self, x):
+        """A lone pilot or special (one episode, no film): it stays with the show it belongs to, whatever AniDB calls the link."""
+        return 0 < self.series[x].get("eps", 0) <= 1 and self.typ(x) not in ("movie", "")
+
+    def empty(self, xs):
+        """You have no file of any of these: Shoko only lists them, and where they'd go changes nothing you see."""
+        return all(self.series[x].get("files", 1) == 0 for x in xs)
 
     def _load_relations(self):
         by_aid = {s["aid"]: sid for sid, s in self.series.items() if s["aid"]}
@@ -773,7 +783,7 @@ def analyse(lib):
                 if k == "strong" and lib.cat.get(y, {}).get(z) in ("continuity", "samecast") and z in mem and z not in story:
                     story.add(z)
                     stack.append(z)
-        worthy = [x for x in story if lib.typ(x) in _SERIES_TYPES]
+        worthy = [x for x in story if lib.typ(x) in _SERIES_TYPES and not lib.empty([x])]
         if not worthy:
             continue
         best = min(worthy, key=lambda x: (0 if S[x].get("tvdb_season") == 1 else 1, lib.air(x), x))
@@ -781,7 +791,7 @@ def analyse(lib):
         effect = "poster and description" + ("" if lib.named(gid) else " (and its automatic name)")
         fixes.append(("main", best, gid, False, f"'{lib.gname(gid)}' is represented by '{S[cur]['name']}' ({lib.typ(cur) or 'unknown type'}); "
                       f"'{S[best]['name']}' is the {why}. Cosmetic: changes the show's {effect} in Jellyfin; watch order is unaffected", []))
-    return fixes
+    return [f for f in fixes if f[3] or f[0] == "main" or not lib.empty([f[1]])]
 
 
 # ------------------------------------------------------------------------------------------- AI review
@@ -805,7 +815,7 @@ def _ai_candidates(lib, fixes):
 
     # Lone series tied to other shows only by non-continuity links: your rules decide where they can
     for sid, s in S.items():
-        if sid in out or sid in handled or skip(sid) or not lib.lone(s["group"]):
+        if sid in out or sid in handled or skip(sid) or not lib.lone(s["group"]) or lib.empty([sid]):
             continue
         e = lib.edges.get(sid, {})
         if any(k == "strong" for k in e.values()):
@@ -863,6 +873,9 @@ def _ai_candidates(lib, fixes):
         for comp in comps:
             first = comp[0]
             if comp is core or first in out or first in handled or any(x in lib.pins for x in comp):
+                continue
+            if lib.empty(comp) or (len(comp) == 1 and lib.extra(first)):
+                lib.settled += 1
                 continue
             links = [(x, y) for x in comp for y in lib.edges.get(x, {}) if y in mem and y not in comp]
             if not links:
@@ -962,8 +975,11 @@ def _ai_candidates(lib, fixes):
     res = {}
     for sid, (k, c, why, split) in out.items():
         c = sorted(g for g in c - {S[sid]["group"], 0} if not lib.locked(g))
+        if lib.empty(split or [sid]) or (k in ("split", "tvdb_split") and len(split or ()) == 1 and lib.extra(sid)):
+            continue
         if c or split:
             res[sid] = (k, c, why, split)
+    lib.rule_rows = [r for r in lib.rule_rows if not lib.empty(r[3] or [r[1]])]
     return res
 
 
