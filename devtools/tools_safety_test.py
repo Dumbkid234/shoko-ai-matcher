@@ -739,6 +739,18 @@ hunter._season_titles = lambda s: dict(_so, **{"x greed island final": 4, "hunte
 check("searched by the season's title", hunter._own_title_searches({"title": "Hunter x Hunter"}, {2, 4, 1}), ["hunter x hunter ova", "hunter x hunter greed island final"])
 hunter._season_titles = _sst
 check("a title ending in Final", hunter._clear_titles({"greed island": 3, "greed island final": 4, "attack on titan final": 4}), {"greed island": 3, "greed island final": 4})
+check("a game is no special", [hunter._not_a_video(t) for t in ("codex-danganronpa.another.episode.ultra.despair.girls", "Danganronpa.V3-CODEX", "[Moxie] Date A Live S00E02 (BD Remux 1080p)", "Runeterra - 01 [1080p]", "Code Geass - Rune-chan - 02")], [True, True, False, False, False])
+_ado = {"title": "Much Ado About Nothing", "airDate": "2014-09-24", "seasonNumber": 0, "episodeNumber": 1}
+check("a stage play is no OVA", [hunter._names_other_work(t, _ado, "Brynhildr in the Darkness", {"much", "ado", "nothing"}) for t in ("BBC.Much.Ado.About.Nothing.2022.1080p.HDTV.x265.AAC.MVGroup.Forum", "Much.Ado.About.Nothing.1993.1080p.BluRay", "Much Ado About Nothing (2014) 1080p", "Much Ado About Nothing 1080p")], [True, True, False, False])
+_ll = lambda b: [{"title": "Sousei no Aquarion: Myth of Emotions", "year": 2025, "synonyms": ["Aquarion Myth of Emotions"]}, {"title": "Aquarion Evol", "year": 2012}]
+_ltc, config.ttl_cached = config.ttl_cached, lambda k, t, f: f()
+check("a later anime of the name", [hunter._carries_later_anime(t, {"title": "Aquarion (2005)"}, y, _ll) for t, y in (("SubsPlease-Sousei no Aquarion-Myth of Emotions-11-720p-A5F0D4E1", 2005), ("meow meow - AQUARION Myth of Emotions (2025) - S01E09", 2005),
+      ("[X] Sousei no Aquarion - 11 [BD]", 2005), ("Aquarion Evol - 03", 2012))], [True, True, False, False])
+config.ttl_cached = _ltc
+check("a name Sonarr reads back", [hunter._readable_name({"id": 1, "title": "Hunter x Hunter", "year": 1999}, {"id": 5, "seasonNumber": 2, "episodeNumber": 1}, lambda t, i, e: ok in t) for ok in ("(1999)", "Hunter - S02", "never")], ["Hunter x Hunter (1999)", "Hunter x Hunter", "Hunter x Hunter"])
+from matcher import audit as _au
+check("no special", [bool(_au._no_episode_reason(*a)) for a in (("/a/x.iso", 0, None, 25, "x.iso"), ("/a/x.mkv", 164, "eng", 25, "BBC.mkv"), ("/a/x.mkv", 24, "eng/jpn", 25, "Ghost Urn S01E10 Fear.mkv"), ("/a/x.mkv", 24, "jpn", 25, "OVA S00E01.mkv"), ("/a/x.mkv", 120, "jpn", 25, "Movie.mkv"), ("/a/x.mkv", 100, "eng", 0, "Movie.mkv"))], [True, True, True, False, False, False])
+check("a cut is no title of its own", _au._is_another_you_have("Afro.Samurai.Resurrection.2009.Director's.Cut.m1080p", None, "Afro Samurai", "The Movie (Director's Cut)", [("Afro Samurai: Resurrection", 100)]), "Afro Samurai: Resurrection")
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

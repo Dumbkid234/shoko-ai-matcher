@@ -577,6 +577,12 @@ def _names_other_work(rel_title, ep, show_title, words):
     air = str(ep.get("airDateUtc") or ep.get("airDate") or "")[:4]
     if air.isdigit() and _other_year(rel_title, int(air)):
         return True
+    # 'BBC.Much.Ado.About.Nothing.2022.1080p.HDTV': a year without brackets, in the place where scene names have it
+    bare = _re.findall(r"(?<=[._ ])((?:19|20)\d\d)(?=[._ ](?:\d{3,4}[pi]|REMUX|WEB|HDTV|BluRay|BDRip|DVD))", rel_title or "", _re.I)
+    if air.isdigit() and bare and all(abs(int(y) - int(air)) > 1 for y in bare):
+        return True
+    if _re.search(r"\b(?:BBC|MVGroup|ITV|PBS|HBO)\b", _re.sub(r"[._]", " ", rel_title or "")):
+        return True   # documentaries and television plays
     ser = ep.get("series") or {}
     known = [show_title, ser.get("title") or ""] + [a.get("title") or "" for a in ser.get("alternateTitles") or []]
     if ser.get("tvdbId"):
@@ -1323,12 +1329,18 @@ _RE_PROMO = _re.compile(r"\b(?:trailers?|teasers?|gag\s*sub|PV\d*|CM\d*|promo(?:
 _RE_PROGRAM = _re.compile(r"\.(?:exe|scr|bat|msi|lnk|ps1|vbs|apk)[\"')\]]*\s*$", _re.I)
 
 
+# 'codex-danganronpa.another.episode.ultra.despair.girls': the PC game, a 17 GB disc image, went in as the special 'Ultra Despair Girls'
+_RE_GAME = _re.compile(r"^(?:codex|skidrow|reloaded|plaza|hoodlum|cpy|empress|flt|tenoke|rune|tinyiso|darksiders|razor1911|simplex|prophet)-|"
+                       r"-(?:codex|skidrow|reloaded|plaza|hoodlum|cpy|empress|flt|tenoke|rune|tinyiso|darksiders|razor1911|simplex|gog|dodi|fitgirl)\s*$|"
+                       r"\b(?:fitgirl|dodi)[\s._-]*repack|\b(?:PS[345P]|PSVITA|NSW|XBOX\w*|3DS)\b[\s._-]*(?:rip|iso|pkg|-)", _re.I)
+
+
 def _not_a_video(t, wanted_titles=""):
     """Releases that are no episode at all: a usenet post of one subtitle file ('[DmonHiro] Dr.Stone - Stone Wars
     [1/9] - "00 - Eve Of The Battle.ass"'), a disc image Sonarr can't import ('...Take.Off.S01.1080p.JPN.Blu-ray.AVC.
     LPCM': 108 GB), or a trailer / joke-subbed promo ('Grandizer vs Great Mazinger (Trailer, Gag Sub)') unless the
     wanted special itself is a trailer or PV. -> bool"""
-    if _RE_AUX_POST.search(t or "") or _RE_DISC.search(t or "") or _RE_CAM.search(t or "") or _RE_PROGRAM.search(t or ""):
+    if _RE_AUX_POST.search(t or "") or _RE_DISC.search(t or "") or _RE_CAM.search(t or "") or _RE_PROGRAM.search(t or "") or _RE_GAME.search((t or "").strip()):
         return True
     return bool(_RE_PROMO.search(t or "")) and not _RE_PROMO.search(wanted_titles or "")
 
@@ -1824,7 +1836,11 @@ def hunt_sonarr(budget, now, report):
                 # and not another anime that TVDB files as a later season of this series: '[HorribleSubs] Saki - The
                 # Nationals - 13' is Saki Zenkoku-hen episode 13 (Sonarr's S03), not Saki S01E13
                 pool = [r for r in mine if _covers(r["title"], ep) and id(r) not in other_show
-                        and not _other_season_anime(r["title"], series, ep.get("seasonNumber"), _oa_cache)]
+                        and not _other_season_anime(r["title"], series, ep.get("seasonNumber"), _oa_cache)
+                        and not _carries_later_anime(r["title"], series, int(str(ep.get("airDateUtc") or "0")[:4] or 0))]
+            if special and pool:
+                films = audit._your_films()
+                pool = [r for r in pool if not audit._is_another_you_have(r["title"], None, title, ep.get("title") or "", films)]
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
                            key=lambda r: _rank(r, seadex), reverse=True)
             pushed, why, sent_title = None, "nothing found on your indexers", ""
@@ -2253,6 +2269,29 @@ def _named_for_another(rel_title, ser, season_years=()):
     return not any(abs(int(h["year"]) - y) <= 1 for h in hits for y in years)
 
 
+def _carries_later_anime(rel_title, ser, ep_year, lookup=None):
+    """The name carries the longer title of an anime made two or more years after this episode: 'SubsPlease-Sousei no
+    Aquarion-Myth of Emotions-11' (2025) was sent as an upgrade of Aquarion (2005) S01E11. -> bool"""
+    if not ep_year:
+        return False
+    if lookup is None:
+        from . import animedb
+        lookup = animedb.longer_titles
+    text = f" {parser.norm_title(_re.sub(r'[._-]', ' ', rel_title or ''))} "
+    for base in {_re.sub(r"\s*\(\d{4}\)\s*$", "", t or "") for t in [(ser or {}).get("title")] + [a.get("title") for a in (ser or {}).get("alternateTitles") or []]} - {""}:
+        bn = parser.norm_title(base)
+        if len(bn) < 4 or f" {bn} " not in text:
+            continue
+        for h in config.ttl_cached(f"longer:{bn}", 3600, lambda: lookup(base)):
+            for t in [h.get("title")] + list(h.get("synonyms") or []):
+                n = parser.norm_title(t or "")
+                rest = n[n.find(bn) + len(bn):].split() if bn in n else []
+                # 'Aquarion Evol': one word of 4+ letters or two words more than the show's own name
+                if int(h.get("year") or 0) >= int(ep_year) + 2 and rest and (len(rest) >= 2 or len(rest[0]) >= 4) and f" {bn} {' '.join(rest)} " in text:
+                    return True
+    return False
+
+
 def _other_anime(rel_title, ser, season=None):
     """The release's show name is another anime in the offline database: '[F-R] Souten no Ken Re-Genesis / Fist of the
     Blue Sky Re-Genesis S01' is AniDB 13540 (2018), not Fist of the Blue Sky (2006, AniDB 4750), though Sonarr mapped
@@ -2532,6 +2571,17 @@ def _own_title_searches(ser, seasons, most=3):
     return out[:most]
 
 
+def _readable_name(ser, e, maps=None):
+    """The show's name as Sonarr reads it back to this very show: plain 'Hunter x Hunter - S02E01' is the 2011 series to
+    it, 'Hunter x Hunter (1999) - S02E01' the one with the gap. -> name"""
+    maps = maps or _sonarr_maps_to
+    t = ser.get("title") or ""
+    for n in [t] + ([f"{t} ({ser['year']})"] if ser.get("year") and not _re.search(r"\(\d{4}\)\s*$", t) else []) + [a.get("title") or "" for a in (ser.get("alternateTitles") or [])[:6]]:
+        if n and maps(f"[Hunter] {n} - S{int(e['seasonNumber']):02d}E{int(e['episodeNumber']):02d} [DVD 480p]", int(ser["id"]), [int(e["id"])]):
+            return n
+    return t
+
+
 def direct_fill(now, report):
     """Episodes Sonarr's own search can't see: it asks the indexers for 'Kinnikuman 27', the files are called
     '[HnG Muscle Subs] Kinnikuman 027 (DVD)'. Prowlarr is searched by the show's name (and by the names of the groups that
@@ -2576,7 +2626,7 @@ def direct_fill(now, report):
                     res.setdefault(r.get("title") or "", r)
         except Exception as ex:
             report["errors"].append(f"{title}: direct search failed: {telemetry.redact(ex)[:80]}")
-        sent, why, refused, got = [], "", set(), set()
+        sent, why, refused, got, show = [], "", set(), set(), ""
         with ova.any_version(ser):
             for _ in range(DIRECT_ROUNDS):       # what Sonarr refuses from one group (raws), another group may have
                 picks = _direct_picks([r for r in res.values() if _release_group_of(r.get("title")) not in refused], ser,
@@ -2591,7 +2641,8 @@ def direct_fill(now, report):
                     m = _re.match(r"\s*\[([^\]]{2,40})\]", r["title"])
                     src = next((x for x in ("BDRip", "BluRay", "WEB-DL", "WEBRip", "HDTV", "DVD") if _re.search(x.replace("-", ".?"), r["title"], _re.I)), "DVD")
                     res_p = next(iter(_re.findall(r"\b(\d{3,4}p)\b", r["title"])), "480p")
-                    name = f"[{m.group(1) if m else 'Hunter'}] {title} - S{int(e['seasonNumber']):02d}E{int(e['episodeNumber']):02d} [{src} {res_p}]"
+                    show = show or _readable_name(ser, e)
+                    name = f"[{m.group(1) if m else 'Hunter'}] {show} - S{int(e['seasonNumber']):02d}E{int(e['episodeNumber']):02d} [{src} {res_p}]"
                     ok, rej, _ = _push("sonarr", dict(r, title=name), {"tvdbId": ser.get("tvdbId")})
                     if ok:
                         full = arrs.pushed_as(name, r["title"])
@@ -4862,6 +4913,9 @@ def _film_download_to_radarr(x, dl, ep, title):
         return False
 
 
+_RE_NUMBERED_FILE = _re.compile(r"(?<![A-Za-z0-9])S(?:0[1-9]|[1-9]\d?)[\s._]?E\d{1,3}(?!\d)", _re.I)
+
+
 def _sent_for(dl, pushed):
     """Sonarr shows a torrent by the name inside it ('[AEOG][1080p][OAV] Ajin Demi-Human 3'), which isn't the name the
     Hunter sent ('Ajin Part 2 OVA - Satou: Zero' for S00E03). Sonarr's grab record has the sent name and the episode.
@@ -4971,8 +5025,9 @@ def fix_blocked_imports():
         if len(mains) > 1 and int(ep.get("seasonNumber") or 0) == 0 and not ep.get("hasFile"):
             # a season pack grabbed for its OVA ('Big Order S01+OVA'): the one file Sonarr can't place to a regular
             # episode and whose own name says it is that special ('S01OVA.mkv') is it
-            sp_words = {w for w in parser.norm_title(ep.get("title") or "").split() if len(w) >= 3} | {"ova", "oad", "special", "sp"}
-            named = [v for v in mains if not v.get("episodes") and not _RE_EXTRA_FILE.search(os.path.basename(str(v.get("path") or "")))
+            # the show's own words name no special ('Pandora in the Crimson Shell: Ghost Urn'), nor does a file numbered S01E10
+            sp_words = {w for w in parser.norm_title(ep.get("title") or "").split() if len(w) >= 3 and w not in parser.norm_title(show).split()} | {"ova", "oad", "special", "sp"}
+            named = [v for v in mains if not v.get("episodes") and not _RE_NUMBERED_FILE.search(os.path.basename(str(v.get("path") or ""))) and not _RE_EXTRA_FILE.search(os.path.basename(str(v.get("path") or "")))
                      and (set(parser.norm_title(_re.sub(r"(?i)(S\d{1,2})(OVA|OAD|SP)", r"\1 \2",
                                                           os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])).split()) & sp_words)]
             if len(named) == 1:
@@ -5006,6 +5061,8 @@ def fix_blocked_imports():
                     done += 1
             continue   # several main files: a pack, not one episode
         v = mains[0]
+        if int(ep.get("seasonNumber") or 0) == 0 and _RE_NUMBERED_FILE.search(os.path.basename(str(v.get("path") or ""))):
+            continue   # the file says it is a regular episode
         if _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]) and not _numbered_pv_special(v.get("path"), ep):
             continue   # an opening/ending video or preview is never the special
         # an unparsable name gives no quality, and Sonarr's renamer crashes without one: use the grabbed release's
