@@ -1470,12 +1470,30 @@ def _season_titles(ser):
                     if n:
                         names.setdefault(n, set()).add((sn, first))
             many = len({e[0] for e in entry.values()}) == len(entry)   # two seasons of one entry: its name says neither
-            return {n: next(iter(v))[0] for n, v in names.items()
-                    if many and len(v) == 1 and next(iter(v))[1] == 1 and next(iter(v))[0] != min(entry) and n not in base and _title_of_its_own(n)}
+            mine = {n: next(iter(v))[0] for n, v in names.items()
+                    if many and len(v) == 1 and next(iter(v))[1] == 1 and next(iter(v))[0] != min(entry) and n not in base}
+            return _short_ova(_clear_titles(mine), base)
         except Exception as ex:
             print(f"[WARN] Season titles of '{ser.get('title')}': {str(ex)[:100]}")
             return {}
     return config.ttl_cached(f"season_titles:{tvdb}", 86400, _load)
+
+
+def _clear_titles(names):
+    """Names that can't be read as the show plus a number. One ending in 'Final' counts when the rest is another season's own
+    title: 'Greed Island Final' (season 4) next to 'Greed Island' (season 3). -> {name: season}"""
+    ok = {n: sn for n, sn in names.items() if _title_of_its_own(n)}
+    return dict(ok, **{n: sn for n, sn in names.items() if n.endswith(" final") and ok.get(n[:-6], sn) != sn})
+
+
+def _short_ova(names, base=()):
+    """'Hunter x Hunter: Original Video Animation' is released as 'Hunter x Hunter OVA - 01'. -> names with that too"""
+    out = dict(names)
+    for n, sn in names.items():
+        short = n.replace("original video animation", "ova")
+        if short != n and len(short.split()) >= 3 and short not in base:
+            out.setdefault(short, sn)
+    return out
 
 
 def _own_title_season(t, ser):
@@ -1486,6 +1504,8 @@ def _own_title_season(t, ser):
     flat = _re.sub(r"\[[^\]]*\]", " ", str(t or "")).replace("_", " ")
     if _re.search(r"\bS\d{1,2}(?:E\d+)?\b", flat, _re.I):
         return None   # it gives a season number itself
+    if _re.search(r"\bOVA\s+\d(?:\s+-\s+\d{2}\b|\s*$)", flat, _re.I):
+        return None   # 'Hunter X Hunter OVA 2 - 08': the second OVA series, not the one called 'OVA'
     n = parser.norm_title(_re.sub(r"\([^)]*\)", " ", flat.replace(".", " ")))
     # the longest title counts, and a word that makes it the next anime ends it: 'Greed Island Final' (season 4) was
     # taken for 'Greed Island' (season 3)
@@ -2500,6 +2520,18 @@ def _direct_picks(res, ser, missing, all_eps, tgt, failed, used):
     return {i: r for i, (_, r) in best.items()}
 
 
+def _own_title_searches(ser, seasons, most=3):
+    """The own titles of the seasons with gaps, one each: 'Hunter x Hunter' alone finds 2000 releases of the 2011 series and
+    few of 'Hunter x Hunter Greed Island Final'. The show's name with the season's words, else the longest title. -> [query]"""
+    base, out = parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", (ser or {}).get("title") or "")), []
+    names = _season_titles(ser)
+    for sn in sorted(seasons):
+        own = sorted((n for n, x in names.items() if x == sn and n.isascii()), key=lambda n: (not n.startswith(base + " "), len(n)))
+        if own:
+            out.append(own[0])
+    return out[:most]
+
+
 def direct_fill(now, report):
     """Episodes Sonarr's own search can't see: it asks the indexers for 'Kinnikuman 27', the files are called
     '[HnG Muscle Subs] Kinnikuman 027 (DVD)'. Prowlarr is searched by the show's name (and by the names of the groups that
@@ -2531,8 +2563,9 @@ def direct_fill(now, report):
         failed = _Names(failed)
         failed.families = raw_families()
         try:
-            for r in _prowlarr_search(title):
-                res.setdefault(r.get("title") or "", r)
+            for ask in [title] + _own_title_searches(ser, {int(e["seasonNumber"]) for e in missing.values()}):
+                for r in _prowlarr_search(ask):
+                    res.setdefault(r.get("title") or "", r)
             groups = {}
             for t in res:
                 m = _re.match(r"\s*\[([^\]]{3,40})\]", t)
