@@ -723,6 +723,15 @@ _ge = [{"id": 700 + n, "seasonNumber": 3, "episodeNumber": n, "hasFile": n == 2,
 _gf = lambda names: {n: e["id"] for n, e in hunter.own_title_files(names, {}, _ge).items()}
 check("a pack read by its files", [_gf([_yf("01"), _yf("02"), _yf("03"), _yf("OP"), _yf("ED")]), _gf([_yf("01"), "[X] Something Else - 02.mkv"]), _gf([_yf("01"), _yf("01", "v3")]), _gf([_yf("01"), _yf("09")]), _gf([])],
       [{_yf("01"): 701, _yf("03"): 703}, {}, {}, {}, {}])
+_lk = lambda t: {"osomatsu san ouma de kobanashi": [{"title": "Osomatsu-san: Ouma de Kobanashi", "type": "SPECIAL"}], "osomatsu san": [{"title": "Osomatsu-san", "type": "TV"}]}.get(t, [])
+check("a special sent as episode 1", [hunter._is_a_special(l, {"osomatsu san"} if own else set(), _lk) for l, own in ((["[HorribleSubs] Osomatsu-san - Ouma de Kobanashi - 01 [1080p].mkv"], 1),
+      (["[HorribleSubs] Osomatsu-san - 01 [1080p].mkv"], 1), (["[HorribleSubs] Osomatsu-san - 01 [1080p].mkv"], 0), (["[X] Unknown - 01.mkv"], 1), ([], 1))], ["Osomatsu-san: Ouma de Kobanashi", None, None, None, None])
+from matcher import http_pool as _hpx
+_oh = _hpx.arr_req
+_hpx.arr_req = lambda *a, **k: {"records": [{"episodeId": 86361, "sourceTitle": "Ajin - S00E03 - BD 1080p) [AEOG]", "episode": {"seasonNumber": 0}}]}
+check("sent for one special", [hunter._sent_for("X", [{"item_key": f"sonarr:ep:{i}", "pushed_title": t}]) for i, t in ((86361, "Ajin - S00E03 - BD 1080p) [AEOG]  (released as: Ajin Part 2 OVA)"), (86361, "Something else"), (5, "Ajin - S00E03 - BD 1080p) [AEOG]"))],
+      [{"sonarr:ep:86361"}, set(), set()])
+_hpx.arr_req = _oh
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

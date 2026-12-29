@@ -4403,6 +4403,35 @@ def _holds_another_show(download_id, rec):
                                        and audit.release_title_score(n, tgt) == 0 for n in names)
 
 
+def _is_a_special(names, own, lookup=None):
+    """Files grabbed for regular episodes that carry the exact name of a special, OVA or film: '[HorribleSubs]
+    Osomatsu-san - Ouma de Kobanashi - 01' was listed as 'Mr. Osomatsu - 01'. -> its title or None"""
+    if lookup is None:
+        from . import animedb
+        lookup = animedb.lookup_title
+    found = set()
+    for n in names:
+        nt = _show_name(os.path.splitext(n)[0])
+        hits = lookup(nt) if nt and nt not in own else []
+        if not hits or any(str(h.get("type") or "").upper() not in ("SPECIAL", "OVA", "MOVIE") for h in hits):
+            return None
+        found.add(hits[0]["title"])
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _holds_a_special(download_id, rows):
+    """-> the title of the special a download for regular episodes really is, or None"""
+    if not rows[0].get("seriesId") or any(int((r.get("episode") or {}).get("seasonNumber") or 0) < 1 for r in rows):
+        return None
+    try:
+        ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(rows[0]['seriesId'])}", timeout=30) or {}
+        items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(str(download_id))}&filterExistingFiles=false", timeout=60) or []
+        own = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", t or "")) for t in [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]} | set(_season_titles(ser))
+        return _is_a_special([os.path.basename(str(i.get("path") or "")) for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)], own)
+    except Exception:
+        return None
+
+
 def decide_stalled_queue():
     """Nothing stays stuck in Sonarr's or Radarr's queue: after the import fixes had their chance, a download that is
     stalled (a warning for 24 h: no seeds, no connections), still downloading after 7 days, failed, or blocked at import
@@ -4435,6 +4464,8 @@ def decide_stalled_queue():
                 why = f"blocked at import for {int(hrs)} h and the grab guard flagged it as the wrong release"
             elif arr == "sonarr" and state in ("importBlocked", "importPending") and hrs >= 1 and "was unexpected considering" in msgs and _holds_another_show(dl, r0):
                 why = "the files inside are another show"
+            elif arr == "sonarr" and state in ("importBlocked", "importPending") and hrs >= 1 and (sp := _holds_a_special(dl, rows)):
+                why = f"it is the special '{sp}', not the episode it was grabbed for"
             elif state in ("importBlocked", "importPending") and hrs >= 1 and "no audio tracks" in msgs.lower():
                 why = "the file has no sound"   # another copy, not three days of waiting (Tokyo Revengers S04E13)
             elif state == "failedPending" or status == "failed":
@@ -4798,6 +4829,22 @@ def _film_download_to_radarr(x, dl, ep, title):
         return False
 
 
+def _sent_for(dl, pushed):
+    """Sonarr shows a torrent by the name inside it ('[AEOG][1080p][OAV] Ajin Demi-Human 3'), which isn't the name the
+    Hunter sent ('Ajin Part 2 OVA - Satou: Zero' for S00E03). Sonarr's grab record has the sent name and the episode.
+    -> {the Hunter's key of that one special} or an empty set"""
+    try:
+        h = http_pool.arr_req("sonarr", "GET", f"/api/v3/history?downloadId={urllib.parse.quote(str(dl))}&eventType=1&includeEpisode=true&pageSize=50", timeout=30) or {}
+    except Exception:
+        return set()
+    recs = [r for r in (h.get("records") if isinstance(h, dict) else h) or [] if r.get("episodeId")]
+    if len({int(r["episodeId"]) for r in recs}) != 1 or int((recs[0].get("episode") or {}).get("seasonNumber") or 0) != 0:
+        return set()
+    key = f"sonarr:ep:{int(recs[0]['episodeId'])}"
+    names = {parser.norm_title(r.get("sourceTitle") or "") for r in recs}
+    return {key} if any(r["item_key"] == key and parser.norm_title(arrs.sent_names(r["pushed_title"])[0]) in names for r in pushed) else set()
+
+
 def fix_blocked_imports():
     """Specials are released under their own title (a film's name, not S00E07), so Sonarr can grab one for the right
     special yet refuse to import it: 'Unable to parse file' / 'Invalid season or episode'. The episode it was grabbed
@@ -4830,6 +4877,8 @@ def fix_blocked_imports():
         want = parser.norm_title(title)
         # Sonarr tidies the title it shows (':' becomes ' -'), so compare normalised names
         ep_keys = {r["item_key"] for r in pushed if parser.norm_title(arrs.sent_names(r["pushed_title"])[0]) == want}
+        if not ep_keys:
+            ep_keys = _sent_for(dl, pushed)
         if len(ep_keys) == 1:
             ep_id = int(next(iter(ep_keys)).rsplit(":", 1)[1])
         else:
