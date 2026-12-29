@@ -700,6 +700,8 @@ check("a special that is another film", [audit._is_another_you_have(n, m, s, t, 
     ("Mobile Suit Gundam 00 'A wakening of the Trailblazer' [BDremux 1080p]", 120.5, "Mobile Suit Gundam 00", "Tenshitachi no Kiseki (RECAP)"), ("Afro.Samurai.Resurrection.2009.1080p.BluRay.x264-OFT", 100.5, "Afro Samurai", "The Movie (Director's Cut)"),
     ("Afro.Samurai.Resurrection.2009.1080p", 100.5, "Afro Samurai", "Afro Samurai: Resurrection"), ("Afro.Samurai.Resurrection.2009.1080p", 60, "Afro Samurai", "The Movie (Director's Cut)"), ("Afro Samurai The Movie Directors Cut", 100.5, "Afro Samurai", "The Movie (Director's Cut)"))], [True, True, False, False, False])
 _nt = [{"duration_min": d, "has_file": False} for d in (15, 15, 20)]
+check("by the name alone", [audit._is_another_you_have(n, None, s, t, [("My Hero Academia: World Heroes' Mission", 104.4)]) is not None for n, s, t in (
+    ("[VARYG] My Hero Academia S00E01 My Hero Academia World Heroes Mission 1123p", "My Hero Academia", "Save! Rescue Training!"), ("My Hero Academia - S00E01 - Rescue Training", "My Hero Academia", "Save! Rescue Training!"))], [True, False])
 check("a film in stories", [engine._segments_of_film(_nt, {"duration_min": m}) for m in (52.1, 15, 90)], [True, False, False])
 _ya = [{"number": 1, "title": "TV Special", "duration_min": 92, "has_file": True}, {"number": 2, "title": "Part 1 of 2", "duration_min": 45}, {"number": 3, "title": "Part 2 of 2", "duration_min": 45}]
 check("both parts in one file", [(engine._whole_of_parts(_ya, [_ya[1]], {"duration_min": m}) or {}).get("number") for m in (92.1, 45)], [1, None])

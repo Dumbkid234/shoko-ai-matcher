@@ -3493,7 +3493,7 @@ def _same_release_imported(rec):
     return bool(names) and all(n in done for n in names)
 
 
-STALE_BLOCKED_HOURS = 48
+STALE_BLOCKED_HOURS = 12   # it was 48: spare copies filled the Arr Guard's list for two days
 
 
 def _imported_from(download_id):
@@ -4309,6 +4309,21 @@ def _age_hours(rec):
         return 0
 
 
+def _holds_another_show(download_id, rec):
+    """Every video in the download names a numbered episode of something else: '[HorribleSubs] Yowamushi Pedal - 38' held
+    'The.Mallorca.Files.S03E07.Madre'. -> bool"""
+    try:
+        sid = int(rec.get("seriesId") or 0)
+        ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or {}
+        items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(str(download_id))}&filterExistingFiles=false", timeout=60) or []
+    except Exception:
+        return False
+    names = [os.path.basename(str(i.get("path") or "")) for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)]
+    tgt = {"title": ser.get("title") or "", "tvdb_id": ser.get("tvdbId"), "alt_titles": [a.get("title") for a in ser.get("alternateTitles") or [] if a.get("title")]}
+    return bool(ser and names) and all(_re.search(r"\bS\d{1,2}E\d{1,4}\b", n, _re.I) and len(audit._title_tokens(audit._release_show_title(n))) >= 2
+                                       and audit.release_title_score(n, tgt) == 0 for n in names)
+
+
 def decide_stalled_queue():
     """Nothing stays stuck in Sonarr's or Radarr's queue: after the import fixes had their chance, a download that is
     stalled (a warning for 24 h: no seeds, no connections), still downloading after 7 days, failed, or blocked at import
@@ -4339,6 +4354,8 @@ def decide_stalled_queue():
                 why = f"blocked at import for {int(hrs)} h ({msgs[:120]})"
             elif state in ("importBlocked", "importPending") and dl in flagged and hrs >= FLAGGED_BLOCKED_HOURS:
                 why = f"blocked at import for {int(hrs)} h and the grab guard flagged it as the wrong release"
+            elif arr == "sonarr" and state in ("importBlocked", "importPending") and hrs >= 1 and "was unexpected considering" in msgs and _holds_another_show(dl, r0):
+                why = "the files inside are another show"
             elif state in ("importBlocked", "importPending") and hrs >= 1 and "no audio tracks" in msgs.lower():
                 why = "the file has no sound"   # another copy, not three days of waiting (Tokyo Revengers S04E13)
             elif state == "failedPending" or status == "failed":

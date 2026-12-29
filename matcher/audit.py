@@ -416,6 +416,16 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                 elif abs(rel_yr - ep_dt.year) > 1 and (not ser_yr or abs(rel_yr - ser_yr) > 1):
                     warns.append(f"Release year ({rel_yr}) conflicts with Sonarr air year ({ep_dt.year})")
 
+    # 5b. Grabbed for a special, named for a film you have: 'My Hero Academia World Heroes Mission' for S00E01 came back from
+    # another indexer the minute the first copy was removed
+    if arr_type == "sonarr" and not blatant and len(eps) == 1 and int(eps[0].get("season") or 0) == 0:
+        try:
+            t = _is_another_you_have(rel, None, target_title or "", eps[0].get("title") or "", _your_films())
+            if t:
+                blatant.append(f"Release is the film '{t}', which you already have, not '{eps[0].get('title')}'")
+        except Exception as fx:
+            print(f"[WARN] Film-name check failed: {fx}")
+
     # 6. No year, but the episode title is the other show's ('Berserk.S01E02.The.Band.of.the.Hawk' for Berserk (2016))
     if arr_type == "sonarr" and not blatant and len(eps) == 1 and not is_batch:
         try:
@@ -554,16 +564,23 @@ def _minutes(run):
 def _is_another_you_have(name, minutes, show, slot_title, others):
     """A download for a special whose own name is another film or special you have, of the same length to the minute: 'A
     wakening of the Trailblazer' for Gundam 00's recap, 'Afro Samurai Resurrection' for S00E01. others: [(title, minutes)]
-    -> title or None"""
+    minutes None: a release not downloaded yet, by its name alone. -> title or None"""
     words, base = _title_tokens(re.sub(r"[._]", " ", name or "")), _title_tokens(show)
     mine = _title_tokens(slot_title) - base
-    if not minutes or (mine and mine <= words):
+    if minutes == 0 or (mine and mine <= words):
         return None
     for t, m, *_ in others:
         own = _title_tokens(t) - base - {"movie", "film"}
-        if m and abs(m - minutes) <= 1 and own and max(map(len, own)) >= 6 and own <= words:
+        if m and (minutes is None or abs(m - minutes) <= 1) and own and max(map(len, own)) >= 6 and own <= words:
             return t
     return None
+
+
+def _your_films():
+    """Films with a file in Radarr. -> [(title, minutes, size)]"""
+    return config.ttl_cached("radarr_films_owned", 600, lambda: [
+        (m.get("title") or "", _minutes(((m.get("movieFile") or {}).get("mediaInfo") or {}).get("runTime")), int((m.get("movieFile") or {}).get("size") or 0))
+        for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=90) or [] if m.get("hasFile")] if config.ANIME_RADARR_URL else [])
 
 
 def remove_misnamed_specials(days=30):
@@ -583,7 +600,7 @@ def remove_misnamed_specials(days=30):
             if h.get("eventType") == "downloadFolderImported" and fid.isdigit():
                 named[int(fid)] = h.get("sourceTitle") or ""
         if films is None:
-            films = [(m.get("title") or "", _minutes(((m.get("movieFile") or {}).get("mediaInfo") or {}).get("runTime")), int((m.get("movieFile") or {}).get("size") or 0)) for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=90) or [] if m.get("hasFile")]
+            films = _your_films()
         slots = {int(e["episodeFileId"]): e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}&seasonNumber=0", timeout=60) or [] if e.get("episodeFileId")}
         length = lambda i: _minutes((files[i].get("mediaInfo") or {}).get("runTime"))
         for fid in sorted(fresh & set(named) & set(slots)):
