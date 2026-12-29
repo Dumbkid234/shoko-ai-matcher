@@ -584,12 +584,35 @@ def _your_films():
         for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=90) or [] if m.get("hasFile")] if config.ANIME_RADARR_URL else [])
 
 
+def names_its_slot(release, slot, episodes):
+    """The release carries the whole title of the special it stands in, and no longer title of another special: 'Eureka Seven Ao -
+    Final Episode One More Time' is S00E22 'Final Episode: One More Time', not S00E15 '... - Lord Don't Slow Me Down Part-A',
+    whatever date the hash gives. It was moved there, S00E22 was empty again and the same file came back. -> bool"""
+    if int((slot or {}).get("season") or 0) != 0:
+        return False
+    flat, t = f" {parser.norm_title(re.sub(r'[._]', ' ', release or ''))} ", parser.norm_title((slot or {}).get("title") or "")
+    if len(t.split()) < 3 or len(t) < 12 or f" {t} " not in flat:
+        return False
+    return not any(len(o) > len(t) and f" {o} " in flat for o in (parser.norm_title(e.get("title") or "") for e in episodes or [] if int(e.get("seasonNumber") or 0) == 0))
+
+
 def names_regular_episode(name, special_title, episodes):
     """The file says S01E10 and, behind it, the title this show's S01E10 has ('Pandora ... Ghost Urn S01E10 Fear'). The number
     alone proves nothing: Crunchyroll and others post specials as S01E00, S01E13 or 'Reawakened S01E04'. -> (season, episode) or None"""
-    m = re.search(r"(?<![A-Za-z0-9])S(0[1-9]|[1-9]\d?)[\s._]?E(\d{1,3})(?!\d)(.*)$", os.path.splitext(str(name or ""))[0], re.I)
+    stem = re.sub(r"\.(?:mkv|mp4|avi)$", "", str(name or ""), flags=re.I)
+    m = re.search(r"(?<![A-Za-z0-9])S(0[1-9]|[1-9]\d?)[\s._]?E(\d{1,3})(?!\d)(.*)$", stem, re.I)
     if not m:
-        return None
+        # 'Kuroko's Basketball - Episode 43 - Like I'd Lose': the number through the whole show and that episode's title
+        # (TheTVDB counts the special 'Episode 41.5' as 43 too, so Sonarr put it there)
+        flat, own = f" {parser.norm_title(re.sub(r'[._]', ' ', stem))} ", parser.norm_title(special_title or "")
+        hits = []
+        for e in episodes or []:
+            t = parser.norm_title(e.get("title") or "")
+            if int(e.get("seasonNumber") or 0) > 0 and len(t) >= 8 and len(t.split()) >= 2 and not re.match(r"(?:episode|part) \d", t) and t not in own and f" {t} " in flat:
+                before = flat[:flat.index(f" {t} ")].split()
+                if before and before[-1].isdigit() and int(before[-1]) in (int(e.get("absoluteEpisodeNumber") or -1), int(e.get("episodeNumber") or -1)):
+                    hits.append((int(e["seasonNumber"]), int(e["episodeNumber"])))
+        return hits[0] if len(set(hits)) == 1 else None
     sn, no, rest = int(m.group(1)), int(m.group(2)), f" {parser.norm_title(re.sub(r'[._]', ' ', m.group(3)))} "
     t = next((parser.norm_title(e.get("title") or "") for e in episodes or [] if int(e.get("seasonNumber") or 0) == sn and int(e.get("episodeNumber") or 0) == no), "")
     if len(t) < 4 or t in ("tba", "tbd") or re.match(r"(?:episode|part) \d", t) or t in parser.norm_title(special_title or "") or f" {t} " not in rest:
@@ -717,7 +740,7 @@ def remove_no_specials(days=14):
         clean, original = sent.get(int(ep.get("id") or h.get("episodeId") or 0)) or ("", "")
         release = original if clean and parser.norm_title(clean) == parser.norm_title(h.get("sourceTitle") or "") else dropped or h.get("sourceTitle") or ""
         regular = names_regular_episode(dropped, ep.get("title"), config.ttl_cached(f"sonarr_eps:{int(h['seriesId'])}", 600, lambda: http_pool.arr_req(
-            "sonarr", "GET", f"/api/v3/episode?seriesId={int(h['seriesId'])}", timeout=60) or [])) if re.search(r"S\d{1,2}[\s._]?E\d", dropped, re.I) else None
+            "sonarr", "GET", f"/api/v3/episode?seriesId={int(h['seriesId'])}", timeout=60) or []))
         why = _no_episode_reason(_minutes(mi.get("runTime")), mi.get("audioLanguages"), int(ep.get("runtime") or 0), release, ser.get("title") or "", regular, ep.get("title") or "")
         if not why or not downloaded_file("sonarr", int(fid)) or users_own_file("sonarr", int(fid)):
             continue
@@ -1824,6 +1847,11 @@ def _audit_one_shoko_loc(shoko_file, rel_path, dup_other_names, arr_idx, mapping
         if order:
             severity = "warn"
             reasons.append(f"Note: Sonarr uses the '{order}' episode order for this show; AniDB/AniBridge follow TVDB's default order, so slot differences may be expected")
+
+    if reasons and severity != "blatant" and arr_type == "sonarr" and names_its_slot(
+            arr_hint.get("original_file_path") or arr_hint.get("torrent_name") or "", (arr_hint.get("episodes") or [{}])[0],
+            (arr_idx.sonarr_ep_cache.get(arr_hint.get("sonarr_series_id")) or {}).get("all_eps") or []):
+        return None
 
     if not reasons:
         return None

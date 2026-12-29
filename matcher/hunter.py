@@ -1497,6 +1497,12 @@ def _season_titles(ser):
     return config.ttl_cached(f"season_titles:{tvdb}", 86400, _load)
 
 
+def _short_vowels(n):
+    """Long vowels as releases write them: AniDB's 'Getter Robo Gou' is '[LonelyChaser] Getter Robo Go - 23', 'Yuusha' is
+    'Yusha', 'Toukyuuji' is 'Tokyuji'. Used on both sides of a comparison. -> name"""
+    return _re.sub(r"uu", "u", _re.sub(r"o[uo](?=[bcdfghjkmnprstwyz]|\b)", "o", str(n or "")))
+
+
 def _clear_titles(names):
     """Names that can't be read as the show plus a number. One ending in 'Final' counts when the rest is another season's own
     title: 'Greed Island Final' (season 4) next to 'Greed Island' (season 3). -> {name: season}"""
@@ -1511,6 +1517,10 @@ def _short_ova(names, base=()):
         short = n.replace("original video animation", "ova")
         if short != n and len(short.split()) >= 3 and short not in base:
             out.setdefault(short, sn)
+    for n, sn in list(out.items()):
+        short = _short_vowels(n)
+        if short != n and len(short.split()) >= 2 and len(short) >= 10 and short not in base and out.get(short, sn) == sn:
+            out[short] = sn
     return out
 
 
@@ -1845,7 +1855,8 @@ def hunt_sonarr(budget, now, report):
                         and not _other_season_anime(r["title"], series, ep.get("seasonNumber"), _oa_cache)
                         and not _carries_later_anime(r["title"], series, int(str(ep.get("airDateUtc") or "0")[:4] or 0))]
             if special and pool:
-                films = audit._your_films()
+                # your films, and the show's other specials that have a file: 'Afro Samurai Resurrection' is one of them
+                films = audit._your_films() + [(e.get("title") or "", 1, 0) for e in specials if e.get("hasFile") and int(e.get("id") or 0) != int(ep.get("id") or 0)]
                 pool = [r for r in pool if not audit._is_another_you_have(r["title"], None, title, ep.get("title") or "", films)
                         and not audit.film_for_short_special(r["title"], ep.get("title") or "", ep.get("runtime"))]
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
@@ -2227,7 +2238,8 @@ def _names_exactly(rel_title, tgt):
     Another World' is not 'Another World (2019)'."""
     want = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [tgt.get("title")] + list(tgt.get("alt_titles") or [])} - {""}
     # the other language's title often stands in brackets: '[trisk] Kodomo no Omocha (Kodocha) (1996) (BD 480p HEVC Opus)'
-    return bool({_show_name(rel_title), _show_name(_re.sub(r"\([^)]*\)", " ", rel_title or ""))} & want)
+    has = {_show_name(rel_title), _show_name(_re.sub(r"\([^)]*\)", " ", rel_title or ""))}
+    return bool(has & want or {_short_vowels(x) for x in has if len(x) >= 8} & {_short_vowels(x) for x in want if len(x) >= 8})
 
 
 def _bracket_names_another(rel_title, ser, season_years=()):
