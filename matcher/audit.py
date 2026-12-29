@@ -566,7 +566,8 @@ def _is_another_you_have(name, minutes, show, slot_title, others):
     wakening of the Trailblazer' for Gundam 00's recap, 'Afro Samurai Resurrection' for S00E01. others: [(title, minutes)]
     minutes None: a release not downloaded yet, by its name alone. -> title or None"""
     words, base = _title_tokens(re.sub(r"[._]", " ", name or "")), _title_tokens(show)
-    mine = _title_tokens(slot_title) - base
+    # "The Movie (Director's Cut)" names no work of its own: 'Afro Samurai Resurrection Director's Cut' came back three times for it
+    mine = _title_tokens(slot_title) - base - {"movie", "film", "director", "directors", "cut", "extended", "edition", "version", "special", "complete"}
     if minutes == 0 or (mine and mine <= words):
         return None
     for t, m, *_ in others:
@@ -583,10 +584,82 @@ def _your_films():
         for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=90) or [] if m.get("hasFile")] if config.ANIME_RADARR_URL else [])
 
 
+def names_regular_episode(name, special_title, episodes):
+    """The file says S01E10 and, behind it, the title this show's S01E10 has ('Pandora ... Ghost Urn S01E10 Fear'). The number
+    alone proves nothing: Crunchyroll and others post specials as S01E00, S01E13 or 'Reawakened S01E04'. -> (season, episode) or None"""
+    m = re.search(r"(?<![A-Za-z0-9])S(0[1-9]|[1-9]\d?)[\s._]?E(\d{1,3})(?!\d)(.*)$", os.path.splitext(str(name or ""))[0], re.I)
+    if not m:
+        return None
+    sn, no, rest = int(m.group(1)), int(m.group(2)), f" {parser.norm_title(re.sub(r'[._]', ' ', m.group(3)))} "
+    t = next((parser.norm_title(e.get("title") or "") for e in episodes or [] if int(e.get("seasonNumber") or 0) == sn and int(e.get("episodeNumber") or 0) == no), "")
+    if len(t) < 4 or t in ("tba", "tbd") or re.match(r"(?:episode|part) \d", t) or t in parser.norm_title(special_title or "") or f" {t} " not in rest:
+        return None
+    return sn, no
+
+
+def _no_episode_reason(minutes, languages, listed, release, show, regular=None):
+    """A downloaded special that can't be one: a PC game, or a film three times as long as listed, without Japanese and
+    without the show's name in its release (a BBC stage play for a 25-minute OVA), or a regular episode by number and
+    title. -> reason or ''"""
+    from . import hunter
+    if hunter._RE_GAME.search(str(release or "").strip()):
+        return "it is a game"
+    langs = {x for x in re.split(r"[^a-z]+", str(languages or "").lower()) if x}
+    words, own = _title_tokens(re.sub(r"[._]", " ", str(release or ""))), _title_tokens(show)
+    if minutes >= 90 and listed >= 10 and minutes >= 3 * listed and langs and not langs & {"jpn", "ja", "japanese"} and own and not own & words:
+        return f"{int(minutes)} minutes without Japanese under another name, the special has {int(listed)}"
+    return f"it is season {regular[0]} episode {regular[1]} by number and title" if regular else ""
+
+
+def _released_as():
+    """The Hunter's own record of what it sent for each episode. -> {episode id: the release's own name}"""
+    from . import arrs
+    with db.db_conn() as c:
+        try:
+            return {int(r[0].rsplit(":", 1)[1]): arrs.sent_names(r[1]) for r in c.execute("SELECT item_key, pushed_title FROM hunt_log WHERE item_key LIKE 'sonarr:ep:%' AND pushed_title IS NOT NULL")}
+        except Exception:
+            return {}
+
+
+def remove_no_specials(days=14):
+    """Specials of the last two weeks that can't be what they were filed as (see _no_episode_reason). Downloads only. -> removed"""
+    since, done = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ"), 0
+    sent = _released_as()
+    hist = http_pool.arr_req("sonarr", "GET", f"/api/v3/history/since?date={since}&eventType=downloadFolderImported&includeEpisode=true", timeout=90) or []
+    for h in hist:
+        fid, ep = str((h.get("data") or {}).get("fileId") or ""), h.get("episode") or {}
+        if not fid.isdigit() or h.get("eventType") != "downloadFolderImported" or int(ep.get("seasonNumber") or 0) != 0 or int(ep.get("episodeFileId") or 0) != int(fid):
+            continue
+        dropped = os.path.basename(str((h.get("data") or {}).get("droppedPath") or ""))
+        try:
+            f = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(fid)}", timeout=30) or {}
+        except Exception:
+            continue
+        mi = f.get("mediaInfo") or {}
+        ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(h['seriesId'])}", timeout=30) or {}
+        # the clean name a release was sent under says nothing: 'Brynhildr in the Darkness - S00E01' was the BBC's play
+        clean, original = sent.get(int(ep.get("id") or h.get("episodeId") or 0)) or ("", "")
+        release = original if clean and parser.norm_title(clean) == parser.norm_title(h.get("sourceTitle") or "") else dropped or h.get("sourceTitle") or ""
+        regular = names_regular_episode(dropped, ep.get("title"), config.ttl_cached(f"sonarr_eps:{int(h['seriesId'])}", 600, lambda: http_pool.arr_req(
+            "sonarr", "GET", f"/api/v3/episode?seriesId={int(h['seriesId'])}", timeout=60) or [])) if re.search(r"S\d{1,2}[\s._]?E\d", dropped, re.I) else None
+        why = _no_episode_reason(_minutes(mi.get("runTime")), mi.get("audioLanguages"), int(ep.get("runtime") or 0), release, ser.get("title") or "", regular)
+        if not why or not downloaded_file("sonarr", int(fid)) or users_own_file("sonarr", int(fid)):
+            continue
+        key, lbl = f"nospecial:sonarr:{fid}", f"S00E{int(ep.get('episodeNumber') or 0):02d} - {ep.get('title')}"
+        upsert_arr_audit(key, "post_hash", "sonarr", "blatant", ser.get("title") or "", lbl, dropped or h.get("sourceTitle") or "", f"Not this special: {why}", arr_file_id=int(fid))
+        try:
+            delete_arr_bad_file("sonarr", int(fid), audit_key=key)
+            done += 1
+            print(f"[GUARD] Removed {ser.get('title')} {lbl}: {why} ({dropped[:80]})")
+        except Exception as ex:
+            print(f"[WARN] Wrong special #{fid} not removed: {str(ex)[:140]}")
+    return done
+
+
 def remove_misnamed_specials(days=30):
     """Specials of the last month that are really a film in Radarr or another special of the show. Downloads only. -> removed"""
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
-    films, done = None, 0
+    films, sent, done = None, {}, 0
     for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
         if not any(x.get("seasonNumber") == 0 and (x.get("statistics") or {}).get("episodeFileCount") for x in s.get("seasons") or []):
             continue
@@ -600,11 +673,14 @@ def remove_misnamed_specials(days=30):
             if h.get("eventType") == "downloadFolderImported" and fid.isdigit():
                 named[int(fid)] = h.get("sourceTitle") or ""
         if films is None:
-            films = _your_films()
+            films, sent = _your_films(), _released_as()
         slots = {int(e["episodeFileId"]): e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}&seasonNumber=0", timeout=60) or [] if e.get("episodeFileId")}
         length = lambda i: _minutes((files[i].get("mediaInfo") or {}).get("runTime"))
         for fid in sorted(fresh & set(named) & set(slots)):
             e = slots[fid]
+            clean, original = sent.get(int(e["id"])) or ("", "")
+            if clean and original != clean and parser.norm_title(clean) == parser.norm_title(named[fid]):
+                named[fid] = original   # sent under a clean name: 'Afro Samurai - S00E01' was 'Afro.Samurai.Resurrection.2009'
             # another special counts only when its own file was downloaded under its own title
             base = _title_tokens(s.get("title") or "")
             others = films + [(x.get("title") or "", length(i), int(files[i].get("size") or 0)) for i, x in slots.items() if i != fid and i in files
@@ -3344,7 +3420,7 @@ def auto_guard():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     _close_stale_tasks()
-    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials):
+    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials):
         try:
             step()
         except Exception as ex:
