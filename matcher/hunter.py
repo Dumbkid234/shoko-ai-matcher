@@ -219,7 +219,11 @@ def _main_titles(tvdb_id=None, tmdb_id=None, movie=False):
                 continue
             if a.get("Title"):
                 tv = str(a.get("Type") or "").lower() in ("tv", "tvseries", "web")
-                found.append(((0 if movie else (not tv, -int(a.get("EpisodeCount") or 0))), a["Title"]))
+                rank = 0 if movie else (not tv, -int(a.get("EpisodeCount") or 0))
+                found.append((rank, a["Title"]))
+                # Shoko shows the title in your language; releases carry the Japanese one: nothing is posted as 'Cute Executive
+                # Officer' or 'Samurai Harem', all of it as 'Youjo Shachou' and 'Asu no Yoichi!'
+                found += [(rank, t["Name"]) for t in a.get("Titles") or [] if str(t.get("Type") or "").lower() == "main" and t.get("Name") and t["Name"] != a["Title"]]
     except Exception:
         pass
     return [t for _, t in sorted(found, key=lambda x: x[0])]
@@ -578,7 +582,7 @@ def _names_other_work(rel_title, ep, show_title, words):
     if air.isdigit() and _other_year(rel_title, int(air)):
         return True
     # 'BBC.Much.Ado.About.Nothing.2022.1080p.HDTV': a year without brackets, in the place where scene names have it
-    bare = _re.findall(r"(?<=[._ ])((?:19|20)\d\d)(?=[._ ](?:\d{3,4}[pi]|REMUX|WEB|HDTV|BluRay|BDRip|DVD))", rel_title or "", _re.I)
+    bare = _re.findall(r"(?<=[._ ])((?:19|20)\d\d)(?=[._ ](?:\d{3,4}[pi]|REMUX|WEB|HDTV|BluRay|BDRip|BRRip|DVD|x26[45]|XviD))", rel_title or "", _re.I)
     if air.isdigit() and bare and all(abs(int(y) - int(air)) > 1 for y in bare):
         return True
     if _re.search(r"\b(?:BBC|MVGroup|ITV|PBS|HBO)\b", _re.sub(r"[._]", " ", rel_title or "")):
@@ -1400,6 +1404,8 @@ def _imported_titles(sid):
 MISNUMBERED_MIN = 3
 
 
+# without subtitles: 'Lilith-Raws', 'NanakoRaws'. Erai-raws has them, for all its name
+_RE_RAWS = _re.compile(r"(?i:(?<!erai-)(?<!erai )\braws?\b)|[a-z]Raws\b")
 _RE_NUMBERED_TITLE = _re.compile(r"\b(?:season|staffel|saison|sezon|temporada|series|part|cour|stage|ova|ovas|oad|ona|movie|specials?|final|second|third|fourth|ii|iii|iv|"
                                  r"s\d+|\d+(?:st|nd|rd|th)|\d+(?:ki|wei))\b|\b\d+$")
 
@@ -1549,7 +1555,7 @@ def _own_title_picks(res, sn, missing, all_eps, ser, clean, guard_ok, max_gb):
     cands = []
     for r in res:
         t = r.get("title") or ""
-        if _own_title_season(t, ser) != sn or _foreign_only(t) or _re.search(r"\braws?\b", t, _re.I):
+        if _own_title_season(t, ser) != sn or _foreign_only(t) or _RE_RAWS.search(t):
             continue
         # 'Getter Robo G  Season 1 [H264]': all of it, counted from 1 (BakaBT's titles get a 'Season 1' from Prowlarr)
         num = (1, max(by_no or [0])) if r.get("fullSeason") and _re.search(r"\bSeason 1\b(?!\d)", t, _re.I) else _own_title_number(t)
@@ -2538,7 +2544,7 @@ def _direct_picks(res, ser, missing, all_eps, tgt, failed, used):
     seasons = sorted({int(e["seasonNumber"]) for e in missing.values()})
     for r in res:
         t = r.get("title") or ""
-        if not (r.get("downloadUrl") or r.get("magnetUrl")) or t in failed or _norm_rel(t) in used or _re.search(r"\braws?\b|\bAV1\b", t, _re.I):
+        if not (r.get("downloadUrl") or r.get("magnetUrl")) or t in failed or _norm_rel(t) in used or _RE_RAWS.search(t) or _re.search(r"\bAV1\b", t, _re.I):
             continue
         if any("crc:" + m.upper() in used for m in _RE_CRC.findall(t)) or _RE_SUBS_ONLY.search(t) or _foreign_only(t) or not _alive(r):
             continue
@@ -2557,6 +2563,36 @@ def _direct_picks(res, ser, missing, all_eps, tgt, failed, used):
         if int(ep["id"]) not in best or rank > best[int(ep["id"])][0]:
             best[int(ep["id"])] = (rank, r)
     return {i: r for i, (_, r) in best.items()}
+
+
+def _direct_packs(res, ser, sn, size_sn, all_eps, tgt, failed, used, gb):
+    """Packs of this season out of Prowlarr's own results, best first: '[Tsundere] Asu no Yoichi! S01 [DVDRip ...]' for Samurai
+    Harem. The name is exactly the show's (or the season's own) and the numbers, if any, are the whole season. -> [release]"""
+    single = len({int(e.get("seasonNumber") or 0) for e in all_eps} - {0}) == 1
+    out = []
+    for r in res:
+        t = r.get("title") or ""
+        gig = int(r.get("size") or 0) / 1e9
+        if not (r.get("downloadUrl") or r.get("magnetUrl")) or t in failed or _norm_rel(t) in used or not _alive(r) or gig > gb or gig * 1000 < 25 * size_sn:
+            continue
+        if _RE_RAWS.search(t) or _re.search(r"\bAV1\b|\bmoozzi2\b|\.par2|\.part?\d+|\.rar|\.r\d\d\b|\[\d+/\d+\]", t, _re.I) or _not_a_video(t) or _RE_SUBS_ONLY.search(t) or _foreign_only(t) or _too_heavy(r, ser, size_sn, whole=True):
+            continue
+        own = _own_title_season(t, ser)
+        if own not in (None, sn) or (own is None and not _names_exactly(t, tgt)) or _other_year(t, ser.get("year")):
+            continue
+        rng = _episode_range(t)
+        says = {int(x) for x in _re.findall(r"\b(?:S|Season\s*)0*(\d{1,2})\b(?!\s*E\d)", t, _re.I)}
+        if rng and rng != (1, size_sn):
+            continue   # part of it, or numbered another way
+        if not rng and (parser.parse_anime_filename(t).get("episode") is not None or not (says or _re.search(r"\b(?:batch|complete)\b", t, _re.I))):
+            continue
+        # a season's own title counts its episodes from 1 again: 'Greed Island Final Season 1'
+        if says and not (says == {sn} and own is None) and not (own == sn and says <= {1, sn}):
+            continue
+        if own is None and not says and not (single or sn == 1):
+            continue
+        out.append(((r.get("protocol") == "usenet" or int(r.get("seeders") or 0) >= 3, bool(_re.search(r"dual|multi", t, _re.I)), int(r.get("seeders") or 0), gig), r))
+    return [r for _, r in sorted(out, key=lambda x: x[0], reverse=True)]
 
 
 def _own_title_searches(ser, seasons, most=3):
@@ -2596,7 +2632,7 @@ def direct_fill(now, report):
         if kind == "missing" and ep.get("monitored") and int(ep["id"]) not in queued and int(ep.get("seasonNumber") or 0) > 0 and "" < str(ep.get("airDateUtc") or "") <= old:
             shows.setdefault(int(ep["seriesId"]), {})[int(ep["id"])] = ep
             series[int(ep["seriesId"])] = ep.get("series") or {}
-    left, done = DIRECT_PUSHES, 0
+    left, done, gb = DIRECT_PUSHES, 0, _fill_budget_gb()
     for sid in sorted(shows, key=lambda s: -len(shows[s])):
         ser, missing, key = series[sid], shows[sid], f"sonarr:direct:{sid}"
         if left <= 0 or done >= DIRECT_SHOWS:
@@ -2613,7 +2649,7 @@ def direct_fill(now, report):
         failed = _Names(failed)
         failed.families = raw_families()
         try:
-            for ask in [title] + _own_title_searches(ser, {int(e["seasonNumber"]) for e in missing.values()}):
+            for ask in _queries([title] + tgt["alt_titles"][len(ser.get("alternateTitles") or []):]) + _own_title_searches(ser, {int(e["seasonNumber"]) for e in missing.values()}):
                 for r in _prowlarr_search(ask):
                     res.setdefault(r.get("title") or "", r)
             groups = {}
@@ -2621,8 +2657,9 @@ def direct_fill(now, report):
                 m = _re.match(r"\s*\[([^\]]{3,40})\]", t)
                 if m and (_names_exactly(t, tgt) or _own_title_season(t, ser)):
                     groups[m.group(1)] = groups.get(m.group(1), 0) + 1
+            title2 = _queries([title] + tgt["alt_titles"][len(ser.get("alternateTitles") or []):])[-1]
             for g in sorted(groups, key=lambda g: -groups[g])[:3]:
-                for r in _prowlarr_search(f"{g} {title}"):
+                for r in _prowlarr_search(f"{g} {title2}"):
                     res.setdefault(r.get("title") or "", r)
         except Exception as ex:
             report["errors"].append(f"{title}: direct search failed: {telemetry.redact(ex)[:80]}")
@@ -2655,6 +2692,26 @@ def direct_fill(now, report):
                             refused.add(_release_group_of(r["title"]))
                 if len(refused) == before or len(sent) >= left:
                     break
+            # what single files leave open: a pack of the season, when at least half of it is missing
+            for sn in sorted({int(e["seasonNumber"]) for e in missing.values()}):
+                open_ = [e for i, e in missing.items() if i not in got and int(e["seasonNumber"]) == sn]
+                size_sn = sum(1 for e in all_eps if int(e.get("seasonNumber") or 0) == sn)
+                if len(open_) < max(2, 0.5 * size_sn) or gb <= 0:
+                    continue
+                for r in _direct_packs(res.values(), ser, sn, size_sn, all_eps, tgt, failed, used, gb)[:DIRECT_ROUNDS]:
+                    src = next((x for x in ("BDRip", "BluRay", "WEB-DL", "WEBRip", "HDTV", "DVD") if _re.search(x.replace("-", ".?"), r["title"], _re.I)), "DVD")
+                    res_p = next(iter(_re.findall(r"\b(\d{3,4}p)\b", r["title"])), "480p")
+                    m = _re.match(r"\s*\[([^\]]{2,40})\]", r["title"])
+                    name = f"[{m.group(1) if m else 'Hunter'}] {_readable_name(ser, open_[0])} - S{sn:02d} [{src} {res_p}]"
+                    ok, rej, _ = _push("sonarr", dict(r, title=name), {"tvdbId": ser.get("tvdbId")})
+                    if ok:
+                        gb -= int(r.get("size") or 0) / 1e9
+                        full = arrs.pushed_as(name, r["title"])
+                        sent.append(full)
+                        for e in open_:
+                            _log(f"sonarr:ep:{e['id']}", f"{title} S{sn:02d}E{int(e['episodeNumber']):02d}", now, full, "a pack found on Prowlarr by the show's Japanese name, any version")
+                        break
+                    why = why or "; ".join(rej)[:160]
         left -= len(sent)
         _log(key, f"{title} (direct search)", now, None,   # no 'sent' mark: looked at again tomorrow, when some have failed
              f"{len(sent)} episode(s) found on Prowlarr by number" if sent else f"nothing usable among {len(res)} result(s)" + (f"; Sonarr: {why}" if why else ""), miss=not sent)
@@ -4396,7 +4453,7 @@ def import_orphaned(days=5):
             items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?folder={urllib.parse.quote(root + title)}&filterExistingFiles=false",
                                       timeout=60) or []
         except Exception:
-            continue
+            items = []
         vids = [i for i in items if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6
                 and not _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(i.get("path") or "")))[0])]
         sid = int(g.get("seriesId") or 0)
@@ -4404,6 +4461,15 @@ def import_orphaned(days=5):
         ok = bool(vids) and all(int((v.get("series") or {}).get("id") or 0) == sid and v.get("episodes") and not v.get("rejections")
                                 and all(not e.get("hasFile") for e in v["episodes"]) for v in vids)
         ids = [int(e["id"]) for v in vids for e in v.get("episodes") or []]
+        if not vids and sid not in rescued:
+            # no folder of the release's name: 'Hunter x Hunter: OVA  Season 1' lies in 'HxH_OVA'
+            try:
+                ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or {}
+                if _season_titles(ser) and _rescue_own_title([g], root, ser):
+                    rescued.add(sid)
+                    done += 1
+            except Exception as ex:
+                print(f"[WARN] Finished download '{title[:60]}': {str(ex)[:100]}")
         if not ok or len(ids) != len(set(ids)):
             continue
         files = [{"path": v["path"], "seriesId": sid, "episodeIds": [int(e["id"]) for e in v["episodes"]], "quality": v.get("quality"),
@@ -4446,7 +4512,7 @@ def _rescue_own_title(evs, root, ser):
     for d in ls(root).get("directories") or []:
         vids = [f["name"] for f in ls(d["path"]).get("files") or [] if str(f.get("name") or "").lower().endswith(_VIDEO)]
         hit = own_title_files(vids, ser, eps) if vids and _own_title_season(os.path.splitext(vids[0])[0], ser) else {}
-        if not hit or _foreign_only(" ".join(vids)) or any(_re.search(r"\braws?\b", v, _re.I) for v in vids):
+        if not hit or _foreign_only(" ".join(vids)) or any(_RE_RAWS.search(v) for v in vids):
             continue
         items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?folder={urllib.parse.quote(d['path'].rstrip('/'))}&filterExistingFiles=false", timeout=90) or []
         files = [{"path": i["path"], "seriesId": int(ser["id"]), "episodeIds": [int(hit[n]["id"])], "quality": i.get("quality"), "languages": i.get("languages") or [],
@@ -4550,6 +4616,8 @@ def decide_stalled_queue():
                 why = "the files inside are another show"
             elif arr == "sonarr" and state in ("importBlocked", "importPending") and hrs >= 1 and (sp := _holds_a_special(dl, rows)):
                 why = f"it is the special '{sp}', not the episode it was grabbed for"
+            elif arr == "sonarr" and state in ("importBlocked", "importPending") and hrs >= 1 and "upgrade for existing" in msgs and all((r.get("episode") or {}).get("hasFile") for r in rows):
+                why = "every episode has a better copy already"
             elif state in ("importBlocked", "importPending") and hrs >= 1 and "no audio tracks" in msgs.lower():
                 why = "the file has no sound"   # another copy, not three days of waiting (Tokyo Revengers S04E13)
             elif state == "failedPending" or status == "failed":
@@ -4564,8 +4632,8 @@ def decide_stalled_queue():
                 continue
             try:
                 keep = config.seed_protected(r0.get("indexer"))
-                http_pool.arr_req(arr, "DELETE", f"/api/v3/queue/{int(r0['id'])}?removeFromClient={'false' if keep else 'true'}&blocklist=true",
-                                  timeout=60)
+                http_pool.arr_req(arr, "DELETE", f"/api/v3/queue/{int(r0['id'])}?removeFromClient={'false' if keep else 'true'}&blocklist=true&skipRedownload=true",
+                                  timeout=60)   # what is missing is searched below; Sonarr itself would fetch a spare pack of a complete season again
                 if arr == "sonarr":
                     missing = sorted({int(r["episodeId"]) for r in rows if r.get("episodeId") and not (r.get("episode") or {}).get("hasFile")
                                       and (r.get("episode") or {}).get("monitored", True)})

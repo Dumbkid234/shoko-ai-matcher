@@ -597,6 +597,36 @@ def names_regular_episode(name, special_title, episodes):
     return sn, no
 
 
+def remove_proven_copies():
+    """A downloaded file that AniDB's hash says is another episode of the show, which has its own file: Ajin's film 'Shougeki'
+    held a second 'Satou: Zero'. The planner's AI gave it 88% and it stayed. Hash plus both files are proof enough. -> removed"""
+    done = 0
+    with db.db_conn() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM arr_audits WHERE status='open' AND stage='post_hash' AND arr_type='sonarr' AND severity='blatant' "
+                                           "AND reason LIKE 'Wrong Duplicate Episode! Valid copy already exists at %'")]
+    for r in rows:
+        fid = int(r.get("arr_file_id") or 0)
+        m = re.match(r"Wrong Duplicate Episode! Valid copy already exists at S(\d+)E(\d+)", r["reason"] or "")
+        if not fid or not m or not _hunter_grabbed(r) or users_own_file("sonarr", fid):
+            continue
+        try:
+            f = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{fid}", timeout=30) or {}
+            eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(f['seriesId'])}", timeout=60) or []
+        except Exception:
+            continue
+        other = next((e for e in eps if (int(e["seasonNumber"]), int(e["episodeNumber"])) == (int(m.group(1)), int(m.group(2)))), {})
+        here = [e for e in eps if int(e.get("episodeFileId") or 0) == fid]
+        if not other.get("hasFile") or int(other.get("episodeFileId") or 0) in (0, fid) or len(here) != 1:
+            continue
+        try:
+            delete_arr_bad_file("sonarr", fid, audit_key=r["audit_key"])
+            done += 1
+            print(f"[GUARD] Removed {r['title']} {r['target_label']}: it is S{int(m.group(1)):02d}E{int(m.group(2)):02d} by its hash, which has its own file")
+        except Exception as ex:
+            print(f"[WARN] Proven copy #{fid} not removed: {str(ex)[:140]}")
+    return done
+
+
 def _no_episode_reason(minutes, languages, listed, release, show, regular=None):
     """A downloaded special that can't be one: a PC game, or a film three times as long as listed, without Japanese and
     without the show's name in its release (a BBC stage play for a 25-minute OVA), or a regular episode by number and
@@ -3420,7 +3450,7 @@ def auto_guard():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     _close_stale_tasks()
-    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials):
+    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials, remove_proven_copies):
         try:
             step()
         except Exception as ex:
