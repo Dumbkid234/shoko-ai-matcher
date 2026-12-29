@@ -249,7 +249,7 @@ LOOKS = 5              # candidates looked at per entry before it is left as it 
 def poor_cover(sig):
     """The entry's cover is no poster (a wide screenshot, a square) or tiny: only then is a picture without proof worth offering"""
     w, h = int(sig.get("w") or 0), int(sig.get("h") or 0)
-    return not w or not h or not 0.55 <= w / h <= 0.8 or w < 260
+    return not w or not h or not 0.5 <= w / h <= 0.9 or w < 260
 
 
 def writing_on(c, e):

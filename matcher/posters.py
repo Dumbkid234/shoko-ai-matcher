@@ -47,6 +47,7 @@ TRIM_SAME, TRIM_MIN_LUMA = 0.95, 0.70   # logo-tolerant 'same artwork' (imgsig._
 RULES = 3                               # raised when new sources or rules make a 'nothing found' worth checking again
 BATCH = int(os.environ.get("POSTER_BATCH", "400"))      # series checked per run (oldest checks first)
 RECHECK_DAYS = 30
+SCAN_MIN = 20
 _last = {"ran_at": None, "summary": None}
 
 
@@ -236,7 +237,7 @@ def assess(sid, aid=None, v6_hint=None, ours=None):
 
     def usable():      # a copy that only adds a title logo to the artwork you have (it matches just when that part is left out) is no gain
         return [s for s in scored if "sim" in s and s["sim"] >= REVIEW_SIM and (s["gain"] or 0) >= MIN_GAIN
-                and not (s.get("text") and (s.get("raw_sim") or 0) < AUTO_SIM)]
+                and not (s.get("text") and (s.get("raw_sim") or 0) < AUTO_SIM and (ref_w or 0) >= 300)]
 
     for c in cands:
         score(c)
@@ -541,7 +542,7 @@ def scan(batch=None, auto=None):
     due = [sid for sid in series if sid not in seen or seen[sid]["status"] == "error"
            or (seen[sid]["status"] in ("none", "candidate") and int(seen[sid]["rules"] or 0) < RULES)
            or (seen[sid]["status"] not in ("applied", "dismissed") and now - (seen[sid]["checked_at"] or 0) > RECHECK_DAYS * 86400)]
-    due.sort(key=lambda x: (seen.get(x, {}).get("checked_at") or 0, x))
+    due.sort(key=lambda x: (seen.get(x, {}).get("status") != "candidate", seen.get(x, {}).get("checked_at") or 0, x))   # what waits for you first
     todo = due[:batch]
     counts = {"candidate": 0, "none": 0, "custom": 0, "no_anidb": 0, "error": 0, "applied": 0, "cleaned": 0}
     # posters this app applied that carry a title logo: look for a clean copy (once, then every RECHECK_DAYS)
@@ -556,8 +557,11 @@ def scan(batch=None, auto=None):
             counts["cleaned"] += int(make_textless(sid, series[sid][1], auto=auto))
         except Exception as ex:
             print(f"[WARN] Posters: clean-copy check failed for {series[sid][0]}: {str(ex)[:160]}")
-    first_error = None
-    for n, sid in enumerate(todo, 1):
+    first_error, began = None, time.time()
+    for n, sid in enumerate(list(todo), 1):
+        if time.time() - began > SCAN_MIN * 60:      # looking at pictures is slow: the Hunter gets its turn, the rest is due next run
+            todo = todo[:n - 1]
+            break
         name, aid = series[sid]
         if n % 10 == 1:
             config.set_state(progress=f"Posters: {n}/{len(todo)} {name[:60]}")
