@@ -749,7 +749,11 @@ check("a later anime of the name", [hunter._carries_later_anime(t, {"title": "Aq
 config.ttl_cached = _ltc
 check("a name Sonarr reads back", [hunter._readable_name({"id": 1, "title": "Hunter x Hunter", "year": 1999}, {"id": 5, "seasonNumber": 2, "episodeNumber": 1}, lambda t, i, e: ok in t) for ok in ("(1999)", "Hunter - S02", "never")], ["Hunter x Hunter (1999)", "Hunter x Hunter", "Hunter x Hunter"])
 from matcher import audit as _au
-check("no special", [bool(_au._no_episode_reason(*a)) for a in (("/a/x.iso", 0, None, 25, "x.iso"), ("/a/x.mkv", 164, "eng", 25, "BBC.mkv"), ("/a/x.mkv", 24, "eng/jpn", 25, "Ghost Urn S01E10 Fear.mkv"), ("/a/x.mkv", 24, "jpn", 25, "OVA S00E01.mkv"), ("/a/x.mkv", 120, "jpn", 25, "Movie.mkv"), ("/a/x.mkv", 100, "eng", 0, "Movie.mkv"))], [True, True, True, False, False, False])
+_pe = [{"seasonNumber": 1, "episodeNumber": 10, "title": "Fear"}, {"seasonNumber": 1, "episodeNumber": 2, "title": "Bond"}, {"seasonNumber": 1, "episodeNumber": 13, "title": "Episode 13"}]
+check("a regular episode by number and title", [_au.names_regular_episode(n, t, _pe) for n, t in (("Pandora Ghost Urn S01E10 Fear.mkv", "Ghost Urn"), ("S01E02-Life as a Teacher [59E9BB21].mkv", "Life as a Teacher"), ("X.Reawakened.S01E10.1080p.mkv", "Y"),
+      ("Solo.Leveling.S01E00.How.to.Get.Stronger.mkv", "How to Get Stronger"), ("X.S01E13.1080p.mkv", "Z"), ("X.S00E10.Fear.mkv", "Z"))], [(1, 10), None, None, None, None, None])
+check("no special", [bool(_au._no_episode_reason(*a)) for a in ((0, None, 25, "codex-danganronpa.another.episode", "Danganronpa"), (164, "eng", 25, "BBC.Much.Ado.About.Nothing.2022", "Brynhildr in the Darkness"), (100, "eng", 25, "Afro.Samurai.The.Movie", "Afro Samurai"),
+      (0, None, 25, "FutureDiary_CS_D5.ISO", "The Future Diary"), (120, "jpn", 25, "Some Movie", "Show"), (100, "eng", 0, "Movie", "Show"), (24, "jpn", 25, "x", "Show", (1, 10)))], [True, True, False, False, False, False, True])
 check("a cut is no title of its own", _au._is_another_you_have("Afro.Samurai.Resurrection.2009.Director's.Cut.m1080p", None, "Afro Samurai", "The Movie (Director's Cut)", [("Afro Samurai: Resurrection", 100)]), "Afro Samurai: Resurrection")
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost

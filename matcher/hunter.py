@@ -4913,7 +4913,13 @@ def _film_download_to_radarr(x, dl, ep, title):
         return False
 
 
-_RE_NUMBERED_FILE = _re.compile(r"(?<![A-Za-z0-9])S(?:0[1-9]|[1-9]\d?)[\s._]?E\d{1,3}(?!\d)", _re.I)
+def _a_regular_file(v, ep, sid):
+    """This file of the download is a regular episode by number and title. -> bool"""
+    name = os.path.basename(str(v.get("path") or ""))
+    if int(ep.get("seasonNumber") or 0) != 0 or not _re.search(r"S\d{1,2}[\s._]?E\d", name, _re.I):
+        return False
+    eps = config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])
+    return bool(audit.names_regular_episode(name, ep.get("title"), eps))
 
 
 def _sent_for(dl, pushed):
@@ -5025,9 +5031,9 @@ def fix_blocked_imports():
         if len(mains) > 1 and int(ep.get("seasonNumber") or 0) == 0 and not ep.get("hasFile"):
             # a season pack grabbed for its OVA ('Big Order S01+OVA'): the one file Sonarr can't place to a regular
             # episode and whose own name says it is that special ('S01OVA.mkv') is it
-            # the show's own words name no special ('Pandora in the Crimson Shell: Ghost Urn'), nor does a file numbered S01E10
+            # the show's own words name no special ('Pandora in the Crimson Shell: Ghost Urn')
             sp_words = {w for w in parser.norm_title(ep.get("title") or "").split() if len(w) >= 3 and w not in parser.norm_title(show).split()} | {"ova", "oad", "special", "sp"}
-            named = [v for v in mains if not v.get("episodes") and not _RE_NUMBERED_FILE.search(os.path.basename(str(v.get("path") or ""))) and not _RE_EXTRA_FILE.search(os.path.basename(str(v.get("path") or "")))
+            named = [v for v in mains if not v.get("episodes") and not _a_regular_file(v, ep, int(x["seriesId"])) and not _RE_EXTRA_FILE.search(os.path.basename(str(v.get("path") or "")))
                      and (set(parser.norm_title(_re.sub(r"(?i)(S\d{1,2})(OVA|OAD|SP)", r"\1 \2",
                                                           os.path.splitext(os.path.basename(str(v.get("path") or "")))[0])).split()) & sp_words)]
             if len(named) == 1:
@@ -5061,8 +5067,8 @@ def fix_blocked_imports():
                     done += 1
             continue   # several main files: a pack, not one episode
         v = mains[0]
-        if int(ep.get("seasonNumber") or 0) == 0 and _RE_NUMBERED_FILE.search(os.path.basename(str(v.get("path") or ""))):
-            continue   # the file says it is a regular episode
+        if _a_regular_file(v, ep, int(x["seriesId"])):
+            continue   # the file says it is a regular episode, by number and title
         if _RE_EXTRA_FILE.search(os.path.splitext(os.path.basename(str(v.get("path") or "")))[0]) and not _numbered_pv_special(v.get("path"), ep):
             continue   # an opening/ending video or preview is never the special
         # an unparsable name gives no quality, and Sonarr's renamer crashes without one: use the grabbed release's
