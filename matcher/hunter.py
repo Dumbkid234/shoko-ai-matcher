@@ -1412,7 +1412,9 @@ def _season_entry(ser, sn, known):
     for x in animedb.longer_titles(_re.sub(r"\s*\(\d{4}\)\s*$", "", ser.get("title") or "")):
         if (x.get("type") == "TV" or (x.get("type") == "OVA" and len(eps) >= 4)) and x.get("anidb_id") and int(x["anidb_id"]) not in known and int(x.get("episodes") or 0) == len(eps) and abs(int(x.get("year") or 0) - int(first[:4])) <= 1:
             air = (http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(x['anidb_id'])}", timeout=15) or {}).get("AirDate")
-            if air and abs(day(air) - day(first)) <= 7:
+            # Shoko has no date for an anime you never had: then the year and the quarter it started in have to be the same
+            quarter = ("WINTER", "SPRING", "SUMMER", "FALL")[(int(first[5:7]) - 1) // 3]
+            if abs(day(air) - day(first)) <= 7 if air else (int(x.get("year") or 0) == int(first[:4]) and str(x.get("season") or "").upper() == quarter):
                 out.add(int(x["anidb_id"]))
     return out.pop() if len(out) == 1 else None
 
@@ -1496,7 +1498,7 @@ def _own_title_season(t, ser):
     flat = _re.sub(r"\[[^\]]*\]", " ", str(t or "")).replace("_", " ")
     if _re.search(r"\bS\d{1,2}(?:E\d+)?\b", flat, _re.I):
         return None   # it gives a season number itself
-    if _re.search(r"\bOVA\s+\d\s+-\s+\d{2}\b", flat, _re.I):
+    if _re.search(r"\bOVA\s+\d(?:\s+-\s+\d{2}\b|\s*$)", flat, _re.I):
         return None   # 'Hunter X Hunter OVA 2 - 08': the second OVA series, not the one called 'OVA'
     n = parser.norm_title(_re.sub(r"\([^)]*\)", " ", flat.replace(".", " ")))
     # the longest title counts, and a word that makes it the next anime ends it: 'Greed Island Final' (season 4) was

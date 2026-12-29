@@ -734,7 +734,7 @@ check("sent for one special", [hunter._sent_for("X", [{"item_key": f"sonarr:ep:{
 _hpx.arr_req = _oh
 _so = hunter._short_ova({"hunter x hunter original video animation": 2, "greed island": 3})
 _sst, hunter._season_titles = hunter._season_titles, lambda s: _so
-check("OVA for Original Video Animation", [(hunter._own_title_season(t, {}), hunter._own_title_number(t)) for t in ("Hunter x Hunter OVA - 08 [AKU] [525C22FC]", "[AonE&N!] Hunter X Hunter OVA 2 - 08 [A7978B49]", "Hunter x Hunter - 08 [X]")], [(2, (8, 8)), (None, (2, 8)), (None, (8, 8))])
+check("OVA for Original Video Animation", [(hunter._own_title_season(t, {}), hunter._own_title_number(t)) for t in ("Hunter x Hunter OVA - 08 [AKU] [525C22FC]", "[AonE&N!] Hunter X Hunter OVA 2 - 08 [A7978B49]", "Hunter x Hunter - 08 [X]", "Hunter X Hunter - OVA 2")], [(2, (8, 8)), (None, (2, 8)), (None, (8, 8)), (None, (2, 2))])
 hunter._season_titles = _sst
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
