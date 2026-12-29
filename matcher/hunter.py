@@ -2461,6 +2461,16 @@ def _helper_profile(base_id):
     return int((http_pool.arr_req("sonarr", "POST", "/api/v3/qualityprofile", payload=p, timeout=30) or {})["id"])
 
 
+DIRECT_ROUNDS = 4
+
+
+def _release_group_of(t):
+    """'[Moozzi2] Yawara! - 05' -> 'moozzi2', 'Yawara - 005 (DVD 480p) (Live-eviL) (NakamaSub)' -> 'nakamasub', else the name itself"""
+    t = str(t or "").strip()
+    m = _re.match(r"\[([^\]]{2,40})\]", t) or _re.search(r"-([A-Za-z][A-Za-z0-9]{2,20})$", _re.sub(r"\.(?:mkv|mp4|avi)$", "", t)) or _re.search(r"\(([A-Za-z][\w-]{2,30})\)$", t)
+    return (m.group(1) if m else t).lower()
+
+
 def _direct_picks(res, ser, missing, all_eps, tgt, failed, used):
     """One release per missing episode out of Prowlarr's own results. The number is the episode of the season whose title
     the name carries, else the show's absolute number. Nothing is taken on a name that isn't exactly this show's.
@@ -2533,11 +2543,17 @@ def direct_fill(now, report):
                     res.setdefault(r.get("title") or "", r)
         except Exception as ex:
             report["errors"].append(f"{title}: direct search failed: {telemetry.redact(ex)[:80]}")
-        picks = _direct_picks(list(res.values()), ser, missing, all_eps, tgt, failed, used)
-        sent, why = [], ""
-        if picks:
-            with ova.any_version(ser):
-                for eid, r in sorted(picks.items(), key=lambda kv: (missing[kv[0]]["seasonNumber"], missing[kv[0]]["episodeNumber"]))[:left]:
+        sent, why, refused, got = [], "", set(), set()
+        with ova.any_version(ser):
+            for _ in range(DIRECT_ROUNDS):       # what Sonarr refuses from one group (raws), another group may have
+                picks = _direct_picks([r for r in res.values() if _release_group_of(r.get("title")) not in refused], ser,
+                                      {i: e for i, e in missing.items() if i not in got}, all_eps, tgt, failed, used)
+                before = len(refused)
+                for eid, r in sorted(picks.items(), key=lambda kv: (missing[kv[0]]["seasonNumber"], missing[kv[0]]["episodeNumber"])):
+                    if len(sent) >= left:
+                        break
+                    if _release_group_of(r["title"]) in refused:
+                        continue
                     e = missing[eid]
                     m = _re.match(r"\s*\[([^\]]{2,40})\]", r["title"])
                     src = next((x for x in ("BDRip", "BluRay", "WEB-DL", "WEBRip", "HDTV", "DVD") if _re.search(x.replace("-", ".?"), r["title"], _re.I)), "DVD")
@@ -2547,9 +2563,14 @@ def direct_fill(now, report):
                     if ok:
                         full = arrs.pushed_as(name, r["title"])
                         sent.append(full)
+                        got.add(eid)
                         _log(f"sonarr:ep:{eid}", f"{title} S{int(e['seasonNumber']):02d}E{int(e['episodeNumber']):02d}", now, full, "found on Prowlarr by its number, any version")
                     else:
                         why = why or "; ".join(rej)[:160]
+                        if any("Custom Formats" in x for x in rej):
+                            refused.add(_release_group_of(r["title"]))
+                if len(refused) == before or len(sent) >= left:
+                    break
         left -= len(sent)
         _log(key, f"{title} (direct search)", now, None,   # no 'sent' mark: looked at again tomorrow, when some have failed
              f"{len(sent)} episode(s) found on Prowlarr by number" if sent else f"nothing usable among {len(res)} result(s)" + (f"; Sonarr: {why}" if why else ""), miss=not sent)
@@ -4259,16 +4280,29 @@ def import_orphaned(days=5):
         # client is still unpacking ('Souten No Ken (2006 DVD)', 26 episodes, then read cleanly an hour later)
         tried = {r[0] for r in c.execute("SELECT download_id, tries, last_try FROM orphan_tried")
                  if int(r[1] or 1) >= ORPHAN_TRIES or time.time() - float(r[2] or 0) < ORPHAN_RETRY_HOURS * 3600}
+    rescued = set()
     for dl, evs in by_dl.items():
         kinds = {str(e.get("eventType")) for e in evs}
-        if dl in queued or dl in tried or kinds != {"grabbed"}:
-            continue   # imported, failed, ignored, or still tracked
-        g = evs[0]
+        if dl in queued or dl in tried or not kinds or not kinds <= {"grabbed", "downloadFailed"} or "grabbed" not in kinds:
+            continue   # imported, ignored, or still tracked
+        g = next(e for e in evs if str(e.get("eventType")) == "grabbed")
         if time.time() - _utc(g.get("date")) < ORPHAN_MIN_HOURS * 3600:
             continue
         d = g.get("data") or {}
         root = roots.get(d.get("downloadClient") or "") or roots.get(d.get("downloadClientName") or "")
         title = g.get("sourceTitle") or ""
+        if root and "downloadFailed" in kinds:
+            if g.get("seriesId") in rescued:
+                continue   # two failed downloads of one show: the import just sent has to finish first
+            ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{int(g.get('seriesId') or 0)}", timeout=30) or {}
+            if not _season_titles(ser):
+                continue
+            with db.db_conn() as c:      # one look: the files don't change any more
+                c.execute("INSERT OR REPLACE INTO orphan_tried (download_id, tries, last_try) VALUES (?, ?, ?)", (dl, ORPHAN_TRIES, time.time()))
+            if _rescue_own_title([g], root, ser):
+                rescued.add(g.get("seriesId"))
+                done += 1
+            continue
         if not root or not title or "/" in title:
             continue
         with db.db_conn() as c:
@@ -4294,6 +4328,51 @@ def import_orphaned(days=5):
         config.diag_log("QUEUE_DECIDE", f"Imported '{title}' ({len(files)} file(s)): finished download Sonarr had lost track of")
         done += 1
     return done
+
+
+_RE_CREDITS_FILE = _re.compile(r"(?<![A-Za-z])(?:NC)?(?:OP|ED)\d*(?![A-Za-z])|(?<![A-Za-z])(?:menu|trailer|pv|cm|preview|creditless)(?![A-Za-z])", _re.I)
+
+
+def own_title_files(names, ser, eps):
+    """Which open episodes the videos in a folder are, by the season's own title on every one of them. The torrent
+    'Hunter x Hunter: Greed Island Final' held '[Yellow-Flash] Hunter X Hunter - Greed Island - 01' to 08: season 3, not the
+    'Final' it was called. Every file but openings and endings has to say the same season and a number of its own.
+    -> {file name: episode} or {}"""
+    out, seasons, by_no = {}, set(), {(int(e.get("seasonNumber") or 0), int(e.get("episodeNumber") or 0)): e for e in eps}
+    for n in names:
+        stem = os.path.splitext(n)[0]
+        if _RE_CREDITS_FILE.search(_re.sub(r"\[[^\]]*\]", " ", stem).replace("_", " ")):
+            continue
+        sn, num = _own_title_season(stem, ser), _own_title_number(stem)
+        e = by_no.get((sn, num[0])) if sn and num and num[0] == num[1] else None
+        if not e:
+            return {}
+        seasons.add(sn)
+        out[n] = e
+    ids = [int(e["id"]) for e in out.values()]
+    if len(seasons) != 1 or len(set(ids)) != len(ids):
+        return {}
+    return {n: e for n, e in out.items() if not e.get("hasFile") and e.get("monitored", True)}
+
+
+def _rescue_own_title(evs, root, ser):
+    """A download given up on, looked at again by its files: its folder needn't have the release's name. -> files imported"""
+    ls = lambda p: http_pool.arr_req("sonarr", "GET", f"/api/v3/filesystem?includeFiles=true&path={urllib.parse.quote(p)}", timeout=60) or {}
+    eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(ser['id'])}", timeout=60) or []
+    for d in ls(root).get("directories") or []:
+        vids = [f["name"] for f in ls(d["path"]).get("files") or [] if str(f.get("name") or "").lower().endswith(_VIDEO)]
+        hit = own_title_files(vids, ser, eps) if vids and _own_title_season(os.path.splitext(vids[0])[0], ser) else {}
+        if not hit or _foreign_only(" ".join(vids)) or any(_re.search(r"\braws?\b", v, _re.I) for v in vids):
+            continue
+        items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?folder={urllib.parse.quote(d['path'].rstrip('/'))}&filterExistingFiles=false", timeout=90) or []
+        files = [{"path": i["path"], "seriesId": int(ser["id"]), "episodeIds": [int(hit[n]["id"])], "quality": i.get("quality"), "languages": i.get("languages") or [],
+                  "releaseGroup": i.get("releaseGroup") or "", "indexerFlags": 0} for i in items for n in [os.path.basename(str(i.get("path") or ""))] if n in hit]
+        if files:
+            arrs.manual_import("sonarr", files, "copy" if "torrent" in root else "move")   # a torrent goes on seeding
+            config.diag_log("QUEUE_DECIDE", f"Imported {len(files)} file(s) of '{ser.get('title')}' from '{d['name']}': given up on as '{evs[0].get('sourceTitle')}', "
+                                            "but every file names open episodes by the season's own title")
+            return len(files)
+    return 0
 
 
 STALL_HOURS = 24              # a download with a warning (stalled, no seeds/connections) this long is replaced
