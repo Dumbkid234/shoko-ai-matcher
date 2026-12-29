@@ -732,6 +732,10 @@ _hpx.arr_req = lambda *a, **k: {"records": [{"episodeId": 86361, "sourceTitle": 
 check("sent for one special", [hunter._sent_for("X", [{"item_key": f"sonarr:ep:{i}", "pushed_title": t}]) for i, t in ((86361, "Ajin - S00E03 - BD 1080p) [AEOG]  (released as: Ajin Part 2 OVA)"), (86361, "Something else"), (5, "Ajin - S00E03 - BD 1080p) [AEOG]"))],
       [{"sonarr:ep:86361"}, set(), set()])
 _hpx.arr_req = _oh
+_so = hunter._short_ova({"hunter x hunter original video animation": 2, "greed island": 3})
+_sst, hunter._season_titles = hunter._season_titles, lambda s: _so
+check("OVA for Original Video Animation", [(hunter._own_title_season(t, {}), hunter._own_title_number(t)) for t in ("Hunter x Hunter OVA - 08 [AKU] [525C22FC]", "[AonE&N!] Hunter X Hunter OVA 2 - 08 [A7978B49]", "Hunter x Hunter - 08 [X]")], [(2, (8, 8)), (None, (2, 8)), (None, (8, 8))])
+hunter._season_titles = _sst
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

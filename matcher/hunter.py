@@ -1400,7 +1400,7 @@ def _title_of_its_own(n):
 
 def _season_entry(ser, sn, known):
     """No mapping list knows Getter Robo's seasons 2 to 4: AniDB has 'Getter Robo G' (39 episodes from May 15, 1975) as an
-    anime of its own. The one TV entry with the show's name, as many episodes as the season and the same first day (a week
+    anime of its own. The one TV entry (or OVA series: 'Hunter x Hunter: Greed Island Final', 14 parts) with the show's name, as many episodes as the season and the same first day (a week
     either way). -> AniDB id or None"""
     eps = [e for e in config.ttl_cached(f"sonarr_eps:{int(ser['id'])}", 600, lambda: http_pool.arr_req(
         "sonarr", "GET", f"/api/v3/episode?seriesId={int(ser['id'])}", timeout=60) or []) if int(e.get("seasonNumber") or 0) == sn]
@@ -1410,7 +1410,7 @@ def _season_entry(ser, sn, known):
     from . import animedb
     day, out = lambda d: calendar.timegm(time.strptime(d[:10], "%Y-%m-%d")) / _DAY, set()
     for x in animedb.longer_titles(_re.sub(r"\s*\(\d{4}\)\s*$", "", ser.get("title") or "")):
-        if x.get("type") == "TV" and x.get("anidb_id") and int(x["anidb_id"]) not in known and int(x.get("episodes") or 0) == len(eps) and abs(int(x.get("year") or 0) - int(first[:4])) <= 1:
+        if (x.get("type") == "TV" or (x.get("type") == "OVA" and len(eps) >= 4)) and x.get("anidb_id") and int(x["anidb_id"]) not in known and int(x.get("episodes") or 0) == len(eps) and abs(int(x.get("year") or 0) - int(first[:4])) <= 1:
             air = (http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(x['anidb_id'])}", timeout=15) or {}).get("AirDate")
             if air and abs(day(air) - day(first)) <= 7:
                 out.add(int(x["anidb_id"]))
@@ -1470,12 +1470,22 @@ def _season_titles(ser):
                     if n:
                         names.setdefault(n, set()).add((sn, first))
             many = len({e[0] for e in entry.values()}) == len(entry)   # two seasons of one entry: its name says neither
-            return {n: next(iter(v))[0] for n, v in names.items()
-                    if many and len(v) == 1 and next(iter(v))[1] == 1 and next(iter(v))[0] != min(entry) and n not in base and _title_of_its_own(n)}
+            return _short_ova({n: next(iter(v))[0] for n, v in names.items()
+                    if many and len(v) == 1 and next(iter(v))[1] == 1 and next(iter(v))[0] != min(entry) and n not in base and _title_of_its_own(n)}, base)
         except Exception as ex:
             print(f"[WARN] Season titles of '{ser.get('title')}': {str(ex)[:100]}")
             return {}
     return config.ttl_cached(f"season_titles:{tvdb}", 86400, _load)
+
+
+def _short_ova(names, base=()):
+    """'Hunter x Hunter: Original Video Animation' is released as 'Hunter x Hunter OVA - 01'. -> names with that too"""
+    out = dict(names)
+    for n, sn in names.items():
+        short = n.replace("original video animation", "ova")
+        if short != n and len(short.split()) >= 3 and short not in base:
+            out.setdefault(short, sn)
+    return out
 
 
 def _own_title_season(t, ser):
@@ -1486,6 +1496,8 @@ def _own_title_season(t, ser):
     flat = _re.sub(r"\[[^\]]*\]", " ", str(t or "")).replace("_", " ")
     if _re.search(r"\bS\d{1,2}(?:E\d+)?\b", flat, _re.I):
         return None   # it gives a season number itself
+    if _re.search(r"\bOVA\s+\d\s+-\s+\d{2}\b", flat, _re.I):
+        return None   # 'Hunter X Hunter OVA 2 - 08': the second OVA series, not the one called 'OVA'
     n = parser.norm_title(_re.sub(r"\([^)]*\)", " ", flat.replace(".", " ")))
     # the longest title counts, and a word that makes it the next anime ends it: 'Greed Island Final' (season 4) was
     # taken for 'Greed Island' (season 3)
