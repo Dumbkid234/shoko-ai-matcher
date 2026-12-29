@@ -83,6 +83,16 @@ def plainly_wrong(r):
     return r.get("same_show") == "no" or bool(r.get("live_action")) or r.get("mark") in ("other show", "date or advert")
 
 
+def remembered(key, aid):
+    """The answer about a poster looked at before, or None"""
+    try:
+        with db.db_conn() as c:
+            r = c.execute("SELECT answer FROM poster_looks WHERE k=?", (f"{RULES}:{aid}:{key}",)).fetchone()
+        return json.loads(r["answer"]) if r else None
+    except Exception:
+        return None
+
+
 def judge(key, cover_url, cand_url, name, aid, part=False):
     """-> the model's answer (remembered per poster and entry), or None when it can't be asked"""
     from . import posters
