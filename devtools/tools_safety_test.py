@@ -755,6 +755,16 @@ check("a regular episode by number and title", [_au.names_regular_episode(n, t, 
 check("no special", [bool(_au._no_episode_reason(*a)) for a in ((0, None, 25, "codex-danganronpa.another.episode", "Danganronpa"), (164, "eng", 25, "BBC.Much.Ado.About.Nothing.2022", "Brynhildr in the Darkness"), (100, "eng", 25, "Afro.Samurai.The.Movie", "Afro Samurai"),
       (0, None, 25, "FutureDiary_CS_D5.ISO", "The Future Diary"), (120, "jpn", 25, "Some Movie", "Show"), (100, "eng", 0, "Movie", "Show"), (24, "jpn", 25, "x", "Show", (1, 10)))], [True, True, False, False, False, False, True])
 check("a cut is no title of its own", _au._is_another_you_have("Afro.Samurai.Resurrection.2009.Director's.Cut.m1080p", None, "Afro Samurai", "The Movie (Director's Cut)", [("Afro Samurai: Resurrection", 100)]), "Afro Samurai: Resurrection")
+_sst, hunter._season_titles = hunter._season_titles, lambda s: {"youjo shachou r": 2}
+_pt = {"title": "Cute Executive Officer", "alt_titles": ["Youjo Shachou"]}
+_pr = lambda t, mb=2700, **k: dict({"title": t, "downloadUrl": "x", "protocol": "usenet", "size": mb * 10**6}, **k)
+_pae = [{"seasonNumber": s_, "episodeNumber": n} for s_ in (1, 2) for n in range(1, 14)]
+_dp = lambda sn, *ts: [r["title"] for r in hunter._direct_packs([_pr(t) for t in ts], {"id": 0, "title": "Cute Executive Officer", "year": 2021}, sn, 13, _pae, _pt, set(), set(), 100)]
+check("packs by the Japanese name", [_dp(1, "[A] Youjo Shachou S01 [1080p]", "[A] Youjo Shachou - 05 [1080p]", "[A] Youjo Shachou 01-13 [1080p]", "[A] Youjo Shachou 01-06 [1080p]", "[A] Youjo Shachou R S01 [1080p]", "[Moozzi2] Youjo Shachou S01", "[A] Youjo Senki S01 [1080p]"),
+      _dp(2, "[A] Youjo Shachou S01 [1080p]", "[A] Youjo Shachou R S01 [1080p]", "[A] Youjo Shachou R Season 1 [1080p]", "[A] Youjo Shachou [Batch]")],
+      [["[A] Youjo Shachou S01 [1080p]", "[A] Youjo Shachou 01-13 [1080p]"], ["[A] Youjo Shachou R Season 1 [1080p]"]])
+hunter._season_titles = _sst
+check("a film with a year before BRRip", hunter._names_other_work("46.00 2013-11-12 Much Ado About Nothing 2012 BRRip XvidHD 720p-NPW", _ado, "Brynhildr in the Darkness", {"much", "ado", "nothing"}), True)
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

@@ -338,7 +338,7 @@ _hp.arr_req = _lost
 hunter.clean_stale_blocked(); _a = list(_calls); _calls.clear()
 check("downloads without a series", _a, ["1?removeFromClient=false&blocklist=true&skipRedownload=true", "2?removeFromClient=true&blocklist=false"])
 hunter.decide_stalled_queue()
-check("lost and still missing", [c for c in _calls if c.startswith(("3", "4"))], ["3?removeFromClient=true&blocklist=true"])
+check("lost and still missing", [c for c in _calls if c.startswith(("3", "4"))], ["3?removeFromClient=true&blocklist=true&skipRedownload=true"])
 _hp.arr_req = _ar; _cf.ANIME_SONARR_URL, _cf.ANIME_RADARR_URL = _url, _rad
 _g13 = [{"id": 100 + n, "seasonNumber": 1, "episodeNumber": n, "hasFile": n == 2} for n in range(1, 51)]
 _gp = lambda *f: [(p[-8:-4], e["episodeNumber"]) for p, e in hunter._numbered_after_title(list(f), ["Golgo 13", "Duke Togo"], _g13)]
