@@ -766,6 +766,8 @@ check("packs by the Japanese name", [_dp(1, "[A] Youjo Shachou S01 [1080p]", "[A
 hunter._season_titles = _sst
 check("a film with a year before BRRip", hunter._names_other_work("46.00 2013-11-12 Much Ado About Nothing 2012 BRRip XvidHD 720p-NPW", _ado, "Brynhildr in the Darkness", {"much", "ado", "nothing"}), True)
 check("raws and Erai-raws", [bool(hunter._RE_RAWS.search(t)) for t in ("[Erai-raws] Youjo Shachou - 01", "[Lilith-Raws] X - 01", "[NanakoRaws].X.R.-.02", "[X] Luck of the Draw - 02", "X (raw) 03")], [False, True, True, False, True])
+check("a film for a short special", [_au.film_for_short_special(*a) for a in (("[Techmod] Ajin Movies 1-3 (BD 1080P)", "The Shinya Nakamura Incident", 25), ("[Techmod] Ajin Movies 1-3 (BD 1080P)", "The Shinya Nakamura Incident", 25, 107), ("[X] Show Movie", "Side Story", 25, 26),
+      ("[X] Show The Movie", "The Movie", 100), ("[X] Ajin OAD - 01", "The Shinya Nakamura Incident", 25), ("[X] Ajin Movie + Shinya Nakamura Incident", "The Shinya Nakamura Incident", 25), ("[X] Show Movie", "Side Story", 0))], [True, True, False, False, False, False, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

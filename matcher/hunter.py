@@ -1846,7 +1846,8 @@ def hunt_sonarr(budget, now, report):
                         and not _carries_later_anime(r["title"], series, int(str(ep.get("airDateUtc") or "0")[:4] or 0))]
             if special and pool:
                 films = audit._your_films()
-                pool = [r for r in pool if not audit._is_another_you_have(r["title"], None, title, ep.get("title") or "", films)]
+                pool = [r for r in pool if not audit._is_another_you_have(r["title"], None, title, ep.get("title") or "", films)
+                        and not audit.film_for_short_special(r["title"], ep.get("title") or "", ep.get("runtime"))]
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
                            key=lambda r: _rank(r, seadex), reverse=True)
             pushed, why, sent_title = None, "nothing found on your indexers", ""
