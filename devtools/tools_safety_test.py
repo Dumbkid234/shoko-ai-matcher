@@ -718,6 +718,12 @@ _srt = lambda ls: "".join(f"{i}\n00:00:{i:02d},000 --> 00:00:{i:02d},900\n{x}\n\
 check("one word and a letter", [audit._title_score(r, [n], {}) >= 0.5 for r, n in (("Level 1 Demon Lord and One Room Hero", "Level E"), ("Level E", "Level E"), ("Level E Complete", "Level E"), ("Wallflower", "The Wallflower"))], [False, True, True, True])
 _ost, hunter._season_titles = hunter._season_titles, lambda s: {"hunter x hunter greed island": 3, "greed island": 3}
 check("the next season's title is longer", [hunter._own_title_season(t, {}) for t in ("Hunter x Hunter: Greed Island  Season 1 [Yellow-Flash]", "Hunter x Hunter: Greed Island Final  Season 1 [Yellow-Flash]", "[X] Greed Island 05 [DVD]")], [3, None, 3])
+_yf = lambda n, v="v2": f"[Yellow-Flash]_Hunter_X_Hunter_-_Greed_Island_-_{n}_[{v}][DVD][1F55358A].mkv"
+_ge = [{"id": 700 + n, "seasonNumber": 3, "episodeNumber": n, "hasFile": n == 2, "monitored": True} for n in range(1, 9)]
+_gf = lambda names: {n: e["id"] for n, e in hunter.own_title_files(names, {}, _ge).items()}
+check("a pack read by its files", [_gf([_yf("01"), _yf("02"), _yf("03"), _yf("OP"), _yf("ED")]), _gf([_yf("01"), "[X] Something Else - 02.mkv"]), _gf([_yf("01"), _yf("01", "v3")]), _gf([_yf("01"), _yf("09")]), _gf([])],
+      [{_yf("01"): 701, _yf("03"): 703}, {}, {}, {}, {}])
+check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
 _tb = [("Mobile Suit Gundam 00 The Movie: -A Wakening of the Trailblazer-", 120.5), ("Afro Samurai: Resurrection", 100.6)]
