@@ -258,6 +258,62 @@ def _refresh_stale_anidb(arr_hint, id_verified, cache=None):
     return did
 
 
+def _whole_of_parts(all_eps, matched, mi):
+    """The mapping names 'Part 1 of 2' but the file is as long as the whole special, which AniDB lists too (Yawara's 92-minute
+    Atlanta special). -> that episode or None"""
+    dur = float((mi or {}).get("duration_min") or 0)
+    if not dur or not matched or not all(re.match(r"part \d+ of \d+$", parser.norm_title(e.get("title"))) for e in matched):
+        return None
+    if dur < 1.75 * sum(float(e.get("duration_min") or 0) for e in matched):
+        return None
+    hit = [e for e in all_eps if e not in matched and abs(float(e.get("duration_min") or 0) - dur) <= 0.05 * dur]
+    return hit[0] if len(hit) == 1 else None
+
+
+def _segments_of_film(eps, mi):
+    dur = float((mi or {}).get("duration_min") or 0)
+    total = sum(float(e.get("duration_min") or 0) for e in eps)
+    return bool(dur and 2 <= len(eps) <= 12 and not any(e.get("has_file") for e in eps) and abs(total - dur) <= 0.1 * dur)
+
+
+def _film_in_stories(s, eps, arr_hint):
+    """An anthology AniDB lists by its stories: 'Neo Tokyo' is Labyrinth, Running Man and Construction Cancellation Order."""
+    return {"series_id": s["series_id"], "series_name": s["name"], "episode_ids": [e["episode_id"] for e in eps],
+            "anidb_id": None, "range_start": None, "range_end": None, "episode_label": " + ".join(f"Episode {e['number']} - {e['title']}" for e in eps),
+            "confidence": 99, "source": "IDs+Arr", "meta_flag": "",
+            "reason": f"Film in {len(eps)} stories on AniDB, together as long as the file, via {arr_hint.get('arr')} (TMDB #{arr_hint.get('tmdb_id')})"}
+
+
+def _special_of_own_entry(arr_hint, day, mi, cache=None):
+    """TheTVDB files other anime as specials of the show ('Magi: Sinbad no Bouken' OVA 2 is Magi S00E15, the 2016 film is
+    Assassination Classroom S00E15) and no mapping lists them. Entries related to the show, from that year, that Shoko doesn't
+    know yet are added; one episode of that very day and length is the file. -> (series, episode) or None"""
+    tvdb, dur = arr_hint.get("tvdb_id"), float((mi or {}).get("duration_min") or 0)
+    if not tvdb or not dur:
+        return None
+    own, cand = [int(a) for a in mappings.MAPPINGS.lookup(tvdb_id=int(tvdb))], []
+    for a in own:
+        cand += [a] + [int(r["anidb"]) for r in (animedb.by_id(anidb_id=a) or {}).get("related") or [] if r.get("anidb")]
+    hits, added = [], 0
+    for a in dict.fromkeys(cand):
+        d = animedb.by_id(anidb_id=a) or {}
+        if int(d.get("year") or 0) != day.year or str(d.get("type") or "").upper() not in ("OVA", "MOVIE", "SPECIAL", "ONA"):
+            continue
+        s = clients.shoko_by_anidb(a, cache=cache)
+        if not s and added < 3:
+            added += 1
+            try:
+                sid, name = clients.shoko_ensure_anidb_series(a, cache=cache)
+                s = {"series_id": sid, "name": name, "anidb_id": a}
+            except Exception as ex:
+                print(f"[WARN] AniDB #{a} could not be added: {str(ex)[:100]}")
+        for e in clients.shoko_list_episodes(s["series_id"], ep_type="Episode", cache=cache) if s else []:
+            dt = parser.parse_date(e.get("air_date"))
+            if dt and abs((dt - day).days) <= 1 and not e.get("has_file") and abs(float(e.get("duration_min") or 0) - dur) <= max(4, 0.15 * dur):
+                hits.append((s, e))
+    return hits[0] if len(hits) == 1 else None
+
+
 def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded=None, mi=None, cache=None):
     if not arr_hint or arr_hint.get("arr_warning"):
         return None, False
@@ -305,6 +361,17 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
                     print(f"[MATCH] {src_lbl} coordinate AniDB #{aid} {etype} {ep_nums} ignored: Sonarr's '{a_t}' ({a_dt}) "
                           f"disagrees with '{matched_shoko[0].get('title')}' ({e_dt}) on title and date")
                     matched_shoko = []
+            if mtype == "movie" and etype == "Episode" and _segments_of_film(all_s_eps, mi):
+                return _film_in_stories(s_obj, all_s_eps, arr_hint), did_imp
+            whole = _whole_of_parts(all_s_eps, matched_shoko, mi)
+            if whole:
+                return {
+                    "series_id": s_obj["series_id"], "series_name": s_obj["name"], "episode_ids": [whole["episode_id"]],
+                    "anidb_id": None, "range_start": None, "range_end": None, "episode_label": f"{whole['type']} {whole['number']} - {whole['title']}",
+                    "confidence": 90 if whole["has_file"] else 99, "source": src_lbl, "meta_flag": "",
+                    "reason": f"All parts in one file: AniDB #{aid} '{whole['title']}' ({src_lbl} names '{matched_shoko[0]['title']}')"
+                              + (". You already have a copy of it: compare the two" if whole["has_file"] else ""),
+                }, did_imp
             if len(matched_shoko) == len(ep_nums) and matched_shoko:
                 e0 = matched_shoko[0]
                 rt_warn = _check_runtime_flag(mi, e0.get("duration_min"))
@@ -338,6 +405,8 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
                 "meta_flag": "wrong_metadata" if rt_warn else "",
                 "reason": f"Exact 1-ep movie match via {arr_hint.get('arr')} (TMDB #{arr_hint.get('tmdb_id')})" + (f" [WARN: {rt_warn}]" if rt_warn else ""),
             }, False
+        if _segments_of_film(all_normal, mi):
+            return _film_in_stories(s, all_normal, arr_hint), False
         return None, False
 
     if len(arr_eps) != 1:
@@ -410,6 +479,11 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
                    and parser.parse_date(e["air_date"]) == target_dt and dur and abs(dur - float(e.get("duration_min") or 0)) <= max(3, 0.1 * dur)]
         if len(unnamed) == 1:
             return mk(*unnamed[0], 92, "Date + length", f"AniDB's unnamed special of the same day ({aep.get('air_date')}) and length ({dur:.0f} min) as '{aep.get('title')}'"), False
+
+    if is_s00 and target_dt:
+        hit = _special_of_own_entry(arr_hint, target_dt, mi, cache)
+        if hit:
+            return mk(*hit, 99, "Auto-Import+Arr", f"'{hit[0]['name']}' is an anime of its own on AniDB: the same day ({aep.get('air_date')}) and length as '{aep.get('title')}'"), True
 
     if not is_s00 and target_dt and aep.get("episode") is not None:
         early_hits = [
