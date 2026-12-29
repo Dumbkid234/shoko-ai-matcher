@@ -432,7 +432,7 @@ def guessed_link(sid):
 
 
 def looks_right(sid, aid, name, cover, cand, part=False):
-    """The eye's opinion on artwork that differs from the entry's cover. -> True, False, or None when it can't look"""
+    """May this artwork, which differs from the entry's cover, be suggested? -> True, False, or None when it can't look"""
     from . import look
     if not aid or not cover:
         return None
@@ -440,7 +440,7 @@ def looks_right(sid, aid, name, cover, cand, part=False):
         r = look.judge(cand["key"], cover, cand.get("preview") or cand.get("url"), name, aid, part)
     except Exception:
         return None
-    return None if r is None else look.passes(r, part, name)
+    return None if r is None else not look.plainly_wrong(r)
 
 
 def unique_alternatives(sid, imgs, ref_w, same_art_keys, extra=()):

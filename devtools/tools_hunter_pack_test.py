@@ -223,6 +223,7 @@ from matcher import look, posterpick
 _a = {"printed": "", "mark": "none", "same_show": "yes", "live_action": False, "who": "main characters", "clear": True, "score": 8}
 check("a look at the poster", [look.passes(dict(_a, **x), p) for x, p in (({}, False), ({"same_show": "no"}, False), ({"mark": "arc or episode"}, False), ({"mark": "season or part"}, False), ({"mark": "season or part"}, True),
     ({"who": "side character"}, False), ({"score": 2}, False), ({"live_action": True}, False), ({"clear": False}, False), ({"mark": "title"}, False))], [True, False, False, False, True, False, False, False, False, True])
+check("not even a suggestion", [look.plainly_wrong(dict(_a, **x)) for x in ({}, {"same_show": "no"}, {"who": "side character", "score": 2}, {"mark": "date or advert"}, {"live_action": True})], [False, True, False, True, True])
 _n = {"sid": 1, "tv": True, "shows": [46260], "seasons": {("tmdb:46260", 1), ("tmdb:46260", 2)}}; _sh = {"sid": 2, "tv": True, "shows": [31910], "seasons": {("tmdb:31910", 1)}}
 _ow = posterpick.owners([_n, _sh]); _pr = lambda c, e, es=(_n, _sh): posterpick.proof(c, {}, e, list(es), _ow, {})
 check("one arc is no proof", [_pr({"listed": ("tmdb:46260", 1), "season": "TMDB season 1"}, _n), bool(_pr({"listed": ("tmdb:31910", 1), "season": "TMDB season 1"}, _sh))], [None, True])

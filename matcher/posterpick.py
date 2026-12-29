@@ -259,8 +259,13 @@ def pick_show(entries, wanted, shown, per_entry=60):
             if good is False:
                 continue
             certain = good is True
-        elif not have and seen_good(c, by[sid], why, left) is False:
-            continue                   # a suggestion is looked at too: beach pictures and other shows' posters waste your time
+        elif not have:                 # a suggestion is looked at too: other shows' posters waste your time
+            e = by[sid]
+            if left.get(sid, LOOKS) <= 0:
+                continue
+            left[sid] = left.get(sid, LOOKS) - 1
+            if posters.looks_right(sid, e.get("aid"), e.get("name") or "", e.get("cover"), c, any(s[1] > 1 for s in e["seasons"])) is False:
+                continue
         item = dict(c, alt=True, certain=certain, why=why, sim=None, text=posters.has_text(c), upload=True, v6=True, available=True)
         if have:
             have["alternatives"].append(item)
