@@ -597,6 +597,38 @@ def names_regular_episode(name, special_title, episodes):
     return sn, no
 
 
+def close_one_file_seasons():
+    """A season of shorts released as one file: '[ASW] Youjo Shachou - S01E01' runs 28 minutes and is all 13 three-minute episodes.
+    Sonarr calls twelve missing and they were searched on every run. When Shoko has every episode of that season from that one
+    file, the rest are taken off the search. -> episodes taken off"""
+    off = 0
+    for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
+        rt = int(s.get("runtime") or 0)
+        for sn in s.get("seasons") or []:
+            st = sn.get("statistics") or {}
+            total, num = int(st.get("totalEpisodeCount") or 0), int(sn.get("seasonNumber") or 0)
+            if num <= 0 or not sn.get("monitored") or not 0 < rt <= 10 or int(st.get("episodeFileCount") or 0) != 1 or total < 4:
+                continue
+            try:
+                eps = [e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}", timeout=60) or [] if int(e["seasonNumber"]) == num]
+                files = [f for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={int(s['id'])}", timeout=60) or [] if int(f.get("seasonNumber") or 0) == num]
+                if len(files) != 1 or _minutes((files[0].get("mediaInfo") or {}).get("runTime")) < 0.6 * rt * total:
+                    continue
+                name = os.path.basename(str(files[0].get("path") or ""))
+                hit = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith?path={urllib.parse.quote(name)}&include=XRefs", timeout=30) or []
+                have = {x.get("AniDB") for f in hit for y in f.get("SeriesIDs") or [] for x in y.get("EpisodeIDs") or []}
+                if len(have) < total:
+                    continue
+                ids = [int(e["id"]) for e in eps if not e.get("hasFile") and e.get("monitored")]
+                if ids:
+                    arrs.monitor(ids, False)
+                    off += len(ids)
+                    print(f"[GUARD] {s.get('title')} S{num:02d}: one file holds all {total} episodes; {len(ids)} no longer searched")
+            except Exception as ex:
+                print(f"[WARN] One-file season {s.get('title')}: {str(ex)[:120]}")
+    return off
+
+
 def remove_proven_copies():
     """A downloaded file that AniDB's hash says is another episode of the show, which has its own file: Ajin's film 'Shougeki'
     held a second 'Satou: Zero'. The planner's AI gave it 88% and it stayed. Hash plus both files are proof enough. -> removed"""
@@ -627,7 +659,19 @@ def remove_proven_copies():
     return done
 
 
-def _no_episode_reason(minutes, languages, listed, release, show, regular=None):
+def film_for_short_special(release, slot_title, listed, minutes=None):
+    """A film where a short special belongs: '[Techmod] Ajin Movies 1-3' was sent for the 25-minute OVA 'The Shinya Nakamura
+    Incident', and its first film (107 minutes) stood there. minutes None: judged by the name alone, before the grab. -> bool"""
+    film = r"\b(?:movies?|films?|gekijou?ban)\b"
+    if not 0 < int(listed or 0) <= 60 or re.search(film, slot_title or "", re.I) or not re.search(film, re.sub(r"[._]", " ", release or ""), re.I):
+        return False
+    words = {w for w in _title_tokens(slot_title or "") if len(w) >= 5}
+    if words and words <= _title_tokens(re.sub(r"[._]", " ", release or "")):
+        return False   # it names the special too: 'Movie + The Shinya Nakamura Incident'
+    return minutes is None or (minutes >= 60 and minutes >= 2.5 * listed)
+
+
+def _no_episode_reason(minutes, languages, listed, release, show, regular=None, slot_title=""):
     """A downloaded special that can't be one: a PC game, or a film three times as long as listed, without Japanese and
     without the show's name in its release (a BBC stage play for a 25-minute OVA), or a regular episode by number and
     title. -> reason or ''"""
@@ -638,6 +682,8 @@ def _no_episode_reason(minutes, languages, listed, release, show, regular=None):
     words, own = _title_tokens(re.sub(r"[._]", " ", str(release or ""))), _title_tokens(show)
     if minutes >= 90 and listed >= 10 and minutes >= 3 * listed and langs and not langs & {"jpn", "ja", "japanese"} and own and not own & words:
         return f"{int(minutes)} minutes without Japanese under another name, the special has {int(listed)}"
+    if slot_title and film_for_short_special(release, slot_title, listed, minutes):
+        return f"it is a film of {int(minutes)} minutes, the special has {int(listed)}"
     return f"it is season {regular[0]} episode {regular[1]} by number and title" if regular else ""
 
 
@@ -672,7 +718,7 @@ def remove_no_specials(days=14):
         release = original if clean and parser.norm_title(clean) == parser.norm_title(h.get("sourceTitle") or "") else dropped or h.get("sourceTitle") or ""
         regular = names_regular_episode(dropped, ep.get("title"), config.ttl_cached(f"sonarr_eps:{int(h['seriesId'])}", 600, lambda: http_pool.arr_req(
             "sonarr", "GET", f"/api/v3/episode?seriesId={int(h['seriesId'])}", timeout=60) or [])) if re.search(r"S\d{1,2}[\s._]?E\d", dropped, re.I) else None
-        why = _no_episode_reason(_minutes(mi.get("runTime")), mi.get("audioLanguages"), int(ep.get("runtime") or 0), release, ser.get("title") or "", regular)
+        why = _no_episode_reason(_minutes(mi.get("runTime")), mi.get("audioLanguages"), int(ep.get("runtime") or 0), release, ser.get("title") or "", regular, ep.get("title") or "")
         if not why or not downloaded_file("sonarr", int(fid)) or users_own_file("sonarr", int(fid)):
             continue
         key, lbl = f"nospecial:sonarr:{fid}", f"S00E{int(ep.get('episodeNumber') or 0):02d} - {ep.get('title')}"
@@ -1113,7 +1159,7 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
             print(f"[WARN] Unmonitor before delete failed ({fid}): {ex}")
     ep_path = f"/api/v3/episodefile/{fid}" if arr_type == "sonarr" else f"/api/v3/moviefile/{fid}"
     try:
-        http_pool.arr_req(arr_type, "DELETE", ep_path, timeout=20)
+        http_pool.arr_req(arr_type, "DELETE", ep_path, timeout=120)   # a big file on the array takes Sonarr over 20 s: 'timed out' left it unblocked and unsearched
     except Exception as ex:
         if "404" not in str(ex) and "does not exist" not in str(ex):
             raise
@@ -1131,7 +1177,7 @@ def delete_arr_bad_file(arr_type, arr_file_id, audit_key=None, trigger_search=Fa
         grab_ids = []
     for gid in grab_ids:
         try:
-            http_pool.arr_req(arr_type, "POST", f"/api/v3/history/failed/{gid}", payload={}, timeout=15)
+            http_pool.arr_req(arr_type, "POST", f"/api/v3/history/failed/{gid}", payload={}, timeout=60)
             bl_cnt += 1
         except Exception as ex:
             print(f"[WARN] Blocklist history/failed/{gid} failed: {ex}")
@@ -3450,7 +3496,7 @@ def auto_guard():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     _close_stale_tasks()
-    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials, remove_proven_copies):
+    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials, remove_proven_copies, close_one_file_seasons):
         try:
             step()
         except Exception as ex:
