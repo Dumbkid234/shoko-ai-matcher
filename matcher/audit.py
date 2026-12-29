@@ -108,6 +108,10 @@ def _anidb_titles(tvdb_id):
                 try:
                     a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(aid)}", timeout=10)
                 except Exception:
+                    # not in Shoko yet: the offline database knows that 'Samurai Harem' is 'Asu no Yoichi!'
+                    from . import animedb
+                    a = animedb.by_id(anidb_id=int(aid)) or {}
+                    names += [a.get("title") or ""] + list(a.get("synonyms") or [])
                     continue
                 names += [t.get("Name") for t in (a.get("Titles") or []) if t.get("Name")] + [a.get("Title") or ""]
         except Exception:
@@ -154,6 +158,13 @@ def _abbrev_of(token, title):
     return any(walk(token, i, 0) for i in range(len(words)))
 
 
+def _group_shorthand(name, titles):
+    """'anihls-yow.e18.1080p.webrip': a group, a dash and the start of the show's first word. It names no other show; taken as
+    one it sent 24 sure Yowamushi Pedal files to the review list. -> bool"""
+    m = re.match(r"^[a-z0-9]{3,12}-([a-z]{3,8})\d{0,3}(?:[._ -]|$)", parser.basename(str(name or "")))
+    return bool(m) and any(w.startswith(m.group(1)) for t in titles if t for w in parser.norm_title(t).split()[:1])
+
+
 def _release_show_title(release_title):
     """The show title a release/file name carries, or '' when it carries none ('23. Paradise', '[WBDP] 10 - Title')."""
     base = parser.basename(str(release_title or ""))
@@ -170,7 +181,7 @@ def release_title_score(release_title, target):
     if not rel_t:
         return None
     names = [target.get("title") or ""] + list(target.get("alt_titles") or [])
-    if any(_abbrev_of(t, n) for t in _title_tokens(rel_t) for n in names if n):
+    if any(_abbrev_of(t, n) for t in _title_tokens(rel_t) for n in names if n) or _group_shorthand(release_title, names):
         return 1.0   # a group's abbreviation of this show ('anihls-wolrai' = Wolf's Rain)
     df = _title_df()
     mine = _title_score(rel_t, names, df)
@@ -387,7 +398,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                     pass
             if diff > 2:
                 blatant.append(f"Release year ({rel_yr}) conflicts with Radarr movie year ({target_year})")
-            elif diff > 1:
+            elif diff > 1 and not _year_of_the_film(target_title, rel_yr):
                 warns.append(f"Release year ({rel_yr}) differs from Radarr movie year ({target_year})")
         elif arr_type == "sonarr" and eps:   # whole packs too: 'Hunter x Hunter 2011 - S03' was queued for the 1999 S03
             ep_dt = parser.parse_date(eps[0].get("air_date")) if len(eps) == 1 else None
@@ -523,6 +534,73 @@ def _tvdb_folded(shoko_ep, shoko_series_name, arr_hint):
     show = {w for w in parser.norm_title(arr_hint.get("title") or "").split()}
     extra = own - show
     return bool(extra) and extra <= set(parser.norm_title(aep.get("title") or "").split())
+
+
+def _year_of_the_film(title, year):
+    """The offline anime database dates a film of this very name to that year ('Neo Tokyo': 1987, TMDB says 1989). -> bool"""
+    try:
+        from . import animedb
+        return any(h.get("year") and int(h["year"]) == int(year) for h in animedb.lookup_title(parser.norm_title(title or ""), limit=12))
+    except Exception:
+        return False
+
+
+def _minutes(run):
+    """'2:00:29' or '24:16' -> minutes"""
+    p = [int(x) for x in re.findall(r"\d+", str(run or ""))]
+    return (p[0] * 60 + p[1] + p[2] / 60 if len(p) == 3 else p[0] + p[1] / 60 if len(p) == 2 else 0.0)
+
+
+def _is_another_you_have(name, minutes, show, slot_title, others):
+    """A download for a special whose own name is another film or special you have, of the same length to the minute: 'A
+    wakening of the Trailblazer' for Gundam 00's recap, 'Afro Samurai Resurrection' for S00E01. others: [(title, minutes)]
+    -> title or None"""
+    words, base = _title_tokens(re.sub(r"[._]", " ", name or "")), _title_tokens(show)
+    mine = _title_tokens(slot_title) - base
+    if not minutes or (mine and mine <= words):
+        return None
+    for t, m in others:
+        own = _title_tokens(t) - base - {"movie", "film"}
+        if m and abs(m - minutes) <= 1 and own and max(map(len, own)) >= 6 and own <= words:
+            return t
+    return None
+
+
+def remove_misnamed_specials(days=30):
+    """Specials of the last month that are really a film in Radarr or another special of the show. Downloads only. -> removed"""
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
+    films, done = None, 0
+    for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
+        if not any(x.get("seasonNumber") == 0 and (x.get("statistics") or {}).get("episodeFileCount") for x in s.get("seasons") or []):
+            continue
+        files = {int(f["id"]): f for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={int(s['id'])}", timeout=60) or [] if f.get("seasonNumber") == 0}
+        fresh = {i for i, f in files.items() if str(f.get("dateAdded") or "") >= since}
+        if not fresh:
+            continue
+        named = {}
+        for h in http_pool.arr_req("sonarr", "GET", f"/api/v3/history/series?seriesId={int(s['id'])}&seasonNumber=0", timeout=60) or []:
+            fid = str((h.get("data") or {}).get("fileId") or "")
+            if h.get("eventType") == "downloadFolderImported" and fid.isdigit():
+                named[int(fid)] = h.get("sourceTitle") or ""
+        if films is None:
+            films = [(m.get("title") or "", _minutes(((m.get("movieFile") or {}).get("mediaInfo") or {}).get("runTime"))) for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=90) or [] if m.get("hasFile")]
+        slots = {int(e["episodeFileId"]): e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}&seasonNumber=0", timeout=60) or [] if e.get("episodeFileId")}
+        length = lambda i: _minutes((files[i].get("mediaInfo") or {}).get("runTime"))
+        for fid in sorted(fresh & set(named) & set(slots)):
+            e = slots[fid]
+            others = films + [(x.get("title") or "", length(i)) for i, x in slots.items() if i != fid and i in files]
+            t = _is_another_you_have(named[fid], length(fid), s.get("title") or "", e.get("title") or "", others)
+            if not t or not downloaded_file("sonarr", fid) or users_own_file("sonarr", fid):
+                continue
+            key, lbl = f"misnamed:sonarr:{fid}", f"S00E{int(e['episodeNumber']):02d} - {e.get('title')}"
+            upsert_arr_audit(key, "post_hash", "sonarr", "blatant", s.get("title") or "", lbl, named[fid], f"It is '{t}', which you already have, not '{e.get('title')}'", arr_file_id=fid)
+            try:
+                delete_arr_bad_file("sonarr", fid, audit_key=key)
+                done += 1
+                print(f"[GUARD] Removed {s.get('title')} {lbl}: it is '{t}' ({named[fid][:80]})")
+            except Exception as ex:
+                print(f"[WARN] Misnamed special #{fid} not removed: {str(ex)[:140]}")
+    return done
 
 
 def _year_of_other_show(rel, title, rel_yr, ser_yr, library=None):
@@ -3243,7 +3321,7 @@ def auto_guard():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     _close_stale_tasks()
-    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports):
+    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials):
         try:
             step()
         except Exception as ex:

@@ -694,6 +694,15 @@ check("one word and a letter", [audit._title_score(r, [n], {}) >= 0.5 for r, n i
 _ost, hunter._season_titles = hunter._season_titles, lambda s: {"hunter x hunter greed island": 3, "greed island": 3}
 check("the next season's title is longer", [hunter._own_title_season(t, {}) for t in ("Hunter x Hunter: Greed Island  Season 1 [Yellow-Flash]", "Hunter x Hunter: Greed Island Final  Season 1 [Yellow-Flash]", "[X] Greed Island 05 [DVD]")], [3, None, 3])
 hunter._season_titles = _ost
+check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
+_tb = [("Mobile Suit Gundam 00 The Movie: -A Wakening of the Trailblazer-", 120.5), ("Afro Samurai: Resurrection", 100.6)]
+check("a special that is another film", [audit._is_another_you_have(n, m, s, t, _tb) is not None for n, m, s, t in (
+    ("Mobile Suit Gundam 00 'A wakening of the Trailblazer' [BDremux 1080p]", 120.5, "Mobile Suit Gundam 00", "Tenshitachi no Kiseki (RECAP)"), ("Afro.Samurai.Resurrection.2009.1080p.BluRay.x264-OFT", 100.5, "Afro Samurai", "The Movie (Director's Cut)"),
+    ("Afro.Samurai.Resurrection.2009.1080p", 100.5, "Afro Samurai", "Afro Samurai: Resurrection"), ("Afro.Samurai.Resurrection.2009.1080p", 60, "Afro Samurai", "The Movie (Director's Cut)"), ("Afro Samurai The Movie Directors Cut", 100.5, "Afro Samurai", "The Movie (Director's Cut)"))], [True, True, False, False, False])
+_nt = [{"duration_min": d, "has_file": False} for d in (15, 15, 20)]
+check("a film in stories", [engine._segments_of_film(_nt, {"duration_min": m}) for m in (52.1, 15, 90)], [True, False, False])
+_ya = [{"number": 1, "title": "TV Special", "duration_min": 92, "has_file": True}, {"number": 2, "title": "Part 1 of 2", "duration_min": 45}, {"number": 3, "title": "Part 2 of 2", "duration_min": 45}]
+check("both parts in one file", [(engine._whole_of_parts(_ya, [_ya[1]], {"duration_min": m}) or {}).get("number") for m in (92.1, 45)], [1, None])
 check("numbers between underscores", [hunter._file_numbers(n) for n in ("[Exiled-Destiny]_Midori_Days_Ep03v2_", "Space Battleship Yamato 2205 E05")], [{3}, {5}])
 check("the text says which language", [_rs.subcheck.english_lines(_srt(x * 10)) for x in (["What are you doing here?", "We have to go with them now.", "Yuri!"], ["O que voce esta fazendo aqui?", "Nos temos que ir com eles agora.", "Para o time!"])], [True, False])
 check("only foreign subtitles", [_rs.subcheck._foreign_subs({"mediaInfo": {"subtitles": s, "audioLanguages": a}}) for s, a in (("por/spa", "por/jpn"), ("por/eng", "jpn"), ("", "jpn"), ("por", "eng/jpn"), ("und", "jpn"))], [True, False, False, False, False])
