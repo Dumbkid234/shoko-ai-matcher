@@ -30,6 +30,20 @@ def _names_special(rel, title):
     return len(w) >= 4 and sum(len(x) for x in w) >= 16 and set(w) <= set(parser.norm_title(re.sub(r"[\[\]()._]", " ", rel or "")).split())
 
 
+def _carries_title(rel, title, show=""):
+    """The release says this episode's whole title ('[Anime Time] Pokemon - 1213 - The Road Most Traveled'): whatever show or
+    number it goes by, it is this episode. Two words of its own at least, not just the show's name. -> bool"""
+    w = set(x for x in parser.norm_title(title or "").split() if not x.isdigit())
+    own = w - set(parser.norm_title(show or "").split())
+    return (len(own) >= 2 and sum(len(x) for x in own) >= 10
+            and w <= set(parser.norm_title(re.sub(r"[\[\]()._]", " ", rel or "")).split()))
+
+
+def _carries_a_part(rel, title, show=""):
+    """_carries_title for a title or one of its halves: "Pikachu's Winter Vacation (Delibird's Dilemma)", 'Act 4 - The Cross-Shaped Wound'. -> bool"""
+    return any(_carries_title(rel, t, show) for t in [title or ""] + re.split(r"[:(/]| - ", title or ""))
+
+
 def _title_tokens(t):
     t = parser.norm_title(t)
     words = [w for w in _RE_TITLE_NOISE.sub(" ", t).split() if len(w) >= 2 or w.isdigit()]
@@ -195,7 +209,7 @@ def release_names_other_show(release_title, target, library=None, episodes=None)
     """Does a release name a different show than the series it was grabbed or imported for?
     target / library entries: {"title", "alt_titles"}. -> (severity, reason): ('blatant'|'warn'|'', text)"""
     mine = release_title_score(release_title, target)
-    if mine is None or mine >= 0.5:
+    if mine is None or mine >= 0.5 or (len(episodes or []) == 1 and _carries_a_part(release_title, episodes[0].get("title"), target.get("title"))):
         return "", ""
     rel_t = _release_show_title(release_title)
     df = _title_df()
@@ -275,10 +289,17 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             said = {int(y) for y in re.findall(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?![\dp])", rel)}
             if hits and years and any(abs(a - b) <= 1 for a in said for b in years):
                 hits = []
+            if hits and (not re.search(r"[a-z]{3}", nt) or (len(eps) == 1 and _carries_a_part(rel, eps[0].get("title"), target_title))):
+                hits = []   # a Japanese name leaves only its number ('100'), and an episode's own title settles it
+            if hits and any(set(nt.split()) <= set(parser.norm_title(n).split()) for n in [target_title] + list((target_ids or {}).get("alt_titles") or [])
+                            + list(_anidb_titles((target_ids or {}).get("tvdb_id")) or []) if n):
+                hits = [h for h in hits if parser.norm_title(h.get("title") or "") == nt]   # 'Yamato' is short for this show, and only a nickname of the other
             if hits and (target_ids or {}).get("tvdb_id"):
                 from . import hunter as _h
                 ser = next((x for x in clients.sonarr_series_list() if int(x.get("tvdbId") or 0) == int(target_ids["tvdb_id"])), None)
-                if ser and _h._own_title_season(rel, ser) in {int(e.get("season") or 0) for e in eps}:
+                flat = f" {parser.norm_title(re.sub(r'[._]', ' ', rel))} "
+                if ser and (_h._own_title_season(rel, ser) in {int(e.get("season") or 0) for e in eps}
+                            or any(n in {int(e.get("season") or 0) for e in eps} and f" {t} " in flat for t, n in _h._season_titles(ser).items())):
                     hits = []
                 elif ser and ser.get("id"):
                     # a season runs for years: 'Pokemon Horizons' (2023) is still right for its 2026 episodes
@@ -356,7 +377,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
         s_rel, e_rel = parsed["season"], parsed["episode"]
         if e_rel is not None and e_arr is not None:
             if s_rel is not None and s_arr is not None:
-                if s_rel == s_arr and e_rel != e_arr and e_rel != abs_arr and not (s_rel == 0 and _names_special(rel, aep.get("title"))):
+                if s_rel == s_arr and e_rel != e_arr and e_rel != abs_arr and not (s_rel == 0 and e_rel == 0) and not (s_rel == 0 and _names_special(rel, aep.get("title"))):
                     blatant.append(f"Release says S{s_rel:02d}E{e_rel:02d} but Sonarr matched S{s_arr:02d}E{e_arr:02d}")
                 elif (s_rel == 0 or s_arr == 0) and s_rel != s_arr and e_rel != 0:   # 'S01E00' is no episode number
                     # Sonarr's own scene mapping says the release's SxxEyy is this slot (TVDB moved Trigun Stampede E12
@@ -418,10 +439,11 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
 
     # 5b. Grabbed for a special, named for a film you have: 'My Hero Academia World Heroes Mission' for S00E01 came back from
     # another indexer the minute the first copy was removed
-    if arr_type == "sonarr" and not blatant and len(eps) == 1 and int(eps[0].get("season") or 0) == 0:
+    if (arr_type == "sonarr" and not blatant and len(eps) == 1 and int(eps[0].get("season") or 0) == 0 and not _carries_a_part(rel, eps[0].get("title"), target_title)):
         try:
             t = _is_another_you_have(rel, None, target_title or "", eps[0].get("title") or "", _your_films())
-            if t:
+            shared = (_title_tokens(eps[0].get("title") or "") & _title_tokens(t or "")) - _title_tokens(target_title or "")
+            if t and not (shared and (parsed["season"], parsed["episode"]) == (0, eps[0].get("episode"))):   # 'S00E05 Endless Waltz 01' is the OVA, not the film
                 blatant.append(f"Release is the film '{t}', which you already have, not '{eps[0].get('title')}'")
         except Exception as fx:
             print(f"[WARN] Film-name check failed: {fx}")
@@ -909,6 +931,83 @@ def _copy_of_special(release, title, minutes, slot, other_minutes, other_slot):
     if want and want <= _title_tokens(re.sub(r"[._]", " ", release or "")):
         return False
     return not slot or abs(minutes - slot) > max(2, 0.25 * slot) or not want
+
+
+def _shape(f):
+    """Width by height of an episode file's picture, 1.33 or 1.78; 0 unknown"""
+    m = re.match(r"(\d+)x(\d+)$", str(((f or {}).get("mediaInfo") or {}).get("resolution") or ""))
+    return int(m[1]) / int(m[2]) if m and int(m[2]) else 0.0
+
+
+def remake_suspects(files, first_year):
+    """Files of an old 4:3 series that are widescreen and of another length than their neighbours: Saint Seiya (1986) S03
+    held ten episodes of the 2024 CG remake, 23:00 each between originals of 23:28, 'Saint Seiya - S03E03 1080p CR WEB'.
+    720x480 and 720x576 say nothing, a DVD stores either shape in them. A season that is widescreen as a whole (InuYasha's
+    Final Act) is no suspect: at least three of its episodes must be 4:3. -> [file]"""
+    if not first_year or first_year > 2002:
+        return []
+    reg = [f for f in files if int(f.get("seasonNumber") or 0) > 0 and _shape(f)]
+    wide = [f for f in reg if _shape(f) >= 1.7]
+    old = [f for f in reg if _shape(f) <= 1.46 and not re.match(r"7[02][04]x(?:480|576)$", str(f["mediaInfo"].get("resolution")))]
+    if len(old) < 8:
+        return []
+    out = []
+    for f in wide:
+        near = sorted(_minutes(x["mediaInfo"].get("runTime")) for x in old if x["seasonNumber"] == f["seasonNumber"])
+        if len(near) >= 3 and abs(_minutes(f["mediaInfo"].get("runTime")) - near[len(near) // 2]) * 60 >= 15:
+            out.append(f)
+    return out
+
+
+def _fills_the_width(path, seconds, frame=None):
+    """No black bars left and right: a 4:3 picture inside a 16:9 file is still the original. -> bool or None"""
+    lit = seen = 0
+    for i in range(1, 9):
+        p = (frame or _frame)(path, seconds * i / 9.0)
+        if not p or _flat(p):
+            continue
+        side = [p[r * 32 + c] for r in range(18) for c in (0, 1, 2, 29, 30, 31)]
+        seen += 1
+        lit += sum(side) / len(side) > 24
+    return None if seen < 4 else lit >= 0.75 * seen
+
+
+def remove_remake_files():
+    """The files remake_suspects names, when a later anime carries the show's whole name, the picture fills the width and
+    AniDB's hash doesn't say it is the old episode. Downloads only, never your own; the episode is searched again. -> removed"""
+    import shutil
+    if not shutil.which("ffmpeg"):
+        return 0
+    done = 0
+    for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
+        year = int(s.get("year") or 0)
+        if not year or year > 2002 or not (s.get("statistics") or {}).get("episodeFileCount"):
+            continue
+        later = [t for t in animedb.longer_titles(parser.norm_title(s.get("title") or "")) if int(t.get("year") or 0) >= max(2008, year + 8) and str(t.get("type") or "").upper() in ("TV", "ONA")]
+        if not later:
+            continue
+        for f in remake_suspects(http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={int(s['id'])}", timeout=60) or [], year):
+            fid = int(f["id"])
+            try:
+                if not downloaded_file("sonarr", fid) or users_own_file("sonarr", fid) or _hash_says(f) or not _fills_the_width(f["path"], _minutes(f["mediaInfo"].get("runTime")) * 60):
+                    continue
+                m = re.search(r"S(\d+)E(\d+)", f.get("relativePath") or "")
+                key, lbl = f"remake:sonarr:{fid}", m.group(0) if m else str(fid)
+                why = f"widescreen, {f['mediaInfo'].get('runTime')} long, among 4:3 episodes of {s['title']} ({year}): a remake's episode ('{later[0]['title']}', {later[0].get('year')})"
+                upsert_arr_audit(key, "post_hash", "sonarr", "blatant", s["title"], lbl, f.get("sceneName") or os.path.basename(f["path"]), why, arr_file_id=fid)
+                delete_arr_bad_file("sonarr", fid, audit_key=key, trigger_search=True)
+                done += 1
+                print(f"[GUARD] Removed {s['title']} {lbl}: {why}")
+            except Exception as ex:
+                print(f"[WARN] Remake check #{fid}: {str(ex)[:140]}")
+    return done
+
+
+def _hash_says(f):
+    """AniDB itself knows this very file: its link is no guess. -> bool"""
+    r = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(os.path.basename(str(f.get('path') or '')), safe='')}", timeout=20)
+    rows = r.get("List", []) if isinstance(r, dict) else (r or [])
+    return bool(rows) and evidence._link_source(int(rows[0]["ID"])) == "anidb_hash"
 
 
 def remove_same_picture(days=14):
@@ -1433,15 +1532,33 @@ def release_season_conflict(rel, eps, series_seasons):
     return f"Release is season {rs} ('{m.group(0)}') but was grabbed for {lbl}; this show has its own season {rs} in Sonarr"
 
 
+def _names_other_special(rel, ep, series_id, specials=None, show=""):
+    """'Attack on Titan S00E01 - Ilse's Notebook' for S00E01 'Since That Day': the number fits, the title is S00E07's. -> its title or None"""
+    try:
+        specials = specials if specials is not None else config.ttl_cached(f"sonarr_s00:{int(series_id)}", 600, lambda: http_pool.arr_req(
+            "sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or [])
+    except Exception:
+        return None
+    hits = [e["title"] for e in specials if int(e.get("episodeNumber") or 0) != int(ep.get("episode") or 0) and e.get("title")
+            and (_carries_title(rel, e["title"], show) or _carries_title(rel, e["title"].split(":")[0], show))]
+    mine = set(parser.norm_title(ep.get("title") or "").split())
+    return hits[0] if hits and not set(parser.norm_title(hits[0].split(":")[0]).split()) <= mine else None
+
+
 def special_by_shared_absolute(rel, eps, series_id):
     """A release numbered N grabbed for a special whose TVDB absolute number is also N, when a regular episode has
     absolute number N too (or the release names its own season, 'Hachimitsu to Clover II - 12'): Sonarr picked the
     special by the shared absolute number, the file is the regular episode. -> reason or ''"""
     if not eps or len(eps) != 1 or int(eps[0].get("season") or 0) != 0 or not series_id:
         return ""
-    if eps[0].get("absolute") is None:
-        return ""
     p = parser.parse_anime_filename(rel or "")
+    if p.get("season") == 0 and not _carries_a_part(rel, eps[0].get("title")):
+        show = next((s.get("title") or "" for s in clients.sonarr_series_list() if int(s.get("id") or 0) == int(series_id)), "") if config.ANIME_SONARR_URL else ""
+        other = _names_other_special(rel, eps[0], series_id, show=show) if show else None
+        if other:
+            return f"The special S00E{int(eps[0].get('episode') or 0):02d} is '{eps[0].get('title')}'; this release is '{other}'"
+    if eps[0].get("absolute") is None or p.get("season") == 0 or re.search(r"[ _-]\d{1,3}\.5(?!\d)", rel or ""):
+        return ""       # 'S00E01' says special, '12.5' lies between two episodes
     n = p.get("episode")
     if n is None or int(n) != int(eps[0]["absolute"]):
         return ""
@@ -1451,7 +1568,8 @@ def special_by_shared_absolute(rel, eps, series_id):
         all_eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}", timeout=30) or []
     except Exception:
         return ""
-    reg = [e for e in all_eps if int(e.get("seasonNumber") or 0) > 0 and (e.get("absoluteEpisodeNumber") == int(n) or int(e.get("episodeNumber") or 0) == int(n))]
+    reg = [e for e in all_eps if int(e.get("seasonNumber") or 0) > 0 and (e.get("absoluteEpisodeNumber") == int(n) or int(e.get("episodeNumber") or 0) == int(n))
+           and (not p.get("season") or int(e.get("seasonNumber") or 0) == int(p["season"]))]    # 'S01E12' of a season of 11 is the special after it
     if not reg:
         return ""
     return (f"Grabbed for special S00E{int(eps[0].get('episode') or 0):02d} only through its absolute number {n}; "
@@ -3623,7 +3741,7 @@ def auto_guard():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     _close_stale_tasks()
-    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials, remove_same_picture, remove_proven_copies, close_one_file_seasons):
+    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials, remove_same_picture, remove_remake_files, remove_proven_copies, close_one_file_seasons):
         try:
             step()
         except Exception as ex:
