@@ -30,6 +30,15 @@ def _names_special(rel, title):
     return len(w) >= 4 and sum(len(x) for x in w) >= 16 and set(w) <= set(parser.norm_title(re.sub(r"[\[\]()._]", " ", rel or "")).split())
 
 
+def _carries_title(rel, title, show=""):
+    """The release says this episode's whole title ('[Anime Time] Pokemon - 1213 - The Road Most Traveled'): whatever show or
+    number it goes by, it is this episode. Two words of its own at least, not just the show's name. -> bool"""
+    w = set(x for x in parser.norm_title(title or "").split() if not x.isdigit())
+    own = w - set(parser.norm_title(show or "").split())
+    return (len(own) >= 2 and sum(len(x) for x in own) >= 10
+            and w <= set(parser.norm_title(re.sub(r"[\[\]()._]", " ", rel or "")).split()))
+
+
 def _title_tokens(t):
     t = parser.norm_title(t)
     words = [w for w in _RE_TITLE_NOISE.sub(" ", t).split() if len(w) >= 2 or w.isdigit()]
@@ -195,7 +204,7 @@ def release_names_other_show(release_title, target, library=None, episodes=None)
     """Does a release name a different show than the series it was grabbed or imported for?
     target / library entries: {"title", "alt_titles"}. -> (severity, reason): ('blatant'|'warn'|'', text)"""
     mine = release_title_score(release_title, target)
-    if mine is None or mine >= 0.5:
+    if mine is None or mine >= 0.5 or (len(episodes or []) == 1 and _carries_title(release_title, episodes[0].get("title"), target.get("title"))):
         return "", ""
     rel_t = _release_show_title(release_title)
     df = _title_df()
@@ -275,10 +284,16 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             said = {int(y) for y in re.findall(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?![\dp])", rel)}
             if hits and years and any(abs(a - b) <= 1 for a in said for b in years):
                 hits = []
+            if hits and (not re.search(r"[a-z]{3}", nt) or (len(eps) == 1 and _carries_title(rel, eps[0].get("title"), target_title))):
+                hits = []   # a Japanese name leaves only its number ('100'), and an episode's own title settles it
+            if hits and any(set(nt.split()) <= set(parser.norm_title(n).split()) for n in [target_title] + list((target_ids or {}).get("alt_titles") or []) if n):
+                hits = [h for h in hits if parser.norm_title(h.get("title") or "") == nt]   # 'Yamato' is short for this show, and only a nickname of the other
             if hits and (target_ids or {}).get("tvdb_id"):
                 from . import hunter as _h
                 ser = next((x for x in clients.sonarr_series_list() if int(x.get("tvdbId") or 0) == int(target_ids["tvdb_id"])), None)
-                if ser and _h._own_title_season(rel, ser) in {int(e.get("season") or 0) for e in eps}:
+                flat = f" {parser.norm_title(re.sub(r'[._]', ' ', rel))} "
+                if ser and (_h._own_title_season(rel, ser) in {int(e.get("season") or 0) for e in eps}
+                            or any(n in {int(e.get("season") or 0) for e in eps} and f" {t} " in flat for t, n in _h._season_titles(ser).items())):
                     hits = []
                 elif ser and ser.get("id"):
                     # a season runs for years: 'Pokemon Horizons' (2023) is still right for its 2026 episodes
@@ -356,7 +371,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
         s_rel, e_rel = parsed["season"], parsed["episode"]
         if e_rel is not None and e_arr is not None:
             if s_rel is not None and s_arr is not None:
-                if s_rel == s_arr and e_rel != e_arr and e_rel != abs_arr and not (s_rel == 0 and _names_special(rel, aep.get("title"))):
+                if s_rel == s_arr and e_rel != e_arr and e_rel != abs_arr and not (s_rel == 0 and e_rel == 0) and not (s_rel == 0 and _names_special(rel, aep.get("title"))):
                     blatant.append(f"Release says S{s_rel:02d}E{e_rel:02d} but Sonarr matched S{s_arr:02d}E{e_arr:02d}")
                 elif (s_rel == 0 or s_arr == 0) and s_rel != s_arr and e_rel != 0:   # 'S01E00' is no episode number
                     # Sonarr's own scene mapping says the release's SxxEyy is this slot (TVDB moved Trigun Stampede E12
@@ -418,7 +433,8 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
 
     # 5b. Grabbed for a special, named for a film you have: 'My Hero Academia World Heroes Mission' for S00E01 came back from
     # another indexer the minute the first copy was removed
-    if arr_type == "sonarr" and not blatant and len(eps) == 1 and int(eps[0].get("season") or 0) == 0:
+    if (arr_type == "sonarr" and not blatant and len(eps) == 1 and int(eps[0].get("season") or 0) == 0 and not _carries_title(rel, eps[0].get("title"), target_title)
+            and (parsed["season"], parsed["episode"]) != (0, eps[0].get("episode"))):
         try:
             t = _is_another_you_have(rel, None, target_title or "", eps[0].get("title") or "", _your_films())
             if t:
@@ -1433,15 +1449,32 @@ def release_season_conflict(rel, eps, series_seasons):
     return f"Release is season {rs} ('{m.group(0)}') but was grabbed for {lbl}; this show has its own season {rs} in Sonarr"
 
 
+def _names_other_special(rel, ep, series_id, specials=None):
+    """'Attack on Titan S00E01 - Ilse's Notebook' for S00E01 'Since That Day': the number fits, the title is S00E07's. -> its title or None"""
+    try:
+        specials = specials if specials is not None else config.ttl_cached(f"sonarr_s00:{int(series_id)}", 600, lambda: http_pool.arr_req(
+            "sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}&seasonNumber=0", timeout=30) or [])
+    except Exception:
+        return None
+    hits = [e["title"] for e in specials if int(e.get("episodeNumber") or 0) != int(ep.get("episode") or 0) and e.get("title")
+            and (_carries_title(rel, e["title"]) or _carries_title(rel, e["title"].split(":")[0]))]
+    mine = set(parser.norm_title(ep.get("title") or "").split())
+    return hits[0] if len(hits) == 1 and not set(parser.norm_title(hits[0].split(":")[0]).split()) <= mine else None
+
+
 def special_by_shared_absolute(rel, eps, series_id):
     """A release numbered N grabbed for a special whose TVDB absolute number is also N, when a regular episode has
     absolute number N too (or the release names its own season, 'Hachimitsu to Clover II - 12'): Sonarr picked the
     special by the shared absolute number, the file is the regular episode. -> reason or ''"""
     if not eps or len(eps) != 1 or int(eps[0].get("season") or 0) != 0 or not series_id:
         return ""
-    if eps[0].get("absolute") is None:
-        return ""
     p = parser.parse_anime_filename(rel or "")
+    if p.get("season") == 0 and not _carries_title(rel, eps[0].get("title")):
+        other = _names_other_special(rel, eps[0], series_id)
+        if other:
+            return f"The special S00E{int(eps[0].get('episode') or 0):02d} is '{eps[0].get('title')}'; this release is '{other}'"
+    if eps[0].get("absolute") is None or p.get("season") == 0 or re.search(r"[ _-]\d{1,3}\.5(?!\d)", rel or ""):
+        return ""       # 'S00E01' says special, '12.5' lies between two episodes
     n = p.get("episode")
     if n is None or int(n) != int(eps[0]["absolute"]):
         return ""
@@ -1451,7 +1484,8 @@ def special_by_shared_absolute(rel, eps, series_id):
         all_eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(series_id)}", timeout=30) or []
     except Exception:
         return ""
-    reg = [e for e in all_eps if int(e.get("seasonNumber") or 0) > 0 and (e.get("absoluteEpisodeNumber") == int(n) or int(e.get("episodeNumber") or 0) == int(n))]
+    reg = [e for e in all_eps if int(e.get("seasonNumber") or 0) > 0 and (e.get("absoluteEpisodeNumber") == int(n) or int(e.get("episodeNumber") or 0) == int(n))
+           and (not p.get("season") or int(e.get("seasonNumber") or 0) == int(p["season"]))]    # 'S01E12' of a season of 11 is the special after it
     if not reg:
         return ""
     return (f"Grabbed for special S00E{int(eps[0].get('episode') or 0):02d} only through its absolute number {n}; "

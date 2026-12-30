@@ -499,6 +499,9 @@ def _match_by_lists(arr_hint, id_verified, filename, mapping_idx, global_unadded
             if len(matched_shoko) == len(ep_nums) and matched_shoko:
                 e0 = matched_shoko[0]
                 rt_warn = _check_runtime_flag(mi, e0.get("duration_min"))
+                want_m, has_m = float(e0.get("duration_min") or 0), float((mi or {}).get("duration_min") or 0)
+                if not rt_warn and etype != "Episode" and want_m >= 10 and has_m and not 0.65 <= has_m / want_m <= 1.45:
+                    rt_warn = f"Runtime {has_m:.0f}m for a special of {want_m:.0f}m"   # 24 minutes as the 15-minute 'Sword Art Offline'
                 flag = "wrong_metadata" if rt_warn else ""
                 ep_dt = parser.parse_date(e0.get("air_date"))
                 target_dt = parser.parse_date(arr_eps[0].get("air_date")) if arr_eps else None
