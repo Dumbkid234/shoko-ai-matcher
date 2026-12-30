@@ -42,6 +42,11 @@ def right_slot(me, eps, twins=()):
     like = [e for e in of_day if any(parser.titles_genuinely_match(e.get("title"), t) for t in me["titles"])]
     if len(like) == 1:
         return like[0]
+    if not of_day:      # a similar title within the week, and no second one: 'Hostility Passing-By / A Fruitless Lunchtime'
+        near = [e for e, d in pool if d and abs((d - day).days) <= 7 and any(parser.titles_agree(_norm(e.get("title")), t) for t in me["titles"])
+                and any(parser.titles_genuinely_match(e.get("title"), t) for t in me["titles"])]
+        if len(near) == 1:
+            return near[0]
     return of_day[0] if len(of_day) == 1 and me["air"][:10] not in twins and not like else None
 
 
