@@ -505,6 +505,30 @@ def _entry_in_the_title(arr_hint, unadded, mi=None, cache=None):
 _RE_SLOT_WARNING = re.compile(r"Release (?:says )?S\d+E\d+ (?:but Sonarr matched|vs Sonarr) S\d+E\d+")
 
 
+def _film_in_a_series(arr_hint, mi, cache=None):
+    """TMDB has each OVA of a series as a film of its own: 'Urusei Yatsura: Catch the Heart' (1989) is episode 9 of AniDB's Urusei
+    Yatsura OVA series. The name after the colon is the episode's whole title, the name before it the series', in the same year and of
+    a fitting length, in one place only. -> (series, episode, why) or None"""
+    title = re.sub(r"\s*\((?:19|20)\d\d\)\s*$", "", arr_hint.get("title") or "")
+    show, _, own = title.partition(":")
+    want, year, dur = parser.norm_title(own), int(arr_hint.get("year") or 0), float((mi or {}).get("duration_min") or 0)
+    head = parser.norm_title(show)
+    if len(want.split()) < 2 or not head or not year or not dur:
+        return None
+    hits = []
+    for x in clients.shoko_search_series(show.strip(), local_only=True, cache=cache)[:12]:
+        if not parser.norm_title(x.get("name") or "").startswith(head):
+            continue
+        for e in clients.shoko_list_episodes(x["series_id"], cache=cache):
+            day, ln = parser.parse_date(e.get("air_date")), float(e.get("duration_min") or 0)
+            if parser.norm_title(e.get("title") or "") == want and day and day.year == year and ln and 0.75 <= dur / ln <= 1.3:
+                hits.append((x, e))
+    if len(hits) != 1 or hits[0][1].get("has_file"):
+        return None
+    x, e = hits[0]
+    return x, e, f"the film '{title}' ({year}) is this episode of '{x['name']}': same title, year and length"
+
+
 def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded=None, mi=None, cache=None):
     """The exact lists, days and titles (_match_by_lists), and for specials and films a second look at the names. The name
     finds what no list has, and overrules a list that points at a differently named episode ('Ajin: Confront' listed as
@@ -525,6 +549,8 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
         return got, imported
     try:
         hit = match_by_name(arr_hint, id_verified, filename, mi, cache, rough=not got)
+        if not hit and movie and not got and not warn:
+            hit = _film_in_a_series(arr_hint, mi, cache)
         if not hit and not movie and not int(eps[0].get("season") or 0) and not warn:
             hit = _own_entry_by_title(arr_hint, mi, cache) or (_entry_in_the_title(arr_hint, global_unadded, mi, cache) if not got else None)
     except Exception as ex:
@@ -1076,6 +1102,22 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
     file_ep_title = file_episode_title(filename)
     title_warned = set()
 
+    def _known_series(sid_):
+        """The AI may name a series a tool told it about without listing its episodes ('episode 6 of series 3648', in its last turn):
+        right, and thrown away as unverified. Its episodes are read then, so the number can be looked up."""
+        if sid_ in valid_series and not any(k[0] == sid_ for k in valid_eps):
+            record_eps(sid_, clients.shoko_list_episodes(sid_, cache=cache))
+        return sid_ in valid_series
+
+    def _with_episodes(found):
+        """The episodes of the first local series a tool found, so no turn is spent asking for them. -> text"""
+        for sid_ in found:
+            if sid_ and int(sid_) in valid_series and not any(k[0] == int(sid_) for k in valid_eps):
+                eps_ = clients.shoko_list_episodes(int(sid_), cache=cache)
+                record_eps(int(sid_), eps_)
+                return f"\nEPISODES OF LOCAL series_id={int(sid_)} ({valid_series[int(sid_)]}), total={len(eps_)}:\n" + "\n".join(_ep_line(e) for e in eps_[:20])
+        return ""
+
     def _wrong_length(sid_, eids_):
         """Together, the episodes the AI chose can't be this file. -> warning or ''"""
         lens = [ep_len.get((sid_, x)) for x in eids_]
@@ -1248,6 +1290,8 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
             if fn == "submit_proposal":
                 p_sid = args.get("series_id")
                 p_eids = [int(x) for x in (args.get("episode_ids") or ([args["episode_id"]] if args.get("episode_id") else [])) if x is not None]
+                if p_sid is not None:
+                    _known_series(int(p_sid))
                 if p_sid is not None and (not p_eids or any((int(p_sid), eid) not in valid_eps for eid in p_eids)):
                     want_nums = [int(x) for x in (args.get("episode_numbers") or p_eids) if str(x).isdigit()]
                     want_t = str(args.get("episode_type") or "Episode").lower()
@@ -1324,7 +1368,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                             m["shoko_series_id"] = s["series_id"]
                         else:
                             valid_anidb[int(aid)] = m.get("title_english") or m.get("title_romaji") or f"AniDB #{aid}"
-                out = json.dumps(res, ensure_ascii=False)
+                out = json.dumps(res, ensure_ascii=False) + _with_episodes([m.get("shoko_series_id") for m in res])
             elif fn == "lookup_anime_db":
                 res = animedb.describe(str(args.get("title") or ""))
                 for h in res.get("entries") or []:
@@ -1335,10 +1379,13 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                             h["shoko_series_id"] = s["series_id"]
                         else:
                             valid_anidb[int(h["anidb_id"])] = h.get("title") or f"AniDB #{h['anidb_id']}"
-                out = json.dumps(res, ensure_ascii=False)
+                out = json.dumps(res, ensure_ascii=False) + _with_episodes([h.get("shoko_series_id") for h in res.get("entries") or []])
             elif fn == "reference_episodes":
                 res = animedb.kitsu_episodes(anidb_id=int(args.get("anidb_id") or 0) or None, ep_min=args.get("ep_min"), ep_max=args.get("ep_max"))
-                out = json.dumps(res, ensure_ascii=False)[:3000]
+                here = clients.shoko_by_anidb(int(args.get("anidb_id") or 0), cache=cache) if args.get("anidb_id") else None
+                if here:
+                    valid_series[here["series_id"]] = here["name"]
+                out = json.dumps(res, ensure_ascii=False)[:3000] + _with_episodes([(here or {}).get("series_id")])
             elif fn == "web_search":
                 res = clients.searxng_search(str(args.get("query") or ""), mapping_idx, cache=cache)
                 for r in res:

@@ -1018,6 +1018,12 @@ _wr = lambda q, sc=0: {"quality": {"quality": {"id": q}}, "customFormatScore": s
 _we = [{"hasFile": True, "episodeFileId": 1}, {"hasFile": True, "episodeFileId": 1}, {"hasFile": True, "episodeFileId": 2}, {"hasFile": False}]
 _wf = {1: (1, 0), 2: (7, 100)}   # an SDTV file (two episodes) and a Blu-ray
 check("a pack over files you have", [hunter._would_replace(_wr(9), _we, _wf, [1, 9, 7]), hunter._would_replace(_wr(7, 50), _we, _wf, [1, 9, 7]), hunter._would_replace(_wr(7, 100), _we, _wf, [1, 9, 7]), hunter._would_replace(_wr(1, -10), _we, _wf, [1, 9, 7])], [1, 1, 2, 0])
+_sf = (clients.shoko_search_series, clients.shoko_list_episodes)
+clients.shoko_search_series = lambda q, **k: [{"series_id": 1, "name": "Urusei Yatsura", "anidb_id": 384}, {"series_id": 2, "name": "Other Show"}]
+clients.shoko_list_episodes = lambda sid, **k: [{"episode_id": 9, "type": "Episode", "number": 9, "title": "Catch The Heart", "air_date": "1989-12-27", "duration_min": 30.0, "has_file": False}]
+_ff = lambda t, y, d: (_en._film_in_a_series({"title": t, "year": y}, {"duration_min": d}) or [0, {}])[1].get("number")
+check("a film that is an OVA episode", [_ff("Urusei Yatsura: Catch the Heart", 1989, 26.4), _ff("Urusei Yatsura: Catch the Heart", 1995, 26.4), _ff("Urusei Yatsura: Catch the Heart", 1989, 90), _ff("Lum: Catch the Heart", 1989, 26.4)], [9, None, None, None])
+clients.shoko_search_series, clients.shoko_list_episodes = _sf
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
