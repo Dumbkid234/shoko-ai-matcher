@@ -3152,10 +3152,13 @@ def _certain_film(rel_title, m, own_names, size):
         return False
     if _re.search(r"\bE\d{2}", core) or _re.search(r"\s-\s*\d{2,3}(?:v\d)?\s*(?:[\[(|/]|$)", core.strip()):
         return False   # an episode ('...Seiran.Three.2019.E041080p...' for the film 'Seiran 1'; '... Gekitotsu - 02 | Legend of ...')
-    front = _re.split(r"(?i)\s*[\[(]|\b\d{3,4}[pix]\d*\b|\b(?:bd|dvd|web|blu)", core.strip(), maxsplit=1)[0]
+    front = _re.split(r"(?i)\b\d{3,4}[pix]\d*\b|\b(?:bd|dvd|web|blu)", core.strip(), maxsplit=1)[0]
     ours = set(_re.findall(r"\d+", names)) | {str(y + d) for y in audit.movie_years(m) for d in (-1, 0, 1)}
     if any(x not in ours for x in _re.findall(r"(?<!\d)\d{3,4}(?!\d)", front)):
         return False   # 'Space.Battleship.Yamato.2199-18-SUB' is not the film of 1977
+    n = _re.search(r"\s(\d{2})(?:v\d)?\s*(?:[\[(]|$)", core.strip())
+    if n and n.group(1) not in ours:
+        return False   # '[EG]Giant Robo ... Stood Still 07(1080p 10bit)'
     last = _re.search(r"\b(\d{1,2}|ii|iii|iv|v|vi)\s*$", str(m.get("title") or ""), _re.I)
     if last:
         n = _ROMAN.get(last.group(1).lower()) or int(last.group(1))
