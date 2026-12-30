@@ -4667,6 +4667,7 @@ def fix_renumbered_packs(dry=False):
     if not config.ANIME_SONARR_URL:
         return []
     q = (http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000", timeout=60) or {}).get("records") or []
+    _watch = lambda ids, on: ids and http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ids, "monitored": on}, timeout=60)
     out = []
     for r in {x.get("downloadId"): x for x in q}.values():
         msgs = " ".join(m for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
@@ -4697,7 +4698,7 @@ def fix_renumbered_packs(dry=False):
             held = [int(eps[k]["id"]) for k in plan.values() if eps[k].get("monitored")]
             try:
                 if moves:
-                    arrs.monitor(held, False)     # the emptied slot is filled below, not searched again
+                    _watch(held, False)     # the emptied slot is filled below, not searched again
                     for n, f in moves:
                         with db.db_conn() as c:   # its link in Shoko was made for the wrong episode
                             p = c.execute("SELECT file_id, source FROM proposals WHERE status='approved' AND rel_path LIKE ?", ("%" + os.path.basename(f["path"]),)).fetchone()
@@ -4720,7 +4721,7 @@ def fix_renumbered_packs(dry=False):
                 config.diag_log("QUEUE_DECIDE", f"'{r['title'][:90]}' counts from 1: " + ", ".join(f"{n[:50]} -> S00E{k:02d}" for n, k in sorted(plan.items())))
             finally:
                 if moves:
-                    arrs.monitor(held, True)
+                    _watch(held, True)
         except Exception as ex:
             print(f"[WARN] Renumbered pack '{str(r.get('title'))[:60]}': {str(ex)[:120]}")
     return out
