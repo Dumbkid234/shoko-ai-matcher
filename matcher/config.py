@@ -17,7 +17,7 @@ if FORCE_IPV4:
 
 VERSION = "11.3.9"
 # Bumped only when file-matching logic changes: pending proposals are then decided again once (not on every release)
-MATCH_LOGIC_VERSION = "11.0.7"
+MATCH_LOGIC_VERSION = VERSION   # every new version judges what still waits once more
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
 SHOKO_KEY = os.environ["SHOKO_API_KEY"]
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
