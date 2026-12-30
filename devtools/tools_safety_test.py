@@ -919,11 +919,16 @@ _dr.arrs.monitor = lambda ids, on: _on.append((ids, on))
 db.set_setting("slots_given_back", "[]")
 check("a slot given up is wanted again, once", (_dr.give_back_slots(), _dr.give_back_slots(), _on), (["Berserk (2016) S01E11"], [], [([91], True)]))
 _dr.http_pool.arr_req, _dr.arrs.monitor = _oa, _om
-check("says it is dubbed", [hunter.says_dubbed(t) for t in ("Pokemon Chronicles 1998 Complete DVD-RIP x264 English Dub", "Pocket Monsters Side Stories Season 1 [Eng Dub]", "Pokemon.Chronicles.S01.Dual.Audio.DVD", "Pokemon Chronicles Pal H264 AC-3", "Show S01 English AI Dub Dual Audio", "Show [English Subbed]")], [True, True, True, False, False, False])
+check("says it is dubbed", [hunter.says_dubbed(t) for t in ("Pokemon Chronicles 1998 Complete DVD-RIP x264 English Dub", "Pocket Monsters Side Stories Season 1 [Eng Dub]", "Pokemon.Chronicles.S01.Dual.Audio.DVD", "Pokemon Chronicles Pal H264 AC-3", "Show S01 English AI Dub Dual Audio", "Show [English Subbed]", "Pokemon S08E09 Vanity affair 1080p JC WEB-DL x264 (AAC 2.0) [Hin+Tel+Tam+Eng]-T0Bi")], [True, True, True, False, False, False, True])
 hunter._ensure_table()
 with db.db_conn() as c:
     c.execute("INSERT OR REPLACE INTO hunt_log (item_key, label, last_hunt, misses) VALUES ('sonarr:fill:1:3','x',1,2)")
 check("a bigger pack after two searches", [hunter._gap_cap("sonarr:fill:1:3"), hunter._gap_cap("sonarr:fill:1:4")], [60, 0])
+_tc = config.ttl_cached
+config.ttl_cached = lambda k, t, f: [{"name": "FR Anime Tier 03", "specifications": [{"name": "Galactic"}, {"name": "TTN"}]}] if k == "sonarr_customformats" else _tc(k, t, f)
+check("penalised for the show's own name", [hunter._penalised_for_its_name({"title": t}, "FR Anime Tier 03") for t in (
+    "[koala] Legend of the Galactic Heroes (1988) Season 3 (055-086) (BD 720p x264 Opus)", "[Galactic] Naruto - 05 [1080p]", "[TTN] Legend of the Galactic Heroes - 05", "Naruto.S01E05.VOSTFR.1080p-TTN")], [True, False, False, False])
+config.ttl_cached = _tc
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

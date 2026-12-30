@@ -2130,10 +2130,24 @@ def _penalised_formats(r, profile_id):
 _LAST_RESORT_PENALTIES = {"av1", "anime lq groups", "obfuscated", "bad dual groups"}   # rather a poor copy than no copy at all (old shows): your call
 
 
+def _penalised_for_its_name(r, name):
+    """A format for a list of groups that hits a word of the show's own title: a French group is called 'Galactic', so
+    every 'Legend of the Galactic Heroes' had -10000 points as a French release. -> bool"""
+    t = _re.sub(r"[._]", " ", r.get("title") or "")
+    try:
+        forms = config.ttl_cached("sonarr_customformats", 3600, lambda: http_pool.arr_req("sonarr", "GET", "/api/v3/customformat", timeout=60) or [])
+        specs = next(f.get("specifications") or [] for f in forms if f.get("name") == name)
+    except Exception:
+        return False
+    hits = {str(s.get("name") or "").lower() for s in specs if len(str(s.get("name") or "")) >= 4 and _re.search(rf"(?<!\w){_re.escape(str(s['name']))}(?!\w)", t, _re.I)}
+    show = " " + _show_name(r.get("title") or "") + " "
+    return bool(hits) and all(f" {parser.norm_title(h)} " in show for h in hits) and _release_group_of(r.get("title")) not in hits
+
+
 def _last_resort_ok(r, profile_id, pack=False):
     """Refused only for penalties you accept when nothing else exists (AV1), plus the usual score/size reasons."""
-    pen = {x.lower() for x in _penalised_formats(r, profile_id)}
-    if not pen or not pen <= _LAST_RESORT_PENALTIES:
+    pen = _penalised_formats(r, profile_id)
+    if not pen or not {x.lower() for x in pen if not _penalised_for_its_name(r, x)} <= _LAST_RESORT_PENALTIES:
         return False
     if int(r.get("size") or 0) < 50e6:
         return False
@@ -2841,7 +2855,7 @@ def says_dubbed(title):
     """The name says there is English audio ('Pokemon Chronicles 1998 Complete DVD-RIP x264 English Dub'), and no fan or AI
     dub. -> bool"""
     t = _re.sub(r"[._]", " ", str(title or ""))
-    return bool(_re.search(r"\beng(?:lish)?[ -]*(?:dub(?:bed)?|audio)\b|\bdual[ -]?audio\b", t, _re.I)) and not _RE_FAKE_DUB.search(str(title or ""))
+    return bool(_re.search(r"\beng(?:lish)?[ -]*(?:dub(?:bed)?|audio)\b|\bdual[ -]?audio\b|\b(?:hin|tel|tam|jpn?|ja|ger|ita|spa|fre)\b[^\])]*[+&,/]\s*eng?\b", t, _re.I)) and not _RE_FAKE_DUB.search(str(title or ""))
 
 
 def _gap_cap(key):
