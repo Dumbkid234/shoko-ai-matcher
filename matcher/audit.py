@@ -770,6 +770,8 @@ def _no_episode_reason(minutes, languages, listed, release, show, regular=None, 
     from . import hunter
     if hunter._RE_GAME.search(str(release or "").strip()):
         return "it is a game"
+    if 0 < minutes <= 3 and listed >= 10 and re.search(r"(?<![a-z])sample(?![a-z])", str(release or ""), re.I):
+        return f"a sample of {minutes:.0f} minute(s)"
     if 0 < listed <= 10 and minutes >= 60:
         return f"{int(minutes)} minutes, the special is a short of {int(listed)}"
     half = re.search(r"\bepisode (\d+)[.,]5\b", str(slot_title or ""), re.I)   # 'Episode 41.5' is not 'Episode 43 - Like I'd Lose'

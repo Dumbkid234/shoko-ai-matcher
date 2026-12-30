@@ -341,6 +341,42 @@ def _same_name(a, b):
     return len(wa & wb) / len(wa | wb)
 
 
+def _show_words(arr_hint):
+    return set().union(*[_name_parts(t)[0] for t in [arr_hint.get("title")] + list(arr_hint.get("alt_titles") or [])[:12]] or [set()])
+
+
+def _only_share_the_show(a, b, arr_hint):
+    """Two titles that both say something of their own and have nothing but the show's name in common. -> bool"""
+    show = _show_words(arr_hint)
+    wa, wb = _name_parts(a, show)[0], _name_parts(b, show)[0]
+    both = parser.norm_title(a), parser.norm_title(b)
+    return bool(len(wa) >= 2 and len(wb) >= 2 and not wa & wb and not any(_WHOLE_WORK.fullmatch(t) for t in both)
+                and not any(x[:5] == y[:5] for x in wa for y in wb if len(x) >= 5 and len(y) >= 5))
+
+
+def _own_entry_by_title(arr_hint, mi, cache=None):
+    """A special whose whole title is an anime of its own: Sonarr's InuYasha S00E05 'InuYasha: Kuroi Tessaiga' is AniDB #7323,
+    one episode of 29 minutes from 2008. The title has to be exact, the entry the only one, a single episode, of that year
+    and length. Added to Shoko when it isn't there. -> (series, episode, why) or None"""
+    aep = arr_hint["episodes"][0]
+    title, dur, day = aep.get("title") or "", float((mi or {}).get("duration_min") or 0), parser.parse_date(aep.get("air_date"))
+    if not dur or not day or len(parser.norm_title(title)) < 8 or parser.norm_title(title) == parser.norm_title(arr_hint.get("title") or ""):
+        return None
+    hits = {int(h["anidb_id"]): h for h in animedb.lookup_title(title) if h.get("anidb_id") and str(h.get("type") or "").upper() in ("SPECIAL", "OVA", "MOVIE", "ONA")
+            and int(h.get("episodes") or 0) == 1 and abs(int(h.get("year") or 0) - day.year) <= 1 and abs(float(h.get("episode_minutes") or 0) - dur) <= max(3.0, 0.15 * dur)}
+    if len(hits) != 1:
+        return None
+    aid = next(iter(hits))
+    s = clients.shoko_by_anidb(aid, cache=cache)
+    if not s:
+        sid, name = clients.shoko_ensure_anidb_series(aid, cache=cache)
+        s = {"series_id": sid, "name": name, "anidb_id": aid}
+    eps = [e for e in clients.shoko_list_episodes(s["series_id"], ep_type="Episode", cache=cache)]
+    if len(eps) != 1 or eps[0].get("has_file"):
+        return None
+    return s, eps[0], f"'{title}' is an anime of its own, AniDB #{aid}: same title, year and length ({dur:.0f} min)"
+
+
 def match_by_name(arr_hint, series, filename, mi=None, cache=None, trust_name=False):
     """What the model was asked for and a careful reader sees at once: a special or film whose title is that of one free
     AniDB episode ('Omnibus 03 Dawn Memories' -> Summer Pockets Movie 3) or of an entry of a single episode ('Hells
@@ -418,6 +454,8 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
         return got, imported
     try:
         hit = match_by_name(arr_hint, id_verified, filename, mi, cache)
+        if not hit and not movie and not int(eps[0].get("season") or 0) and not warn:
+            hit = _own_entry_by_title(arr_hint, mi, cache)
     except Exception as ex:
         print(f"[WARN] Match by name: {str(ex)[:120]}")
         hit = None
@@ -478,6 +516,8 @@ def _match_by_lists(arr_hint, id_verified, filename, mapping_idx, global_unadded
                 e_dt = parser.parse_date(matched_shoko[0].get("air_date"))
                 t_bad = bool(parser.norm_title(a_t) not in ("", "tba", "tbd") and len(matched_shoko) == 1
                              and not parser.titles_agree(parser.norm_title(a_t), matched_shoko[0].get("title") or ""))
+                if not t_bad and etype == "Special" and len(matched_shoko) == 1 and _only_share_the_show(a_t, matched_shoko[0].get("title"), arr_hint):
+                    t_bad = True    # 'InuYasha: Kuroi Tessaiga' and 'InuYasha and Detective Conan Secret Conversation'
                 # no date to compare: a special under another title is no proof ('Shunmuki: First Half' as the film's
                 # special 2 'Cast Event': the list ties every special of the show to the film's by number)
                 d_bad = bool(a_dt and abs((a_dt - e_dt).days) > 14) if e_dt else etype == "Special"
