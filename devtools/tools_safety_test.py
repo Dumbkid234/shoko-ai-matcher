@@ -900,6 +900,11 @@ _lt = _adb.lookup_title
 _adb.lookup_title = lambda t, limit=8: [{"title": "Kidou Senshi Gundam: GQuuuuuuX", "type": "TV", "year": 2025}, {"title": "Kidou Senshi Gundam: GQuuuuuuX - Beginning", "type": "MOVIE", "year": 2025}] if "GQ" in t else [{"title": "Mirai Shounen Conan", "type": "TV", "year": 1978}, {"title": "Mirai Shounen Conan: Kyodaiki Gigant no Fukkatsu", "type": "MOVIE", "year": 1984}]
 check("a film whose name is also the series' synonym", [hunter._is_the_tv_show("[LinRip] Mobile Suit Gundam GQuuuuuuX -Beginning- [BDRip 1080p]", {"year": 2025}), hunter._is_the_tv_show("Future Boy Conan [neo1024] [DVD h264]", {"year": 1979})], [False, True])
 _adb.lookup_title = _lt
+_ya = {"title": "Space Battleship Yamato", "year": 1977, "runtime": 145}
+check("another show's episode is not the film", [hunter._certain_film(t, _ya, ["Space Battleship Yamato"], 5e9) for t in ("Space.Battleship.Yamato.2199-18-SUB.1080p.BluRay.x264.DHD", "Space Battleship Yamato 1977 1080p BluRay x264", "[Yameii] Uchuu Senkan Yamato - 02 | Space Battleship Yamato [1080p]")], [False, True, False])
+_a8 = {"title": "Area 88 Act III: Burning Mirage", "year": 1986, "runtime": 95}
+check("a film by its act", [_mto(t, _a8, [_a8["title"]]) >= 0.9 for t in ("Area 88 - Act 3 - [DVDrip 936x702 X264-10bit ac3]", "Area 88 - Act 2 - [DVDrip]", "[Metal] Area 88 1985 OVA (DVD)")], [True, False, False])
+check("two acts are no film", hunter._film_release_ok("Area 88 - Act 1 & 2 - [DVDrip 936x702 X264]", _a8, [_a8["title"]]), False)
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

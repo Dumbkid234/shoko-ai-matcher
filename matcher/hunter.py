@@ -3150,8 +3150,12 @@ def _certain_film(rel_title, m, own_names, size):
     names = " ".join(own_names)
     if _re.search(r"\b(?:extras|bonus|trailers?|nc(?:op|ed)|soundtrack|ost)\b", core, _re.I) or (_re.search(r"\w\W*\s\+\s*[A-Z]\w{2,}", core) and "+" not in names):
         return False
-    if _re.search(r"\bE\d{2}", core) or _re.search(r"\s-\s*\d{2,3}(?:v\d)?\s*(?:[\[(]|$)", core.strip()):
-        return False   # an episode ('...Seiran.Three.2019.E041080p...' for the film 'Seiran 1')
+    if _re.search(r"\bE\d{2}", core) or _re.search(r"\s-\s*\d{2,3}(?:v\d)?\s*(?:[\[(|/]|$)", core.strip()):
+        return False   # an episode ('...Seiran.Three.2019.E041080p...' for the film 'Seiran 1'; '... Gekitotsu - 02 | Legend of ...')
+    front = _re.split(r"(?i)\s*[\[(]|\b\d{3,4}[pix]\d*\b|\b(?:bd|dvd|web|blu)", core.strip(), maxsplit=1)[0]
+    ours = set(_re.findall(r"\d+", names)) | {str(y + d) for y in audit.movie_years(m) for d in (-1, 0, 1)}
+    if any(x not in ours for x in _re.findall(r"(?<!\d)\d{3,4}(?!\d)", front)):
+        return False   # 'Space.Battleship.Yamato.2199-18-SUB' is not the film of 1977
     last = _re.search(r"\b(\d{1,2}|ii|iii|iv|v|vi)\s*$", str(m.get("title") or ""), _re.I)
     if last:
         n = _ROMAN.get(last.group(1).lower()) or int(last.group(1))
@@ -3245,7 +3249,8 @@ def _movie_title_ok(rel_title, m, names):
     df = audit._title_df()
     rel_tok = audit._title_tokens(_re.sub(r"\[[^\]]*\]", " ", rel_title))
     best = 0.0
-    for n in names:
+    short = _short_title(names[0]) if names else ""   # 'Area 88 - Act 3' is 'Area 88 Act III: Burning Mirage'
+    for n in list(names) + ([short] if _instalments(short) else []):
         nt = audit._title_tokens(n)
         if not nt:
             continue
@@ -3336,6 +3341,8 @@ def _film_release_ok(t, m, own_names):
     names, spaced = " ".join(own_names), _re.sub(r"[._]", " ", t)
     if _RE_CAM.search(spaced) or (_RE_MANY.search(spaced) and not _RE_MANY.search(names)) or _mostly_other_words(t, own_names):
         return False   # filmed in a cinema; the show's shorts, specials or OVAs together; another title
+    if _re.search(r"\b(?:act|part|vol(?:ume)?|chapter)s?\W*\d\s*(?:&(?:amp;|#?38;)?|\+|and|~)\s*\d\b", spaced, _re.I):
+        return False   # 'Area 88 - Act 1 & 2'
     if _RE_FILM_PACK.search(spaced) and not _RE_FILM_PACK.search(names):
         return False
     return not _is_the_tv_show(t, m)
