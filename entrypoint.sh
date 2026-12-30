@@ -105,4 +105,14 @@ fi
 echo "[entrypoint] Starting Shoko AI Matcher..."
 python3 /app/app.py &
 APP_PID=$!
+# a frozen app never exits, so nothing would restart it: ten minutes without an answer end it, and the container's
+# restart policy (--restart=on-failure) starts it again
+(
+  sleep 300; MISSED=0
+  while kill -0 "$APP_PID" 2>/dev/null; do
+    if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${PORT:-8766}/api/jobs', timeout=30)" 2>/dev/null; then MISSED=0; else MISSED=$((MISSED+1)); fi
+    if [ "$MISSED" -ge 10 ]; then echo "[WARN] No answer from the matcher for 10 minutes: ending it so it is started again"; kill -9 "$APP_PID"; exit 0; fi
+    sleep 60
+  done
+) &
 wait "$APP_PID"

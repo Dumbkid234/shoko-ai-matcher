@@ -21,7 +21,7 @@ import urllib.parse
 
 from . import arrs, audit, clients, config, db, http_pool, llm_agent, mappings, ova, parser, telemetry
 
-SEARCH_BUDGET = 120           # Prowlarr searches per run (each one queries every enabled indexer)
+SEARCH_BUDGET = 150           # Prowlarr searches per run (each one queries every enabled indexer)
 MOVIE_SHARE = 0.25            # of them kept for Radarr: with 2,000 episodes missing the shows used all of them every run,
                               # and not one of 119 missing films had ever been searched
 MIN_HOURS_BETWEEN_RUNS = 4
@@ -434,7 +434,7 @@ def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id
             # 'Kimetsu no Yaiba Hashira Geiko Hen - 02' is episode 2 of the Hashira Training TV arc, not the
             # compilation film called 'Hashira Geiko-hen' (S00E15): a numbered episode of the arc the special is named for
             continue
-        if sum(1 for sp in specials if _special_match(t, sp, bool(named), show_title)) != 1:
+        if not _the_only_special(t, ep, specials, bool(named), show_title):
             continue   # names several specials: a pack or ambiguous
         mapped = int(r.get("mappedSeriesId") or 0)
         if mapped and mapped != int(sid):
@@ -615,15 +615,52 @@ def _names_other_work(rel_title, ep, show_title, words):
     return bool(before) and not any(w in own for w in before)
 
 
+def _titled_despite_number(rel_title, ep, show_title, regular=None):
+    """A streaming service numbers a special on: 'That.Time.I.Got.Reincarnated.as.a.Slime.S03E48.Digression.Luminus.Memories' is the
+    special 'Digression: Luminus Memories', 'Scissor.Seven.S01E13.King.of.Chicken.Part.II' the special of that name. Only with the
+    special's whole title, and when no regular episode of that number answers to it. -> bool"""
+    if not audit._carries_title(rel_title, ep.get("title"), show_title):
+        return False
+    p = parser.parse_anime_filename(rel_title)
+    if regular is None:
+        try:
+            sid = int(ep.get("seriesId") or 0)
+            regular = config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or []) if sid else []
+        except Exception:
+            return False
+    e = next((x for x in regular if int(x.get("seasonNumber") or 0) and (x.get("seasonNumber"), x.get("episodeNumber")) == (p.get("season"), p.get("episode"))), None)
+    if e is None:
+        return bool(regular)
+    mine, its = (set(parser.norm_title(x.get("title") or "").split()) for x in (ep, e))
+    return not its <= set(parser.norm_title(_re.sub(r"[._]", " ", rel_title)).split()) and not mine & its - set(parser.norm_title(show_title or "").split()) - {"the", "of", "a", "and", "part", "episode"}
+
+
+def _the_only_special(t, ep, specials, named, show_title):
+    """This special and no other of the show. Titles that differ by a number alone ('Clementine Fugitive Version Episode 1', '2',
+    '3') are told apart by it, or by the release's own S00E44. -> bool"""
+    hits = [sp for sp in specials if _special_match(t, sp, named, show_title)]
+    if len(hits) > 1:
+        m = _re.search(r"\bS00E0*(\d{1,3})\b", t or "", _re.I)
+        flat = _re.sub(r"\bS\d+E\d+\b|\[[^\]]*\]|\b\d{3,4}p\b", " ", t or "", flags=_re.I)
+        nums = lambda sp: {int(x) for x in _re.findall(r"\d+", sp.get("title") or "")}
+        said = {int(x) for x in _re.findall(r"(?<![\d.])\d{1,3}(?![\d.])", flat)}
+        same = len({frozenset(audit._title_tokens(sp.get("title") or "")) for sp in hits}) == 1
+        if same and m:
+            hits = [sp for sp in hits if int(sp.get("episodeNumber") or 0) == int(m.group(1)) and nums(sp) <= said]
+        elif same:
+            hits = [sp for sp in hits if nums(sp) and nums(sp) <= said]
+    return len(hits) == 1 and int(hits[0].get("id") or 0) == int(ep.get("id") or 0)
+
+
 def _special_match(rel_title, ep, named, show_title=""):
     """A special (S00) is released under its own title, not S00Exx: the release must contain that title (2+ words
     beyond the show's name when it also names the show, 3+ and nearly all of them when it doesn't) and not be a
     regular episode."""
     words = _special_words(ep, show_title)
-    if len(words) < 2 or _RE_REGULAR_EP.search(rel_title):
+    if len(words) < 2:
         return False
     p = parser.parse_anime_filename(rel_title)
-    if p.get("episode") is not None and p.get("season") not in (None, 0):
+    if (_RE_REGULAR_EP.search(rel_title) or p.get("episode") is not None and p.get("season") not in (None, 0)) and not _titled_despite_number(rel_title, ep, show_title):
         return False   # 'Cat's Eye S1 - 11' is a regular episode
     if _named_like_an_arc(ep) and not _RE_FILM_WORD.search(_re.sub(r"[._]", " ", rel_title)) and not _RE_S00.search(rel_title):
         return False
@@ -1713,11 +1750,11 @@ def _special_release_ok(t, ep, specials, show_title):
     """Sonarr's mapping of a release onto a special (S00) is trusted only when the release says it is one (S00E10,
     'OVA', 'Special', 'Movie') or names this special by its title: '[Exiled-Destiny].Hell.Girl.Three.Vessels.Ep10'
     is season 3's episode 10, not Hell Girl S00E10. -> bool"""
-    if _RE_REGULAR_EP.search(t or "") and not _RE_S00.search(t or ""):
+    if _RE_REGULAR_EP.search(t or "") and not _RE_S00.search(t or "") and not _titled_despite_number(t, ep, show_title):
         return False
     named = parser.norm_title(show_title) and parser.norm_title(show_title) in parser.norm_title(t)
     return bool(_RE_S00.search(t or "")) or (_special_match(t, ep, bool(named), show_title)
-                                             and sum(1 for sp in specials if _special_match(t, sp, bool(named), show_title)) == 1)
+                                             and _the_only_special(t, ep, specials, bool(named), show_title))
 
 
 def _fit_release(t, series, sn, years=()):
@@ -1791,7 +1828,9 @@ def hunt_sonarr(budget, now, report):
         retry = any(r and r["pushed_at"] and now - int(r["pushed_at"]) < 3 * _DAY for r in logged)   # sent recently yet due again
         # then a show just added, with nothing of it yet (Mermaid Melody, 91 episodes, waited behind 200 never-hunted specials)
         whole = not any(logged) and any(int(e.get("seasonNumber") or 0) > 0 for _, e in by_series[sid]) and len(logged) > 1
-        return not retry, not whole, min(int(r["last_hunt"] or 0) if r else 0 for r in logged)
+        # never looked for comes before looked for: Sonarr lists the newest first, and 98 specials of the oldest shows (Guyver,
+        # Sailor Moon, Dunbine) stood last in every run for two weeks
+        return not retry, not whole, min(int(r["last_hunt"] or 0) if r else -1 for r in logged)
     order = _missing_first(sorted(by_series, key=_turn_of), lambda sid: any(k == "missing" for k, _ in by_series[sid]))
     lib = audit._sonarr_title_library()
     for sid in order:
@@ -1873,7 +1912,7 @@ def hunt_sonarr(budget, now, report):
                 # matches more than one special of the series is a pack or ambiguous: Sonarr must map it itself.
                 show_titles = [title] + [a.get("title") for a in series.get("alternateTitles") or []]
                 by_title = {id(r) for r in usable if _special_match(r["title"], ep, id(r) in mine_ids, title) and not _numbered_elsewhere(r["title"], ep) and not _only_the_show(r["title"], ep, show_titles)
-                            and sum(1 for sp in specials if _special_match(r["title"], sp, id(r) in mine_ids, title)) == 1}
+                            and _the_only_special(r["title"], ep, specials, id(r) in mine_ids, title)}
                 # by numbering (S00E06) only when the release is named for this show itself: '[hchcsen].Mobile.Suit.
                 # Gundam-san.S00E06' is Gundam-san's special 6, not Mobile Suit Gundam's 'The Impression of First Gundam'
                 # never by an absolute number alone: TVDB gives Iron-Blooded Orphans' 83-minute 'Urdr-Hunt' special the

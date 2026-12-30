@@ -147,6 +147,23 @@ def http_bytes(method, url, headers=None, body=None, timeout=60, max_redirects=5
 
 
 _openai_down = {"until": 0.0}
+_llm_turn = threading.Lock()     # the server answers one question at a time: asked two at once, the second one timed out
+
+
+def _llm_alive():
+    try:
+        http_bytes("GET", f"{config.LLM_OPENAI_URL}/health", timeout=10)
+        return True
+    except Exception:
+        return False
+
+
+def _fits(payload):
+    """Does the question fit the fallback model? Ollama cuts what doesn't and answers the rest: a 9,800-token question was
+    judged by its last 4,000. -> bool"""
+    size = len(json.dumps(payload.get("messages") or [], ensure_ascii=False)) + len(json.dumps(payload.get("tools") or [], ensure_ascii=False))
+    o = payload.get("options") or {}
+    return size / 3.5 + int(o.get("num_predict") or 300) <= int(o.get("num_ctx") or 4096)
 
 
 def _openai_chat(payload, timeout):
@@ -207,7 +224,15 @@ def http_json(method, url, headers=None, payload=None, timeout=60):
             and url.rstrip("/").endswith("/api/chat") and url.startswith(config.OLLAMA_URL) and time.time() >= _openai_down["until"]):
         t0 = time.monotonic()
         try:
-            out = _openai_chat(payload, timeout)
+            with _llm_turn:
+                try:
+                    out = _openai_chat(payload, timeout)
+                except Exception as e:
+                    # busy, not gone (a film is being transcoded, another program asks too): once more before a smaller model decides
+                    if str(e).startswith("HTTP 4") or "timed out" not in str(e).lower() or not _llm_alive():
+                        raise
+                    print("[WARN] The AI was too slow to answer; asking once more")
+                    out = _openai_chat(payload, max(timeout, 600))
             telemetry.record_llm(out, (time.monotonic() - t0) * 1000.0, model=config.LLM_OPENAI_MODEL)
             return out
         except Exception as e:
@@ -219,6 +244,9 @@ def http_json(method, url, headers=None, payload=None, timeout=60):
             wait_s = 60 if local else 300
             _openai_down["until"] = time.time() + wait_s
             print(f"[WARN] {config.LLM_OPENAI_URL} unavailable ({str(e)[:120]}); using Ollama for {wait_s} s")
+    if (config.LLM_OPENAI_URL and isinstance(payload, dict) and payload.get("messages") is not None and url.startswith(config.OLLAMA_URL)
+            and url.rstrip("/").endswith("/api/chat") and not _fits(payload)):
+        raise RuntimeError("the AI server is down and the question is too long for the small model: asked again later")
     hdrs = {"Accept": "application/json"}
     if headers:
         hdrs.update(headers)
