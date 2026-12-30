@@ -208,6 +208,8 @@ def _check_runtime_flag(mi, ep_dur_min):
             return f"Runtime {dur}m is {ratio:.1f}x expected {ep_dur_min}m (possible double episode/movie)"
         if ratio < 0.45:
             return f"Runtime {dur}m is much shorter than expected {ep_dur_min}m (possible recap/extra)"
+    if isinstance(dur, (int, float)) and isinstance(ep_dur_min, (int, float)) and 0 < ep_dur_min < 10 and dur >= 2.5 * ep_dur_min and dur - ep_dur_min >= 6:
+        return f"Runtime {dur}m is {dur / ep_dur_min:.1f}x expected {ep_dur_min}m (another, longer episode)"   # IGPX of 23 minutes as its 5-minute forerunner
     return ""
 
 
@@ -664,6 +666,8 @@ def _match_by_lists(arr_hint, id_verified, filename, mapping_idx, global_unadded
                     # the episode of exactly that title is another one of the same series: AniBridge counts Gokujo.'s episodes 5 and 6 the
                     # other way round than TVDB
                     exact = [e for e in all_s_eps if parser.norm_title(e.get("title") or "") == parser.norm_title(a_t)]
+                    if not exact and a_dt and e_dt and a_dt != e_dt:     # "The Wet Bitches' Showdown!!" and 'Wet Bitch Showdown!!', of the same day
+                        exact = [e for e in all_s_eps if parser.parse_date(e.get("air_date")) == a_dt and _same_name(_name_parts(a_t), _name_parts(e.get("title"))) >= 0.3]
                     if len(exact) == 1 and exact[0]["episode_id"] != matched_shoko[0]["episode_id"] and not exact[0]["has_file"]:
                         d_bad_title = True
                 if not t_bad and etype == "Special" and len(matched_shoko) == 1 and _only_share_the_show(a_t, matched_shoko[0].get("title"), arr_hint):
@@ -671,6 +675,9 @@ def _match_by_lists(arr_hint, id_verified, filename, mapping_idx, global_unadded
                 # no date to compare: a special under another title is no proof ('Shunmuki: First Half' as the film's
                 # special 2 'Cast Event': the list ties every special of the show to the film's by number)
                 d_bad = d_bad_title or (bool(a_dt and abs((a_dt - e_dt).days) > 14) if e_dt else etype == "Special")
+                if not t_bad and e_dt and a_dt and abs((a_dt - e_dt).days) > 300 and etype == "Episode" and _WHOLE_WORK.fullmatch(parser.norm_title(matched_shoko[0].get("title") or "")) \
+                        and _check_runtime_flag(mi, matched_shoko[0].get("duration_min")):
+                    t_bad = d_bad = True     # another year and another length, and only 'Part 2' for a title
                 if t_bad and d_bad:
                     print(f"[MATCH] {src_lbl} coordinate AniDB #{aid} {etype} {ep_nums} ignored: Sonarr's '{a_t}' ({a_dt}) "
                           f"disagrees with '{matched_shoko[0].get('title')}' ({e_dt}) on title and date")
