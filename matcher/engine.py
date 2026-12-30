@@ -213,6 +213,13 @@ def _check_runtime_flag(mi, ep_dur_min):
     return ""
 
 
+def _ep_line(e):
+    """An episode as the AI reads it. The length is what tells a special from its 2-minute promos."""
+    d = e.get("duration_min")
+    return (f"{e['episode_id']}|{e['type'][:1]}{e['number']}|{e['title']}|{e['air_date']}|" + (f"{float(d):.0f}min|" if d else "")
+            + ("HAS_FILE" if e.get("has_file") else "EMPTY"))
+
+
 def _short_and_off(mi, listed):
     """A special of a few minutes and a file of another length: My-HiME's 1:25 and 4:16 lay in each other's slots. -> warning or ''"""
     dur, want = float((mi or {}).get("duration_min") or 0), float(listed or 0)
@@ -498,6 +505,30 @@ def _entry_in_the_title(arr_hint, unadded, mi=None, cache=None):
 _RE_SLOT_WARNING = re.compile(r"Release (?:says )?S\d+E\d+ (?:but Sonarr matched|vs Sonarr) S\d+E\d+")
 
 
+def _film_in_a_series(arr_hint, mi, cache=None):
+    """TMDB has each OVA of a series as a film of its own: 'Urusei Yatsura: Catch the Heart' (1989) is episode 9 of AniDB's Urusei
+    Yatsura OVA series. The name after the colon is the episode's whole title, the name before it the series', in the same year and of
+    a fitting length, in one place only. -> (series, episode, why) or None"""
+    title = re.sub(r"\s*\((?:19|20)\d\d\)\s*$", "", arr_hint.get("title") or "")
+    show, _, own = title.partition(":")
+    want, year, dur = parser.norm_title(own), int(arr_hint.get("year") or 0), float((mi or {}).get("duration_min") or 0)
+    head = parser.norm_title(show)
+    if len(want.split()) < 2 or not head or not year or not dur:
+        return None
+    hits = []
+    for x in clients.shoko_search_series(show.strip(), local_only=True, cache=cache)[:12]:
+        if not parser.norm_title(x.get("name") or "").startswith(head):
+            continue
+        for e in clients.shoko_list_episodes(x["series_id"], cache=cache):
+            day, ln = parser.parse_date(e.get("air_date")), float(e.get("duration_min") or 0)
+            if parser.norm_title(e.get("title") or "") == want and day and day.year == year and ln and 0.75 <= dur / ln <= 1.3:
+                hits.append((x, e))
+    if len(hits) != 1 or hits[0][1].get("has_file"):
+        return None
+    x, e = hits[0]
+    return x, e, f"the film '{title}' ({year}) is this episode of '{x['name']}': same title, year and length"
+
+
 def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded=None, mi=None, cache=None):
     """The exact lists, days and titles (_match_by_lists), and for specials and films a second look at the names. The name
     finds what no list has, and overrules a list that points at a differently named episode ('Ajin: Confront' listed as
@@ -518,6 +549,8 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
         return got, imported
     try:
         hit = match_by_name(arr_hint, id_verified, filename, mi, cache, rough=not got)
+        if not hit and movie and not got and not warn:
+            hit = _film_in_a_series(arr_hint, mi, cache)
         if not hit and not movie and not int(eps[0].get("season") or 0) and not warn:
             hit = _own_entry_by_title(arr_hint, mi, cache) or (_entry_in_the_title(arr_hint, global_unadded, mi, cache) if not got else None)
     except Exception as ex:
@@ -1039,7 +1072,10 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
     def record_eps(sid, eps):
         sname = valid_series.get(sid, f"Series#{sid}")
         for e in eps:
+            ep_len[(sid, e["episode_id"])] = e.get("duration_min")
             valid_eps[(sid, e["episode_id"])] = (sname, f"{e['type']} {e['number']} - {e['title']}".strip(" -"), e.get("air_date") or "", e.get("title") or "", bool(e.get("has_file")))
+
+    ep_len = {}
 
     record_series(initial_series)
     record_global(global_unadded)
@@ -1065,6 +1101,30 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         return max(title_overlap(want, sname) or 0, title_overlap(want, ep_t) or 0, title_overlap(want, valid_series.get(sid_) or "") or 0) >= 0.6
     file_ep_title = file_episode_title(filename)
     title_warned = set()
+
+    def _known_series(sid_):
+        """The AI may name a series a tool told it about without listing its episodes ('episode 6 of series 3648', in its last turn):
+        right, and thrown away as unverified. Its episodes are read then, so the number can be looked up."""
+        if sid_ in valid_series and not any(k[0] == sid_ for k in valid_eps):
+            record_eps(sid_, clients.shoko_list_episodes(sid_, cache=cache))
+        return sid_ in valid_series
+
+    def _with_episodes(found):
+        """The episodes of the first local series a tool found, so no turn is spent asking for them. -> text"""
+        for sid_ in found:
+            if sid_ and int(sid_) in valid_series and not any(k[0] == int(sid_) for k in valid_eps):
+                eps_ = clients.shoko_list_episodes(int(sid_), cache=cache)
+                record_eps(int(sid_), eps_)
+                return f"\nEPISODES OF LOCAL series_id={int(sid_)} ({valid_series[int(sid_)]}), total={len(eps_)}:\n" + "\n".join(_ep_line(e) for e in eps_[:20])
+        return ""
+
+    def _wrong_length(sid_, eids_):
+        """Together, the episodes the AI chose can't be this file. -> warning or ''"""
+        lens = [ep_len.get((sid_, x)) for x in eids_]
+        if not lens or not all(lens):
+            return ""
+        return _check_runtime_flag(mi, sum(lens)) or (_short_and_off(mi, lens[0]) if len(lens) == 1 else "")
+    length_warned = set()
     preloaded = []
     for s in initial_series:
         if len(preloaded) >= 3:
@@ -1088,7 +1148,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         else:
             eps_show = eps
         record_eps(sid, eps_show)
-        lines = [f"{e['episode_id']}|{e['type'][:1]}{e['number']}|{e['title']}|{e['air_date']}|{'HAS_FILE' if e.get('has_file') else 'EMPTY'}" for e in eps_show]
+        lines = [_ep_line(e) for e in eps_show]
         preloaded.append(f"SERIES {sid} (AniDB {s.get('anidb_id')}): {s['name']} (total_eps={len(eps)})\n  " + "\n  ".join(lines))
 
     early_note = ""
@@ -1101,6 +1161,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         "STRICT RULES:\n"
         "- For S00: Sonarr S00E04 / S00E52 is TVDB's Specials counter; map to Episode 1 / Other 1 of the matching AniDB special/movie series.\n"
         "- NEVER match a 2023-2026 file to a 1970s-2021 series just because episode numbers match.\n"
+        "- LENGTH: each episode line gives AniDB's length. Compare it with MEDIAINFO duration_min: the right episode is normally within a minute or two. Between two similar titles the one with the file's length is right.\n"
         "- Prefer EMPTY episodes over HAS_FILE (1 file per episode).\n"
         "- A SPECIAL MAY BELONG TO ANOTHER ANIME: TVDB lists some OVAs as specials of a related show. When the file is really an episode of another AniDB entry, that IS the match: import_anidb_series(anidb_id) if needed, then submit that entry's episode. Never answer 'no match' only because it isn't an episode of the show in the folder name.\n"
         "- ORDERING CHECK: Before claiming wrong_metadata on an episode number/date gap, use web_search to check Broadcast vs DVD vs Chronological vs Streaming orderings.\n"
@@ -1153,7 +1214,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                             leps = clients.shoko_list_episodes(local["series_id"], cache=cache)[:30]
                             record_eps(local["series_id"], leps)
                             preloaded.insert(0, f"SERIES {local['series_id']} (AniDB {aid}): {local['name']} (total_eps={len(leps)}, {h.get('episode_minutes')} min each, LENGTH FITS THIS FILE)\n  "
-                                             + "\n  ".join(f"{e['episode_id']}|{e['type'][:1]}{e['number']}|{e['title']}|{e['air_date']}|{'HAS_FILE' if e.get('has_file') else 'EMPTY'}" for e in leps))
+                                             + "\n  ".join(_ep_line(e) for e in leps))
                         else:
                             valid_anidb[int(aid)] = h.get("title") or f"AniDB #{aid}"
     except Exception as ex:
@@ -1229,6 +1290,8 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
             if fn == "submit_proposal":
                 p_sid = args.get("series_id")
                 p_eids = [int(x) for x in (args.get("episode_ids") or ([args["episode_id"]] if args.get("episode_id") else [])) if x is not None]
+                if p_sid is not None:
+                    _known_series(int(p_sid))
                 if p_sid is not None and (not p_eids or any((int(p_sid), eid) not in valid_eps for eid in p_eids)):
                     want_nums = [int(x) for x in (args.get("episode_numbers") or p_eids) if str(x).isdigit()]
                     want_t = str(args.get("episode_type") or "Episode").lower()
@@ -1268,6 +1331,14 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                                       + (f"These known episodes match the title: " + "; ".join(f"series {k[0]} episode_id {k[1]} ({valid_eps[k][0]}: {valid_eps[k][1]})" for k in alt)
                                          if alt else "Search for the episode title (web_search / search_shoko_series) to find the right series; long shows often have later parts as separate AniDB series.")
                                       + " If you have verified it anyway (translated title), submit again.")
+                    elif (p_sid is not None and p_eids and tuple(p_eids) not in length_warned and _wrong_length(int(p_sid), p_eids)):
+                        length_warned.add(tuple(p_eids))
+                        fits = [k for k, d in ep_len.items() if k in valid_eps and d and mi.get("duration_min") and abs(float(d) - float(mi["duration_min"])) <= max(1.0, 0.08 * float(d))]
+                        fits.sort(key=lambda k: (k[0] != int(p_sid), -(title_overlap(file_ep_title or arr_title_chk, valid_eps[k][3]) or 0)))
+                        reject_msg = (f"REJECTED (length check): {_wrong_length(int(p_sid), p_eids)}. "
+                                      + ("Known episodes of this file's length: " + "; ".join(f"series {k[0]} episode_id {k[1]} ({valid_eps[k][0]}: {valid_eps[k][1]}, {float(ep_len[k]):.0f}min)" for k in fits[:5]) + "."
+                                         if fits else "None of the episodes seen so far has this file's length: look at the related series or the specials (list_series_episodes with ep_type='Special').")
+                                      + " A file that holds several episodes needs all their episode_ids. If you have verified it anyway, submit again.")
                     elif p_aid is not None and int(p_aid) in valid_anidb and parser.title_year_conflicts(valid_anidb[int(p_aid)], arr_dt_guard):
                         reject_msg = f"REJECTED: '{valid_anidb[int(p_aid)]}' has a year conflicting with Arr air_date {arr_dt_guard}!"
                     if reject_msg:
@@ -1281,6 +1352,9 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                     # kept an episode whose title shares nothing with the file's: never confident enough to skip review
                     args["confidence"] = min(int(args.get("confidence") or 0), 60)
                     args["reason"] = (str(args.get("reason") or "") + f" [episode title differs from the file's '{file_ep_title}']").strip()
+                if p_sid is not None and p_eids and _wrong_length(int(p_sid), p_eids):
+                    args["confidence"] = min(int(args.get("confidence") or 0), 60)
+                    args["reason"] = (str(args.get("reason") or "") + f" [{_wrong_length(int(p_sid), p_eids)}]").strip()
                 proposal = args
                 messages.append({"role": "tool", "content": "recorded"})
                 break
@@ -1294,7 +1368,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                             m["shoko_series_id"] = s["series_id"]
                         else:
                             valid_anidb[int(aid)] = m.get("title_english") or m.get("title_romaji") or f"AniDB #{aid}"
-                out = json.dumps(res, ensure_ascii=False)
+                out = json.dumps(res, ensure_ascii=False) + _with_episodes([m.get("shoko_series_id") for m in res])
             elif fn == "lookup_anime_db":
                 res = animedb.describe(str(args.get("title") or ""))
                 for h in res.get("entries") or []:
@@ -1305,10 +1379,13 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                             h["shoko_series_id"] = s["series_id"]
                         else:
                             valid_anidb[int(h["anidb_id"])] = h.get("title") or f"AniDB #{h['anidb_id']}"
-                out = json.dumps(res, ensure_ascii=False)
+                out = json.dumps(res, ensure_ascii=False) + _with_episodes([h.get("shoko_series_id") for h in res.get("entries") or []])
             elif fn == "reference_episodes":
                 res = animedb.kitsu_episodes(anidb_id=int(args.get("anidb_id") or 0) or None, ep_min=args.get("ep_min"), ep_max=args.get("ep_max"))
-                out = json.dumps(res, ensure_ascii=False)[:3000]
+                here = clients.shoko_by_anidb(int(args.get("anidb_id") or 0), cache=cache) if args.get("anidb_id") else None
+                if here:
+                    valid_series[here["series_id"]] = here["name"]
+                out = json.dumps(res, ensure_ascii=False)[:3000] + _with_episodes([(here or {}).get("series_id")])
             elif fn == "web_search":
                 res = clients.searxng_search(str(args.get("query") or ""), mapping_idx, cache=cache)
                 for r in res:
@@ -1335,7 +1412,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                     valid_series[new_sid] = new_name
                     new_eps = clients.shoko_list_episodes(new_sid, cache=cache)
                     record_eps(new_sid, new_eps)
-                    compact = [f"{e['episode_id']}|{e['type'][:1]}{e['number']}|{e['title']}|{e['air_date']}|{'HAS_FILE' if e.get('has_file') else 'EMPTY'}" for e in new_eps[:30]]
+                    compact = [_ep_line(e) for e in new_eps[:30]]
                     out = f"ALREADY LOCAL series_id={new_sid} ({new_name}), total_eps={len(new_eps)}:\n" + "\n".join(compact)
                 elif aid not in valid_anidb:
                     out = json.dumps({"error": f"AniDB #{aid} was not returned by any search tool"})
@@ -1350,7 +1427,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                         valid_series[new_sid] = new_name
                         new_eps = clients.shoko_list_episodes(new_sid, cache=cache)
                         record_eps(new_sid, new_eps)
-                        compact = [f"{e['episode_id']}|{e['type'][:1]}{e['number']}|{e['title']}|{e['air_date']}|{'HAS_FILE' if e.get('has_file') else 'EMPTY'}" for e in new_eps[:30]]
+                        compact = [_ep_line(e) for e in new_eps[:30]]
                         out = f"IMPORTED local series_id={new_sid} ({new_name}), total_eps={len(new_eps)}:\n" + "\n".join(compact)
                     except Exception as ex:
                         out = json.dumps({"error": f"Import failed for AniDB #{aid}: {ex}"})
@@ -1366,7 +1443,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                 sid = int(args["series_id"])
                 eps = clients.shoko_list_episodes(sid, search=str(args.get("search") or ""), ep_min=args.get("ep_min"), ep_max=args.get("ep_max"), ep_type=args.get("ep_type"), cache=cache)
                 record_eps(sid, eps)
-                compact = [f"{e['episode_id']}|{e['type'][:1]}{e['number']}|{e['title']}|{e['air_date']}|{'HAS_FILE' if e.get('has_file') else 'EMPTY'}" for e in eps[:25]]
+                compact = [_ep_line(e) for e in eps[:25]]
                 out = f"total={len(eps)} showing={len(compact)}\n" + "\n".join(compact)
             else:
                 out = json.dumps({"error": f"unknown tool {fn}"})
