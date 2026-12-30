@@ -745,7 +745,8 @@ def shoko_list_episodes(series_id, search="", ep_min=None, ep_max=None, ep_type=
         ep_type = "Episode"
     sid = int(series_id)
     def _fetch():
-        params = [("pageSize", 250), ("includeMissing", "true"), ("includeUnaired", "true"), ("includeFiles", "true"), ("includeDataFrom", "AniDB")]
+        # 0 = all: with 250, no episode past the 250th of a long show was ever seen (Naruto Shippuden, Bleach, Dragon Ball Z, Pokemon)
+        params = [("pageSize", 0), ("includeMissing", "true"), ("includeUnaired", "true"), ("includeFiles", "true"), ("includeDataFrom", "AniDB")]
         if search:
             params.append(("search", search))
             params.append(("fuzzy", "true"))
@@ -788,7 +789,7 @@ def shoko_list_anidb_episodes(anidb_id, ep_type=None, cache=None):
         ep_type = "Episode"
     aid = int(anidb_id)
     def _run():
-        params = [("pageSize", 100), ("includeMissing", "true"), ("includeUnaired", "true")]
+        params = [("pageSize", 0), ("includeMissing", "true"), ("includeUnaired", "true")]
         if ep_type:
             params.append(("type", ep_type))
         qs = urllib.parse.urlencode(params)
@@ -853,7 +854,7 @@ class ArrIndex:
                 for s in raw_s:
                     slim = {
                         "id": s.get("id"), "title": s.get("title"), "year": s.get("year"),
-                        "tvdbId": s.get("tvdbId"), "tmdbId": s.get("tmdbId"), "imdbId": s.get("imdbId"),
+                        "tvdbId": s.get("tvdbId"), "tmdbId": s.get("tmdbId"), "imdbId": s.get("imdbId"), "runtime": s.get("runtime"),
                         "alt_titles": [t.get("title") for t in (s.get("alternateTitles") or [])[:5] if t.get("title")],
                     }
                     folder = os.path.basename((s.get("path") or "").rstrip("/\\")).lower()
@@ -877,7 +878,7 @@ class ArrIndex:
                     alts = [m.get("originalTitle")] + [t.get("title") for t in (m.get("alternateTitles") or [])[:5]]
                     slim = {
                         "id": m.get("id"), "title": m.get("title"), "year": m.get("year"),
-                        "tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId"),
+                        "tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId"), "runtime": m.get("runtime"),
                         "alt_titles": [a for a in alts if a and a != m.get("title")],
                         "movieFile": slim_mf,
                     }
@@ -1018,7 +1019,7 @@ class ArrIndex:
             return {
                 "arr": "radarr", "media_type": "movie", "title": m.get("title"),
                 "alt_titles": m.get("alt_titles") or [],
-                "year": m.get("year"), "tmdb_id": m.get("tmdbId"), "imdb_id": m.get("imdbId"),
+                "year": m.get("year"), "tmdb_id": m.get("tmdbId"), "imdb_id": m.get("imdbId"), "runtime": m.get("runtime"),
                 "arr_file_id": mf_id,
                 "original_file_path": orig_path or None, "scene_name": scene_name or None,
                 "torrent_name": torrent_name or None, "release_group": rel_group or None,
@@ -1137,7 +1138,10 @@ class ArrIndex:
         return {
             "arr": "sonarr", "media_type": "show", "sonarr_series_id": sid,
             "title": series.get("title"), "alt_titles": series.get("alt_titles") or [],
-            "year": series.get("year"),
+            "year": series.get("year"), "runtime": series.get("runtime"),
+            # other specials of the very same day: then the day alone doesn't say which one it is
+            "same_day": sum(1 for x in cache_entry["all_eps"] if x.get("seasonNumber") == 0 and x.get("airDate") and matched_eps and x.get("airDate") == matched_eps[0].get("airDate")) - 1
+                        if matched_eps and matched_eps[0].get("seasonNumber") == 0 else None,
             "tvdb_id": series.get("tvdbId") or path_ids.get("tvdb_id"),
             "tmdb_id": series.get("tmdbId") or path_ids.get("tmdb_id"),
             "imdb_id": series.get("imdbId") or path_ids.get("imdb_id"),
