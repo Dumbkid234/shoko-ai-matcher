@@ -2642,10 +2642,42 @@ def restore_profiles():
     return not left
 
 
-def _helper_profile(base_id):
+def restore_film_profiles():
+    """The same for films. -> all back"""
+    left = json.loads(db.get_setting("film_profile_restore", "{}") or "{}")
+    for mid, pid in list(left.items()):
+        http_pool.arr_req("radarr", "PUT", "/api/v3/movie/editor", payload={"movieIds": [int(mid)], "qualityProfileId": int(pid)}, timeout=60)
+        if int((http_pool.arr_req("radarr", "GET", f"/api/v3/movie/{int(mid)}", timeout=30) or {}).get("qualityProfileId") or 0) == int(pid):
+            left.pop(mid)
+            db.set_setting("film_profile_restore", json.dumps(left))
+    return not left
+
+
+def _film_any_version(m, refused):
+    """A missing film whose checked releases Radarr refused for your minimum score alone ('Urusei Yatsura OVA 09 ~ Catch the
+    Heart', score 0): sent once more while the film is on the helper profile, then back on its own. Penalised formats stay
+    out there too. refused: [(release as sent, [reasons], its own name)]. -> the name sent or None"""
+    ok = [(r, own) for r, rej, own in refused if rej and all((_RE_CF_MIN.search(x or "") and int(_RE_CF_MIN.search(x).group(1)) >= 0) or _re.search(r"not wanted in profile", x or "", _re.I) for x in rej)]
+    if not ok or config.HUNT_DRY_RUN or not restore_film_profiles():
+        return None
+    mine, helper = int(m["qualityProfileId"]), _helper_profile(m["qualityProfileId"], "radarr")
+    if mine == helper:
+        return None
+    db.set_setting("film_profile_restore", json.dumps({str(int(m["id"])): mine}))
+    try:
+        http_pool.arr_req("radarr", "PUT", "/api/v3/movie/editor", payload={"movieIds": [int(m["id"])], "qualityProfileId": helper}, timeout=60)
+        for r, own in ok[:PUSH_TRIES]:
+            if _push("radarr", r, {"tmdbId": m.get("tmdbId"), "imdbId": m.get("imdbId")})[0]:
+                return arrs.pushed_as(r["title"], own)
+    finally:
+        restore_film_profiles()
+    return None
+
+
+def _helper_profile(base_id, arr="sonarr"):
     """The Sonarr quality profile the direct route sends through: your own with its minimum score at 0 and every quality
     allowed. Penalised formats (raws, AV1) keep their negative scores, so they stay out. Made once. -> id"""
-    all_p = http_pool.arr_req("sonarr", "GET", "/api/v3/qualityprofile", timeout=30) or []
+    all_p = http_pool.arr_req(arr, "GET", "/api/v3/qualityprofile", timeout=30) or []
     hit = next((p for p in all_p if p.get("name") == HELPER_PROFILE), None)
     if hit:
         return int(hit["id"])
@@ -2656,7 +2688,7 @@ def _helper_profile(base_id):
         q["allowed"] = True
         for x in q.get("items") or []:
             x["allowed"] = True
-    return int((http_pool.arr_req("sonarr", "POST", "/api/v3/qualityprofile", payload=p, timeout=30) or {})["id"])
+    return int((http_pool.arr_req(arr, "POST", "/api/v3/qualityprofile", payload=p, timeout=30) or {})["id"])
 
 
 DIRECT_ROUNDS = 4
@@ -3516,7 +3548,7 @@ def hunt_radarr(budget, now, report):
         cands = full or cands
         cands.sort(key=lambda r: (not _re.search(r"\bAV1\b", r["title"], _re.I),) + _rank(r, seadex), reverse=True)   # AV1 only when nothing else
         certain = [r["title"] for r in cands if r.get("_score", 0) >= 0.9 and _certain_film(r["title"], m, own_names, r.get("size"))]
-        pushed, why, tries, fallback = None, "nothing found on your indexers", 0, []
+        pushed, why, tries, fallback, refused = None, "nothing found on your indexers", 0, [], []
         for r in cands:
             if tries >= PUSH_TRIES + (4 if fallback and len(fallback) == tries else 0):
                 break
@@ -3540,6 +3572,7 @@ def hunt_radarr(budget, now, report):
                 why = "sent to Radarr" + (" (dry run)" if config.HUNT_DRY_RUN else "")
                 break
             why = "Radarr rejected: " + "; ".join(rej)[:200]
+            refused.append((send, rej, r["title"]))
             fs = _fallback_score(rej, res)
             if fs is not None:
                 fallback.append((fs, _rank(r, seadex), send, r, res))
@@ -3564,6 +3597,13 @@ def hunt_radarr(budget, now, report):
             if got:
                 pushed = got[0]
                 why = f"next best: nothing reaches your minimum score; this release scores {got[1]}. Radarr upgrades it when a better one appears"
+        if (not pushed and refused and kind == "missing" and added_old and db.get_setting("hunt_fallback", "true").lower() == "true"
+                and not _language_gated("radarr", m.get("qualityProfileId"))):
+            try:
+                pushed = _film_any_version(m, refused)
+                why = "any version: nothing reaches your minimum score. Radarr upgrades it when a better one appears" if pushed else why
+            except Exception as ex:
+                why += f" | any version failed: {telemetry.redact(ex)[:80]}"
         if cands and not tries and not pushed:
             why = f"{len(cands)} release(s) found, but Radarr maps none of them to this movie"
         if config.HUNT_DRY_RUN and not pushed:

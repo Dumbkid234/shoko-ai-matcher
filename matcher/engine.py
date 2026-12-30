@@ -444,6 +444,28 @@ def match_by_name(arr_hint, series, filename, mi=None, cache=None, trust_name=Fa
     return s, e, f"'{e['title']}' of '{s.get('name')}' by name ({score:.0%})" + (f", length ({dur:.0f} min)" if long_ok else "") + (f", day ({aep.get('air_date')})" if day_ok else "")
 
 
+def _entry_in_the_title(arr_hint, unadded, mi=None, cache=None):
+    """A special TVDB lists under one show and AniDB as an episode of another: Genshiken S00E12 'More Otaku no Video 1985' is
+    the second episode of 'Otaku no Video', an entry Shoko didn't have. The one entry whose whole name (three words or
+    more) stands in the title is added, and its episode of exactly that title taken. -> (series, episode, why) or None"""
+    aep = arr_hint["episodes"][0]
+    want, show = parser.norm_title(aep.get("title") or ""), parser.norm_title(arr_hint.get("title") or "")
+    named = {}
+    for g in unadded or []:
+        t = parser.norm_title(g.get("title") or "")
+        if g.get("anidb_id") and len(t.split()) >= 3 and len(t) >= 10 and f" {t} " in f" {want} " and t != want and t not in show and show not in t:
+            named[int(g["anidb_id"])] = g
+    if len(named) != 1:
+        return None
+    aid, g = next(iter(named.items()))
+    sid, name = clients.shoko_ensure_anidb_series(aid, cache=cache)
+    hits = [e for e in clients.shoko_list_episodes(sid, cache=cache) if parser.norm_title(e.get("title") or "") == want and not e.get("has_file")]
+    dur, listed = float((mi or {}).get("duration_min") or 0), float((hits[0].get("duration_min") if hits else 0) or 0)
+    if len(hits) != 1 or (dur and listed and abs(dur - listed) > max(3.0, 0.15 * listed)):
+        return None
+    return {"series_id": sid, "name": name}, hits[0], f"'{hits[0]['title']}' is an episode of '{name}' (AniDB #{aid})"
+
+
 _RE_SLOT_WARNING = re.compile(r"Release (?:says )?S\d+E\d+ (?:but Sonarr matched|vs Sonarr) S\d+E\d+")
 
 
@@ -464,7 +486,7 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
     try:
         hit = match_by_name(arr_hint, id_verified, filename, mi, cache)
         if not hit and not movie and not int(eps[0].get("season") or 0) and not warn:
-            hit = _own_entry_by_title(arr_hint, mi, cache)
+            hit = _own_entry_by_title(arr_hint, mi, cache) or (_entry_in_the_title(arr_hint, global_unadded, mi, cache) if not got else None)
     except Exception as ex:
         print(f"[WARN] Match by name: {str(ex)[:120]}")
         hit = None
@@ -939,6 +961,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         "- For S00: Sonarr S00E04 / S00E52 is TVDB's Specials counter; map to Episode 1 / Other 1 of the matching AniDB special/movie series.\n"
         "- NEVER match a 2023-2026 file to a 1970s-2021 series just because episode numbers match.\n"
         "- Prefer EMPTY episodes over HAS_FILE (1 file per episode).\n"
+        "- A SPECIAL MAY BELONG TO ANOTHER ANIME: TVDB lists some OVAs as specials of a related show. When the file is really an episode of another AniDB entry, that IS the match: import_anidb_series(anidb_id) if needed, then submit that entry's episode. Never answer 'no match' only because it isn't an episode of the show in the folder name.\n"
         "- ORDERING CHECK: Before claiming wrong_metadata on an episode number/date gap, use web_search to check Broadcast vs DVD vs Chronological vs Streaming orderings.\n"
         "- PRE-IMPORT / TORRENT CHECK: If arr_warning is set or original_file_path/torrent_name contradicts Sonarr/Radarr, match what the file ACTUALLY is and set metadata_flag='wrong_metadata'.\n"
         "- NEVER invent IDs; ONLY pass series_id, episode_ids (FIRST number before '|'), or anidb_id returned by tools or prompts."

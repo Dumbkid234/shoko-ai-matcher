@@ -200,6 +200,8 @@ def queue_watcher_loop():
                 from . import hunter, ova, rawswap, seadex_upgrade, subcheck
 
                 def _profiles_back():   # a show left on the helper profile by a restart; never while a hunt is sending
+                    if db.get_setting("film_profile_restore", "{}") not in ("", "{}") and not jobs.is_pending_or_running("hunt"):
+                        hunter.restore_film_profiles()
                     if db.get_setting("profile_restore", "{}") not in ("", "{}") and not jobs.is_pending_or_running("hunt"):
                         hunter.restore_profiles()
                 # each step on its own: one that keeps failing (Radarr down, one odd queue entry) used to stop every
