@@ -12,6 +12,7 @@ Indexer API limits are respected with a search budget per run and a growing cool
 """
 import calendar
 import difflib
+import contextlib
 import json
 import os
 import shutil
@@ -2698,6 +2699,44 @@ def _direct_picks(res, ser, missing, all_eps, tgt, failed, used):
     return {i: r for i, (_, r) in best.items()}
 
 
+def _telling_title(e, all_eps):
+    """The episode's title, normalised, when it can only be this one: two words or more, no 'Episode 12', no other
+    episode's. -> str or ''"""
+    t = parser.norm_title(e.get("title") or "")
+    if len(t.split()) < 2 or len(t) < 9 or _re.match(r"(?:episode|part|chapter|tba|movie|special)\b", t):
+        return ""
+    return "" if sum(1 for x in all_eps if parser.norm_title(x.get("title") or "") == t) > 1 else t
+
+
+def _by_episode_title(res, ser, missing, all_eps, tgt, failed, used):
+    """Releases that carry the show's name and the missing episode's own title: 'Pokemon S08E09 Vanity affair 1080p' among
+    1,400 episodes, where a search for the show's name lists only some. A season and number in the name must be this
+    episode's. -> {episode id: release}"""
+    names = [f" {n} " for n in {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [tgt.get("title")] + list(tgt.get("alt_titles") or [])} if len(n) >= 4]
+    want = {i: t for i, t in ((i, _telling_title(e, all_eps)) for i, e in missing.items()) if t}
+    best = {}
+    for r in res:
+        t = r.get("title") or ""
+        if not (r.get("downloadUrl") or r.get("magnetUrl")) or t in failed or _norm_rel(t) in used or _RE_RAWS.search(t) or _re.search(r"\bAV1\b", t, _re.I):
+            continue
+        if any("crc:" + m.upper() in used for m in _RE_CRC.findall(t)) or _RE_SUBS_ONLY.search(t) or _foreign_only(t) or not _alive(r) or _episode_range(t):
+            continue
+        flat = f" {parser.norm_title(_re.sub(r'[._]', ' ', t))} "
+        if int(r.get("size") or 0) < 40e6 or not any(n in flat for n in names):
+            continue
+        hits = [i for i, x in want.items() if f" {x} " in flat]
+        if len(hits) != 1 or _too_heavy(r, ser, 1):
+            continue
+        e = missing[hits[0]]
+        tag = _re.search(r"\bS(\d{1,2})[ ._]?E(\d{1,4})\b|(?<!\d)(\d{1,2})x(\d{2,3})(?!\d)", t, _re.I)
+        if tag and (int(tag.group(1) or tag.group(3)), int(tag.group(2) or tag.group(4))) != (int(e["seasonNumber"]), int(e["episodeNumber"])):
+            continue
+        rank = (r.get("protocol") == "usenet" or int(r.get("seeders") or 0) >= 3, bool(tag), int((_re.search(r"\b(\d{3,4})p\b", t) or [0, 0])[1]), int(r.get("size") or 0))
+        if hits[0] not in best or rank > best[hits[0]][0]:
+            best[hits[0]] = (rank, r)
+    return {i: r for i, (_, r) in best.items()}
+
+
 def _direct_packs(res, ser, sn, size_sn, all_eps, tgt, failed, used, gb):
     """Packs of this season out of Prowlarr's own results, best first: '[Tsundere] Asu no Yoichi! S01 [DVDRip ...]' for Samurai
     Harem. The name is exactly the show's (or the season's own) and the numbers, if any, are the whole season. -> [release]"""
@@ -2770,9 +2809,10 @@ def direct_fill(now, report):
         ser, missing, key = series[sid], shows[sid], f"sonarr:direct:{sid}"
         if left <= 0 or done >= DIRECT_SHOWS:
             break
-        if not _due(key, now, missing=True) or _language_gated("sonarr", ser.get("qualityProfileId")):
+        if not _due(key, now, missing=True):
             continue
         done += 1
+        gated = _language_gated("sonarr", ser.get("qualityProfileId"))   # a dub-only show: only what says it is dubbed
         ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or ser
         title, all_eps = ser.get("title") or "", http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or []
         tgt = {"title": title, "alt_titles": [a.get("title") for a in ser.get("alternateTitles") or []] + _main_titles(tvdb_id=ser.get("tvdbId")), "tvdb_id": ser.get("tvdbId")}
@@ -2794,13 +2834,23 @@ def direct_fill(now, report):
             for g in sorted(groups, key=lambda g: -groups[g])[:3]:
                 for r in _prowlarr_search(f"{g} {title2}"):
                     res.setdefault(r.get("title") or "", r)
+            if len(missing) <= 15:      # a few gaps in a long show: each by its own title
+                for e in sorted(missing.values(), key=lambda e: _last_hunt(f"sonarr:ep:{e['id']}"))[:8]:
+                    if _telling_title(e, all_eps):
+                        for r in _prowlarr_search(f"{title} {e['title']}"):
+                            res.setdefault(r.get("title") or "", r)
         except Exception as ex:
             report["errors"].append(f"{title}: direct search failed: {telemetry.redact(ex)[:80]}")
+        if gated:
+            res = {t: r for t, r in res.items() if says_dubbed(t)}
         sent, why, refused, got, show = [], "", set(), set(), ""
-        with ova.any_version(ser):
+        # a dub-only show keeps its own profile: the name it is sent under says 'Dual Audio', as the release does
+        with (contextlib.nullcontext() if gated else ova.any_version(ser)):
             for _ in range(DIRECT_ROUNDS):       # what Sonarr refuses from one group (raws), another group may have
                 picks = _direct_picks([r for r in res.values() if _release_group_of(r.get("title")) not in refused], ser,
                                       {i: e for i, e in missing.items() if i not in got}, all_eps, tgt, failed, used)
+                picks = {**_by_episode_title([r for r in res.values() if _release_group_of(r.get("title")) not in refused], ser,
+                                             {i: e for i, e in missing.items() if i not in got and i not in picks}, all_eps, tgt, failed, used), **picks}
                 before = len(refused)
                 for eid, r in sorted(picks.items(), key=lambda kv: (missing[kv[0]]["seasonNumber"], missing[kv[0]]["episodeNumber"])):
                     if len(sent) >= left:
@@ -2812,7 +2862,7 @@ def direct_fill(now, report):
                     src = next((x for x in ("BDRip", "BluRay", "WEB-DL", "WEBRip", "HDTV", "DVD") if _re.search(x.replace("-", ".?"), r["title"], _re.I)), "DVD")
                     res_p = next(iter(_re.findall(r"\b(\d{3,4}p)\b", r["title"])), "480p")
                     show = show or _readable_name(ser, e)
-                    name = f"[{m.group(1) if m else 'Hunter'}] {show} - S{int(e['seasonNumber']):02d}E{int(e['episodeNumber']):02d} [{src} {res_p}]"
+                    name = f"[{m.group(1) if m else 'Hunter'}] {show} - S{int(e['seasonNumber']):02d}E{int(e['episodeNumber']):02d} [{src} {res_p}]" + (" [Dual Audio]" if gated else "")
                     ok, rej, _ = _push("sonarr", dict(r, title=name), {"tvdbId": ser.get("tvdbId")})
                     if ok:
                         full = arrs.pushed_as(name, r["title"])
@@ -2835,7 +2885,7 @@ def direct_fill(now, report):
                     src = next((x for x in ("BDRip", "BluRay", "WEB-DL", "WEBRip", "HDTV", "DVD") if _re.search(x.replace("-", ".?"), r["title"], _re.I)), "DVD")
                     res_p = next(iter(_re.findall(r"\b(\d{3,4}p)\b", r["title"])), "480p")
                     m = _re.match(r"\s*\[([^\]]{2,40})\]", r["title"])
-                    name = f"[{m.group(1) if m else 'Hunter'}] {_readable_name(ser, open_[0])} - S{sn:02d} [{src} {res_p}]"
+                    name = f"[{m.group(1) if m else 'Hunter'}] {_readable_name(ser, open_[0])} - S{sn:02d} [{src} {res_p}]" + (" [Dual Audio]" if gated else "")
                     ok, rej, _ = _push("sonarr", dict(r, title=name), {"tvdbId": ser.get("tvdbId")})
                     if ok:
                         gb -= int(r.get("size") or 0) / 1e9
