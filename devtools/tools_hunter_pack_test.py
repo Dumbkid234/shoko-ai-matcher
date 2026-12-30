@@ -144,7 +144,11 @@ _ss = {"title": "Saint Seiya", "alt_titles": []}; _sr = {"id": 5, "year": 1986, 
 _bat = _r("Saint Seiya (1986) 001-114 [WEB 720p] [Multi-Audio] [Multi-Subs]", ["Existing file on disk is of equal or higher preference: HDTV"], size=62e9, mappedSeriesId=5, mappedSeasonNumber=1, mappedEpisodeNumbers=[1, 2, 3], seeders=6, protocol="torrent")
 _still = {e["episodeNumber"]: e for e in _all if e["seasonNumber"] == 1 and not e["hasFile"]}
 _g = lambda r, gb: hunter._gap_pack([r], 5, 1, _still, _all, _sr, _ss, (), None, {id(r)}, gb, lambda *a: True)
+_rp = hunter._replaces; hunter._replaces = lambda *a: (lambda r, eps: sum(1 for e in eps if e["hasFile"]))
+check("no gap pack over files you have", _g(_bat, 129), None)
+hunter._replaces = lambda *a: (lambda r, eps: 0)
 check("a whole-show pack for the gaps", [len(_g(_bat, 129)[1]), _g(_bat, 50), _g(dict(_bat, title="Saint Seiya Omega 001-114 [720p]"), 129)], [66, None, None])
+hunter._replaces = _rp
 _pp = hunter._part_packs([_r("[Project MUSCLE] Kinnikuman Episodes 7-12 (DVD 480p)", mappedSeriesId=5, size=7e9), _r("Kinnikuman - 01-02 [480p]", mappedSeriesId=5, size=1e9), _r("Kinnikuman Nisei 01-04", mappedSeriesId=5)], 1,
                          {n: {"id": n} for n in (1, 2, 7, 8, 9, 10, 11, 12, 13)}, _sr, {"title": "Kinnikuman", "alt_titles": []}, (), set(), 100, lambda *a: True)
 check("packs of a stretch", sorted(x for _, i in _pp for x in i), [1, 2, 7, 8, 9, 10, 11, 12])

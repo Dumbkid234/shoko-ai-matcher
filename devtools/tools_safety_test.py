@@ -1014,6 +1014,10 @@ _r2 = audit._rescan_after_moves(5, 71, {1: True})
 check("Sonarr gets time for many moved files", [_r1, _r2, _lim[0] > 2000, [c[2] for c in _rc if c[0] == "PUT"]], [True, False, True, [{"episodeIds": [1], "monitored": True}, {"episodeIds": [2], "monitored": False}]])
 http_pool.arr_req, audit._wait_sonarr_cmd = _sr
 check("the AI sees how long an episode is", [_en._ep_line({"episode_id": 7, "type": "Special", "number": 2, "title": "T", "air_date": "2005-08-26", "duration_min": 4.3}), _en._ep_line({"episode_id": 7, "type": "Episode", "number": 1, "title": "T", "air_date": "", "has_file": True})], ["7|S2|T|2005-08-26|4min|EMPTY", "7|E1|T||HAS_FILE"])
+_wr = lambda q, sc=0: {"quality": {"quality": {"id": q}}, "customFormatScore": sc}
+_we = [{"hasFile": True, "episodeFileId": 1}, {"hasFile": True, "episodeFileId": 1}, {"hasFile": True, "episodeFileId": 2}, {"hasFile": False}]
+_wf = {1: (1, 0), 2: (7, 100)}   # an SDTV file (two episodes) and a Blu-ray
+check("a pack over files you have", [hunter._would_replace(_wr(9), _we, _wf, [1, 9, 7]), hunter._would_replace(_wr(7, 50), _we, _wf, [1, 9, 7]), hunter._would_replace(_wr(7, 100), _we, _wf, [1, 9, 7]), hunter._would_replace(_wr(1, -10), _we, _wf, [1, 9, 7])], [1, 1, 2, 0])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

@@ -2589,6 +2589,36 @@ def _first_run(all_eps, n):
     return run if len(run) == n and [int(e.get("absoluteEpisodeNumber") or 0) for e in run] == list(range(1, n + 1)) else None
 
 
+def _would_replace(r, eps, files, order):
+    """The files Sonarr would put this pack's own over: it takes every file of a pack that isn't worse than yours, whatever
+    the pack was fetched for (a 1080p upscale went over 50 good Pokemon files for two missing ones).
+    files: episode file id -> (quality id, format score). order: the profile's quality ids, worst first. -> count"""
+    q = int((((r.get("quality") or {}).get("quality") or {}).get("id")) or 0)
+    if q not in order:
+        return 0
+    n = 0
+    for fid in {int(e.get("episodeFileId") or 0) for e in eps if e.get("hasFile")}:
+        have, score = files.get(fid, (None, 0))
+        if have in order and (order.index(q) > order.index(have) or (order.index(q) == order.index(have) and int(r.get("customFormatScore") or 0) >= score)):
+            n += 1
+    return n
+
+
+def _replaces(sid, ser, all_eps):
+    """-> a check for one show: (release, the episodes it holds) -> how many of its files the pack would replace"""
+    if not any(e.get("hasFile") for e in all_eps):
+        return lambda r, eps: 0
+    try:
+        files = {int(f["id"]): (int(f["quality"]["quality"]["id"]), int(f.get("customFormatScore") or 0))
+                 for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={int(sid)}", timeout=60) or []}
+        prof = http_pool.arr_req("sonarr", "GET", f"/api/v3/qualityprofile/{int(ser.get('qualityProfileId'))}", timeout=30) or {}
+        order = [int(q["id"]) for it in prof.get("items") or [] for q in ([it["quality"]] if it.get("quality") else [x["quality"] for x in it.get("items") or []])]
+    except Exception as ex:
+        print(f"[WARN] Could not read the files of {ser.get('title')}: {str(ex)[:100]}")
+        return lambda r, eps: 1      # unknown: better no pack than one over your files
+    return lambda r, eps: _would_replace(r, eps, files, order)
+
+
 def _gap_pack(res, sid, sn, still, all_eps, ser, tgt, sn_years, rank, clean, max_gb, guard_ok):
     """One pack for the episodes still open, though it holds others you already have. Either this season's pack, or the
     whole show by absolute numbers ('Saint Seiya (1986) 001-114'). -> (release, [episode ids]) or None"""
@@ -2627,6 +2657,13 @@ def _gap_pack(res, sid, sn, still, all_eps, ser, tgt, sn_years, rank, clean, max
             if not (unread and _pack_score_ok(t, ser)) and not _any_version_ok(r, pack=True) and not _last_resort_ok(r, ser.get("qualityProfileId"), pack=True):
                 continue
         out.append((r, ids))
+    if out:
+        over = _replaces(sid, ser, all_eps)
+        whole = [e for e in all_eps if int(e.get("seasonNumber") or 0) > 0]
+        kept = [p for p in out if not over(p[0], [e for e in whole if int(e.get("seasonNumber") or 0) == sn] if p[1] is season_ids else whole)]
+        if len(kept) < len(out):
+            print(f"[HUNT] {ser.get('title')} S{sn:02d}: {len(out) - len(kept)} pack(s) left out, Sonarr would put them over files you have")
+        out = kept
     if not out:
         return None
     # torrents by seeders, or a usenet copy; the better quality first among those that will finish
@@ -3167,6 +3204,10 @@ def fill_missing(now, report):
                 parts = _part_packs(res, sn, still, ser, tgt, sn_years, clean, gb_left, guard_ok,
                                     first=min([int(e.get("seasonNumber") or 0) for e in all_eps if int(e.get("seasonNumber") or 0) > 0] or [1]))
                 if parts:
+                    over = _replaces(sid, ser, all_eps)
+                    held = lambda t: [e for e in all_eps if int(e.get("seasonNumber") or 0) == sn and t[0] <= int(e.get("episodeNumber") or 0) <= t[1]]
+                    parts = [p for p in parts if not over(p[0], held(_episode_range(p[0].get("title") or "")))]
+                if parts:
                     picks += parts
                     why = (why + " + " if why else "") + f"{len(parts)} pack(s) of a stretch of the season"
         # 6. the season under a title of its own, counted from 1 (Kinnikuman S02 = 'Scramble for the Throne')
@@ -3645,7 +3686,7 @@ def run(force=False):
 
     def on_disk():
         from . import adopt
-        found = [(t, r["episodes"]) for t, r in adopt.adopt_strays() if r["episodes"]]
+        found = [(t, r["episodes"]) for t, r in adopt.adopt_strays() + adopt.fill_from_packs() if r["episodes"]]
         if found:
             report["on_disk"] = [f"{t}: {n} file(s)" for t, n in found]
             time.sleep(30)   # Sonarr moves them in; nothing it just got is searched for

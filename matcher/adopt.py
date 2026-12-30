@@ -289,9 +289,10 @@ def _series_name(f):
     return config.ttl_cached(f"adopt_name_{int(sid)}", 86400, lambda: (http_pool.shoko_req("GET", f"/api/v3/Series/{int(sid)}", timeout=30) or {}).get("Name") or "")
 
 
-def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only_tvdb=None, root="/anime", strays_of=None, names=None):
+def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only_tvdb=None, root="/anime", strays_of=None, names=None, gaps_only=False):
     """-> report dict. folder: the top folder name inside the library (as Shoko's relative path has it).
-    strays_of/names: only these files of a show Sonarr already manages, and only into that show's own empty slots."""
+    strays_of/names: only these files of a show Sonarr already manages, and only into that show's own empty slots.
+    gaps_only: only episodes a managed show is looking for; nothing is added, films are left."""
     mappings.MAPPINGS.refresh_if_needed()
     sonarr_all = http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=120) or []
     radarr_all = http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=120) or []
@@ -318,6 +319,8 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
             tmdb = _tmdb_movie(aid) if _anidb_type(aid) == "Movie" else None
             if not tmdb and films_only:
                 tmdb = _film_by_name(_series_name(f), _ep_meta(refs[0][1]), _minutes(f))
+        if tmdb and gaps_only:
+            continue
         if tmdb:
             m = _radarr_movie(tmdb, radarr_all, dry)
             if m and m.get("hasFile"):
@@ -367,7 +370,10 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
         if strays_of and tvdb != int(strays_of.get("tvdbId") or 0):
             rep["left"].append((name, "belongs to another show"))
             continue
-        s = _sonarr_series(tvdb, sonarr_all, sonarr_profile, dry)
+        s = known if gaps_only and known else next((x for x in sonarr_all if int(x.get("tvdbId") or 0) == tvdb), None) if gaps_only \
+            else _sonarr_series(tvdb, sonarr_all, sonarr_profile, dry)
+        if gaps_only and not s:
+            continue
         if not s:
             if dry:
                 rep["added"].append(f"Sonarr: TVDB {tvdb}")
@@ -379,6 +385,8 @@ def adopt_folder(folder, dry=True, delete_dupes=False, sonarr_profile=None, only
         keys = {(s["id"], ss, e1) for _, ss, e1 in slots}
         if not all(eps) or any(e.get("hasFile") for e in eps) or keys & used:
             rep["left"].append((name, "slot already has a file" if all(eps) else "slot not in Sonarr yet"))
+            continue
+        if gaps_only and not all(e.get("monitored") for e in eps):
             continue
         used |= keys
         ep_plan[s["id"]].append((os.path.join(root, rp), [e["id"] for e in eps]))
@@ -486,6 +494,24 @@ def adopt_strays(dry=False):
             config.diag_log("ADOPT", f"'{s.get('title')}': {r['episodes']} file(s) already in its folder now fill missing episodes, nothing downloaded")
     if not dry:
         db.set_setting("strays_left", json.dumps(sorted(seen)[-4000:]))
+    return out
+
+
+def fill_from_packs(dry=False):
+    """Before anything is searched: a missing episode that lies in a hand-added pack Sonarr doesn't know is taken from there.
+    Pokemon S08E51 and E52 were in the pack's leftover folder: the Hunter fetched a whole season for them, Sonarr put it over 50
+    good files, and the new E51 and E52 were removed as second copies. Files are moved, never deleted. -> [(folder, report)]"""
+    out = []
+    for fo in unmanaged_folders():
+        try:
+            r = adopt_folder(fo, dry=dry, gaps_only=True)
+        except Exception as ex:
+            print(f"[WARN] Missing episodes in '{fo[:60]}': {str(ex)[:120]}")
+            continue
+        if r["episodes"]:
+            out.append((fo, r))
+            if not dry:
+                config.diag_log("ADOPT", f"{r['episodes']} missing episode(s) taken from the pack folder '{fo[:80]}', nothing downloaded")
     return out
 
 
