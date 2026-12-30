@@ -366,7 +366,7 @@ def match_by_name(arr_hint, series, filename, mi=None, cache=None, trust_name=Fa
         listed = clients.shoko_list_episodes(s["series_id"], cache=cache)
         normal = [e for e in listed if e["type"] == "Episode"]
         d = animedb.by_id(anidb_id=s["anidb_id"]) if s.get("anidb_id") else None
-        usual = float((d or {}).get("duration_s") or 0) / 60
+        usual = float((d or {}).get("episode_minutes") or 0)
         for e in listed:
             if e["type"] not in ("Episode", "Special", "Other") or (e["type"] == "Episode" and not movie and int(aep.get("season") or 0) and len(normal) > 6):
                 continue
