@@ -983,6 +983,25 @@ _sk = {1: [dict(_sa[0], all=_sa)], 2: [dict(_sa[1], all=_sa)], 3: [dict(_sa[2], 
 _sf = {k: {"id": k} for k in (1, 2, 3)}
 check("one slot off", [(f["id"], e["episodeNumber"], to["episodeNumber"]) for f, e, to, me in _sh.plan_series(_se, _sf, _sk)], [(2, 10, 9), (3, 11, 10)])
 check("nothing off", _sh.plan_series(_se, _sf, {1: [dict(_sa[0], all=_sa)], 2: [dict(_sa[2], all=_sa)], 3: [dict(_sa[3], all=_sa)]}), [])
+# ---- lessons of the whole-library exam (45,090 files AniDB's hash knows)
+_om = [("The Summer", 61.0, 1), ("Afro Samurai: Resurrection", 100, 1)]
+check("one common word is no film", [audit._is_another_you_have(n, m, "Air", t, _om) for n, m, t in (("[Doki] Air in Summer - Universe [720p]", None, "Air in Summer - Universe"), ("The.Summer.2023.1080p.WEB-DL", None, "Special"))], [None, "The Summer"])
+check("an underscored name", [parser.parse_anime_filename(n)["episode"] for n in ("[WHW]_Bubblegum_Crisis_Tokyo_2040_15_[DVD.H264.AC3].mkv", "[Virtuality].Onii-sama.e-.17.BD.10-bit.1448x1080.x265.mkv")], [15, 17])
+_ge = lambda t, s_, e_, a_=None, d="1998-01-01": [{"season": s_, "episode": e_, "absolute": a_, "title": t, "air_date": d}]
+check("the release names the episode itself", [bool(audit.evaluate_grab_rules("sonarr", r, "Pokémon", target_year=1997, episodes=ep)[1]) for r, ep in (
+    ("[Anime Time] Pokemon - 035 - The Bridge Bike Gang.mkv", _ge("The Bridge Bike Gang", 1, 36, 36)), ("[Anime Time] Pokemon - 035 - Another Name.mkv", _ge("The Bridge Bike Gang", 1, 36, 36)))], [False, True])
+check("one audio track is no doubt about the episode", [_en._blocking(w) for w in ("Dual-Audio regression: filename/release claims Dual-Audio but MediaInfo only found 1 audio stream (['ja'])", "Release ep #7 disagrees; Dual-Audio regression: x", "")], ["", "Release ep #7 disagrees", ""])
+check("short specials of another length", [bool(_en._short_and_off({"duration_min": d}, l)) for d, l in ((4.3, 1), (1.4, 4), (2.6, 3), (5.2, 5), (24, 25))], [True, True, False, False, False])
+check("a longer episode than listed", [bool(_en._check_runtime_flag({"duration_min": d}, l)) for d, l in ((23.4, 5), (4.4, 45), (24, 25), (7, 5))], [True, True, False, False])
+_fe = [{"episode_id": n, "number": n, "type": "Episode", "title": f"Movie {n}", "air_date": f"{y}-06-15", "duration_min": m, "has_file": False} for n, y, m in ((1, 2017, 45), (2, 2019, 55), (3, 2021, 50))]
+check("a film by its number", [(_en._numbered_film({"title": t, "year": y}, _fe, {"duration_min": m}) or {}).get("number") for t, y, m in (("Girls und Panzer das Finale: Part 2", 2019, 55.0), ("Girls und Panzer das Finale: Part 2", 2021, 50), ("Girls und Panzer der Film", 2017, 45), ("Girls und Panzer das Finale: Part III", 2021, 48.3))], [2, None, None, 3])
+_sl = (clients.shoko_list_episodes, _en._match_by_lists)
+_star = [{"episode_id": 60 + n, "number": n, "type": "Episode", "title": f"STAGE-{n}", "air_date": "", "duration_min": 17, "has_file": False} for n in (1, 2, 3)]
+clients.shoko_list_episodes = lambda sid, **k: _star
+_en._match_by_lists = lambda h, *a, **k: ({"series_id": 5, "episode_ids": [60 + h["episodes"][0]["episode"]], "confidence": 99, "meta_flag": "", "episode_label": "x", "reason": "r"}, False)
+_sm = lambda d: (_en._several_in_one({"episodes": [{"episode": n} for n in (1, 2, 3)]}, [], "x", None, None, {"duration_min": d}, None) or {}).get("episode_ids")
+check("three specials in one file", [_sm(50.2), _sm(17.5)], [[61, 62, 63], None])
+clients.shoko_list_episodes, _en._match_by_lists = _sl
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
