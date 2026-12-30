@@ -869,6 +869,15 @@ for _src in ("AniDB", "User", None):
     http_pool.shoko_req = _xr(_src); _hs.append(audit._hash_says({"path": "/a/b.mkv"}))
 http_pool.shoko_req = _sr
 check("AniDB knows the file", _hs, [True, False, False])
+_ar = http_pool.arr_req
+def _raise(msg):
+    def f(*a, **k): raise RuntimeError(msg)
+    return f
+_at = []
+for _f in (lambda *a, **k: {"id": 1}, _raise("HTTP 404 on x"), _raise("timed out")):
+    http_pool.arr_req = _f; _at.append(audit.arr_file_there("sonarr", 1))
+http_pool.arr_req = _ar
+check("the file is still there", _at, [True, False, True])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
