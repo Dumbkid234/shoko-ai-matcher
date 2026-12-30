@@ -847,6 +847,7 @@ _oe = lambda t, d, m: (lambda r: r and r[1]["episode_id"])(engine._own_entry_by_
 check("an anime of its own", [_oe("InuYasha: Kuroi Tessaiga", "2008-07-30", 29.7), _oe("InuYasha: Kuroi Tessaiga", "2008-07-30", 95), _oe("InuYasha: Kuroi Tessaiga", "2001-07-30", 29.7), _oe("InuYasha", "2008-07-30", 29.7)], [77, None, None, None])
 animedb.lookup_title, clients.shoko_by_anidb, clients.shoko_list_episodes = _lt, _sb, _le
 check("a sample is no special", [bool(audit._no_episode_reason(m, "jpn", 25, r, "Pandora")) for m, r in ((1.0, "pandora.e11.1080p.bluray.x264-uranime-sample.mkv"), (1.0, "Pandora Short.mkv"), (24, "Pandora sample.mkv"))], [True, False, False])
+check("fits the small model", [http_pool._fits({"messages": [{"role": "user", "content": "x" * n}], "options": {"num_ctx": 8192, "num_predict": 300}}) for n in (1000, 60000)], [True, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
