@@ -788,6 +788,8 @@ _sst, hunter._season_titles = hunter._season_titles, lambda s: {"getter robo go"
 _gg = [{"id": 800 + n, "seasonNumber": 3, "episodeNumber": n, "hasFile": False, "monitored": True} for n in range(1, 51)]
 check("finished files Sonarr can't read", [[e["id"] for v in hunter._by_own_title([{"path": "/d/" + p} for p in ps], {}, _gg) for e in v["episodes"]] for ps in (["[LonelyChaser] Getter Robo Go - 02 [EBD4A1C5].mkv"], ["[X] Something - 02.mkv"], ["[X-Raws] Getter Robo Go - 03.mkv"], ["Getter Robo Go - 04.mkv", "Other.mkv"])], [[802], [], [], []])
 hunter._season_titles = _sst
+_mx = ["[Moxie] xxxHOLiC - S00E01 (BD Remux).mkv", "[Moxie] xxxHOLiC - S00E02 (BD Remux).mkv"]
+check("pack counting from 1", [hunter.renumbered_pack("[Moxie] xxxHOLiC S00E02-E03 (BD)", x) for x in (_mx, [_mx[1]], ["a S00E02.mkv", "a S00E03.mkv"], ["a S00E01.mkv", "a S00E03.mkv"], ["a.mkv", _mx[0]])], [{_mx[0]: 2, _mx[1]: 3}, {}, {}, {}, {}])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

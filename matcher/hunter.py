@@ -4642,6 +4642,90 @@ def _holds_a_special(download_id, rows):
         return None
 
 
+_RE_SPAN = _re.compile(r"\bS00E(\d{1,3})-E?(\d{1,3})\b", _re.I)
+
+
+def renumbered_pack(title, names):
+    """A pack of specials that counts from 1 where the release was taken for S00E02-E03: '[Moxie] xxxHOLiC - S00E01' and
+    '- S00E02' are its first and second half, S00E02 and S00E03. Only when the files count on without a gap, as many as
+    the span has. -> {name: episode number} or {}"""
+    m = _RE_SPAN.search(title or "")
+    nums = {n: _re.findall(r"\bS00E(\d{1,3})(?![-\dE])", n, _re.I) for n in names}
+    if not m or any(len(v) != 1 for v in nums.values()):
+        return {}
+    a, b = int(m.group(1)), int(m.group(2))
+    order = sorted(nums, key=lambda n: int(nums[n][0]))
+    got = [int(nums[n][0]) for n in order]
+    if b <= a or got == list(range(a, b + 1)) or len(got) != b - a + 1 or got != list(range(got[0], got[0] + len(got))):
+        return {}
+    return {n: a + i for i, n in enumerate(order)}
+
+
+def fix_renumbered_packs(dry=False):
+    """Sonarr takes the files of such a pack by their own numbers: the second half came in as the first, and the first
+    stayed blocked. The file it took moves to its episode, the rest is imported. -> [(name, episode number)]"""
+    if not config.ANIME_SONARR_URL:
+        return []
+    q = (http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000", timeout=60) or {}).get("records") or []
+    out = []
+    for r in {x.get("downloadId"): x for x in q}.values():
+        msgs = " ".join(m for st in r.get("statusMessages") or [] for m in st.get("messages") or [])
+        sid, dl = int(r.get("seriesId") or 0), r.get("downloadId")
+        if r.get("trackedDownloadState") not in ("importBlocked", "importPending") or not (sid and dl) or "was unexpected considering" not in msgs or not _RE_SPAN.search(r.get("title") or ""):
+            continue
+        try:
+            items = [i for i in http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(str(dl))}&filterExistingFiles=false", timeout=60) or []
+                     if str(i.get("path") or "").lower().endswith(_VIDEO) and int(i.get("size") or 0) > 50e6]
+            hist = (http_pool.arr_req("sonarr", "GET", f"/api/v3/history?downloadId={urllib.parse.quote(str(dl))}&eventType=3&pageSize=200", timeout=30) or {}).get("records") or []
+            taken = {os.path.basename(str(h["data"].get("droppedPath") or "")): h["data"].get("importedPath") for h in hist if (h.get("data") or {}).get("droppedPath")}
+            left = {os.path.basename(i["path"]): i for i in items}
+            plan = renumbered_pack(r["title"], set(left) | set(taken))
+            if not plan:
+                continue
+            ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or {}
+            load = lambda: {int(e["episodeNumber"]): e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}&seasonNumber=0", timeout=60) or []}
+            eps = load()
+            files = {f["path"]: f for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=60) or []}
+            moves = [(n, files.get(p)) for n, p in taken.items() if n in plan]
+            mine = {int(f["id"]) for _, f in moves if f}
+            if any(not f for _, f in moves) or any(k not in eps or (eps[k].get("hasFile") and int(eps[k].get("episodeFileId") or 0) not in mine) for k in plan.values()):
+                continue   # an episode of the span has another file: nothing is moved over it
+            out += sorted(plan.items())
+            if dry:
+                continue
+            moves = [(n, f) for n, f in moves if int(eps[plan[n]].get("episodeFileId") or 0) != int(f["id"])]
+            held = [int(eps[k]["id"]) for k in plan.values() if eps[k].get("monitored")]
+            try:
+                if moves:
+                    arrs.monitor(held, False)     # the emptied slot is filled below, not searched again
+                    for n, f in moves:
+                        with db.db_conn() as c:   # its link in Shoko was made for the wrong episode
+                            p = c.execute("SELECT file_id, source FROM proposals WHERE status='approved' AND rel_path LIKE ?", ("%" + os.path.basename(f["path"]),)).fetchone()
+                        if p and "+Arr" in (p["source"] or ""):
+                            http_pool.shoko_req("DELETE", f"/api/v3/File/{int(p['file_id'])}/Link")
+                            with db.db_conn() as c:
+                                c.execute("DELETE FROM proposals WHERE file_id=?", (p["file_id"],))
+                        cur = next(k for k, e in eps.items() if int(e.get("episodeFileId") or 0) == int(f["id"]))
+                        audit.upsert_arr_audit(f"hash:sonarr:{int(f['id'])}", "post_hash", "sonarr", "blatant", ser["title"], f"S00E{cur:02d}", n,
+                                               f"The pack counts from its own first episode; Actually belongs in Sonarr S00E{plan[n]:02d}", download_id=dl, arr_file_id=int(f["id"]))
+                    ok, msg = audit.execute_sonarr_remap(ser["title"])
+                    if not ok:
+                        print(f"[WARN] Renumbered pack: {msg}")
+                        continue
+                    eps = load()
+                now = [{"path": i["path"], "seriesId": sid, "episodeIds": [int(eps[plan[n]]["id"])], "quality": i.get("quality"), "languages": i.get("languages") or [],
+                        "releaseGroup": i.get("releaseGroup") or "", "indexerFlags": 0} for n, i in left.items() if n not in taken and not eps[plan[n]].get("hasFile")]
+                if now:
+                    arrs.manual_import("sonarr", now)
+                config.diag_log("QUEUE_DECIDE", f"'{r['title'][:90]}' counts from 1: " + ", ".join(f"{n[:50]} -> S00E{k:02d}" for n, k in sorted(plan.items())))
+            finally:
+                if moves:
+                    arrs.monitor(held, True)
+        except Exception as ex:
+            print(f"[WARN] Renumbered pack '{str(r.get('title'))[:60]}': {str(ex)[:120]}")
+    return out
+
+
 def decide_stalled_queue():
     """Nothing stays stuck in Sonarr's or Radarr's queue: after the import fixes had their chance, a download that is
     stalled (a warning for 24 h: no seeds, no connections), still downloading after 7 days, failed, or blocked at import

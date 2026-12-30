@@ -356,7 +356,9 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
                 e_dt = parser.parse_date(matched_shoko[0].get("air_date"))
                 t_bad = bool(parser.norm_title(a_t) not in ("", "tba", "tbd") and len(matched_shoko) == 1
                              and not parser.titles_agree(parser.norm_title(a_t), matched_shoko[0].get("title") or ""))
-                d_bad = bool(a_dt and e_dt and abs((a_dt - e_dt).days) > 14)
+                # no date to compare: a special under another title is no proof ('Shunmuki: First Half' as the film's
+                # special 2 'Cast Event': the list ties every special of the show to the film's by number)
+                d_bad = bool(a_dt and abs((a_dt - e_dt).days) > 14) if e_dt else etype == "Special"
                 if t_bad and d_bad:
                     print(f"[MATCH] {src_lbl} coordinate AniDB #{aid} {etype} {ep_nums} ignored: Sonarr's '{a_t}' ({a_dt}) "
                           f"disagrees with '{matched_shoko[0].get('title')}' ({e_dt}) on title and date")
