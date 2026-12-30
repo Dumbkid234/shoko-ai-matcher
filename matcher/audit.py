@@ -867,6 +867,93 @@ def _title_of_same_named(rel, title, ep, library=None, episodes_of=None):
     return ""
 
 
+def _frame(path, at):
+    """A tiny grey picture of one moment. -> bytes or None"""
+    import subprocess
+    p = subprocess.run(["ffmpeg", "-v", "error", "-threads", "2", "-ss", str(at), "-i", path, "-frames:v", "1", "-vf", "scale=32:18,format=gray", "-f", "rawvideo", "-"],
+                       capture_output=True, timeout=120).stdout
+    return p if len(p) == 576 else None
+
+
+def _unlike(a, b):
+    """How far apart two tiny pictures are, whatever their brightness. The same scene in two encodes: 1. Two scenes: 15-70"""
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    return sum(abs((x - ma) - (y - mb)) for x, y in zip(a, b)) / len(a)
+
+
+def _flat(a):
+    return sum(abs(x - sum(a) / len(a)) for x in a) / len(a) < 6   # black, white or a fade: equal to any other
+
+
+def same_picture(a, b, seconds, frame=_frame):
+    """Do two files of one length show the same thing? Ten moments, a few seconds of play. -> bool"""
+    hits = seen = 0
+    for i in range(1, 11):
+        at = seconds * i / 11.0
+        x = frame(a, at)
+        if not x or _flat(x):
+            continue
+        seen += 1
+        hits += any(y and _unlike(x, y) < 5 for y in (frame(b, max(0, at + o)) for o in (0, -0.5, 0.5, -1, 1, -2, 2, -3, 3)))
+    return seen >= 6 and hits >= 0.9 * seen
+
+
+def _copy_of_special(release, title, minutes, slot, other_minutes, other_slot):
+    """May the new file be another special of the show that is already there? Same length, that length fits the other's
+    slot, and the release doesn't carry this special's own title. -> bool"""
+    if not minutes or not other_minutes or minutes < 4 or abs(minutes - other_minutes) > 0.1 or not other_slot or abs(other_minutes - other_slot) > max(2, 0.25 * other_slot):
+        return False
+    want = _title_tokens(title)
+    if want and want <= _title_tokens(re.sub(r"[._]", " ", release or "")):
+        return False
+    return not slot or abs(minutes - slot) > max(2, 0.25 * slot) or not want
+
+
+def remove_same_picture(days=14):
+    """'Toradora.S00E06.OVA' taken for the recap was the Bento OVA, which is there as S00E05: the same length and the same
+    picture. Downloads of the last two weeks only, never your own. -> removed"""
+    import shutil
+    if not shutil.which("ffmpeg"):
+        return 0
+    since, done = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ"), 0
+    with db.db_conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS same_picture (a INTEGER, b INTEGER, same INTEGER, PRIMARY KEY (a, b))")
+        seen = {(r["a"], r["b"]): r["same"] for r in c.execute("SELECT * FROM same_picture")}
+    for h in http_pool.arr_req("sonarr", "GET", f"/api/v3/history/since?date={since}&eventType=downloadFolderImported&includeEpisode=true", timeout=90) or []:
+        fid, ep = str((h.get("data") or {}).get("fileId") or ""), h.get("episode") or {}
+        if not fid.isdigit() or h.get("eventType") != "downloadFolderImported" or int(ep.get("seasonNumber") or 0) != 0 or int(ep.get("episodeFileId") or 0) != int(fid):
+            continue
+        fid, sid = int(fid), int(h["seriesId"])
+        try:
+            files = {int(f["id"]): f for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=60) or [] if int(f.get("seasonNumber") or 0) == 0}
+            slots = {int(e["episodeFileId"]): e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}&seasonNumber=0", timeout=60) or [] if e.get("episodeFileId")}
+            mins = {i: _minutes((f.get("mediaInfo") or {}).get("runTime")) for i, f in files.items()}
+            dropped = os.path.basename(str((h.get("data") or {}).get("droppedPath") or "")) or h.get("sourceTitle") or ""
+            twin = None
+            for o in files:
+                if o == fid or fid not in files or o not in slots or not _copy_of_special(dropped, ep.get("title") or "", mins[fid], int(ep.get("runtime") or 0), mins[o], int(slots[o].get("runtime") or 0)):
+                    continue
+                if (fid, o) not in seen:
+                    seen[(fid, o)] = int(same_picture(files[fid]["path"], files[o]["path"], mins[fid] * 60))
+                    with db.db_conn() as c:
+                        c.execute("INSERT OR REPLACE INTO same_picture VALUES (?,?,?)", (fid, o, seen[(fid, o)]))
+                if seen[(fid, o)]:
+                    twin = slots[o]
+                    break
+            if not twin or not downloaded_file("sonarr", fid) or users_own_file("sonarr", fid):
+                continue
+            ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or {}
+            key, lbl = f"samepic:sonarr:{fid}", f"S00E{int(ep.get('episodeNumber') or 0):02d} - {ep.get('title')}"
+            why = f"the picture is that of S00E{int(twin['episodeNumber']):02d} '{twin.get('title')}', which you have"
+            upsert_arr_audit(key, "post_hash", "sonarr", "blatant", ser.get("title") or "", lbl, dropped, f"Not this special: {why}", arr_file_id=fid)
+            delete_arr_bad_file("sonarr", fid, audit_key=key)
+            done += 1
+            print(f"[GUARD] Removed {ser.get('title')} {lbl}: {why} ({dropped[:80]})")
+        except Exception as ex:
+            print(f"[WARN] Same picture #{fid}: {str(ex)[:140]}")
+    return done
+
+
 def remove_same_named_imports(days=14):
     """Files of the last two weeks that are an episode of another show with the same name, by the name they were downloaded
     under. Shoko's hash finds most of them; these two it didn't know at all. Downloads only, never your own. -> removed"""
@@ -3530,7 +3617,7 @@ def auto_guard():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     _close_stale_tasks()
-    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials, remove_proven_copies, close_one_file_seasons):
+    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials, remove_same_picture, remove_proven_copies, close_one_file_seasons):
         try:
             step()
         except Exception as ex:

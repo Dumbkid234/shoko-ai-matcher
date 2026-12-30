@@ -4727,6 +4727,49 @@ def fix_renumbered_packs(dry=False):
     return out
 
 
+def _without_the_special(names, wanted, specials):
+    """Nothing in a blocked download can be the special it was taken for: only extras ('Clean Ending', 'Pandoradio 3',
+    all of a few MB), or the whole season and other specials. names = [(file name, bytes, season Sonarr reads or None)],
+    wanted and specials = titles. -> what it holds, or None"""
+    left, regular = [], 0
+    for n, size, season in names:
+        stem = os.path.splitext(n)[0]
+        if _RE_EXTRA_FILE.search(stem) or size < 50e6:
+            continue
+        if season:
+            regular += 1
+            continue
+        t = _file_title({"path": n}) or stem
+        eps = [{"title": x} for x in specials]
+        words = audit._title_tokens(t)
+        named = [x for x in specials if len(words) >= 2 and words <= audit._title_tokens(x)]
+        hit = _best_title_ep(t, eps) or ({"title": named[0]} if len(named) == 1 else None)
+        if not hit or hit["title"] in wanted:
+            left.append(n)
+    if left or not names:
+        return None
+    if regular:
+        return "the regular season" if regular >= 10 and regular > 3 * len(wanted) else None
+    return "only extras"
+
+
+def _no_special_inside(download_id, rows):
+    if not rows[0].get("seriesId") or any(int((r.get("episode") or {"seasonNumber": 1}).get("seasonNumber") or 0) for r in rows):
+        return None
+    try:
+        sid = int(rows[0]["seriesId"])
+        items = http_pool.arr_req("sonarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(str(download_id))}&filterExistingFiles=false", timeout=90) or []
+        eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}&seasonNumber=0", timeout=60) or []
+        ids = {int(r.get("episodeId") or 0) for r in rows}
+        if any((r.get("episode") or {}).get("hasFile") for r in rows) or any(int((r.get("episode") or {}).get("runtime") or 0) < 10 for r in rows):
+            return None     # a short special may well be one of the small files
+        return _without_the_special([(os.path.basename(str(i.get("path") or "")), int(i.get("size") or 0), max([int(e.get("seasonNumber") or 0) for e in i.get("episodes") or []] or [0]) or None)
+                                     for i in items if str(i.get("path") or "").lower().endswith(_VIDEO)],
+                                    {e.get("title") or "" for e in eps if int(e["id"]) in ids}, [e.get("title") or "" for e in eps])
+    except Exception:
+        return None
+
+
 def decide_stalled_queue():
     """Nothing stays stuck in Sonarr's or Radarr's queue: after the import fixes had their chance, a download that is
     stalled (a warning for 24 h: no seeds, no connections), still downloading after 7 days, failed, or blocked at import
@@ -4761,6 +4804,8 @@ def decide_stalled_queue():
                 why = "the files inside are another show"
             elif arr == "sonarr" and state in ("importBlocked", "importPending") and hrs >= 1 and (sp := _holds_a_special(dl, rows)):
                 why = f"it is the special '{sp}', not the episode it was grabbed for"
+            elif arr == "sonarr" and state in ("importBlocked", "importPending") and hrs >= 1 and (got := _no_special_inside(dl, rows)):
+                why = f"the special isn't in it, {got} is"
             elif arr == "sonarr" and state in ("importBlocked", "importPending") and hrs >= 1 and "upgrade for existing" in msgs and all((r.get("episode") or {}).get("hasFile") for r in rows):
                 why = "every episode has a better copy already"
             elif state in ("importBlocked", "importPending") and hrs >= 1 and "no audio tracks" in msgs.lower():

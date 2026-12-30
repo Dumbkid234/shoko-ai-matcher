@@ -790,6 +790,16 @@ check("finished files Sonarr can't read", [[e["id"] for v in hunter._by_own_titl
 hunter._season_titles = _sst
 _mx = ["[Moxie] xxxHOLiC - S00E01 (BD Remux).mkv", "[Moxie] xxxHOLiC - S00E02 (BD Remux).mkv"]
 check("pack counting from 1", [hunter.renumbered_pack("[Moxie] xxxHOLiC S00E02-E03 (BD)", x) for x in (_mx, [_mx[1]], ["a S00E02.mkv", "a S00E03.mkv"], ["a S00E01.mkv", "a S00E03.mkv"], ["a.mkv", _mx[0]])], [{_mx[0]: 2, _mx[1]: 3}, {}, {}, {}, {}])
+_ccs = [("%02d - Sakura And Thing %d.mkv" % (n, n), 7e8, 1) for n in range(1, 23)] + [("00 - Sakura And The Two Bears.mkv", 3e8, None), ("Clean Opening 1.mkv", 7.6e7, None)]
+_cct = ["Clear Card Arc Prologue: Sakura and the Two Bears", "Clear Card Arc: Recap", "Leave It to Kero!"]
+check("the special isn't in it", [hunter._without_the_special(a, {b}, c) for a, b, c in (
+    (_ccs, "Clear Card Arc: Recap", _cct), (_ccs, _cct[0], _cct), ([("Clean Ending.mkv", 4.7e7, None), ("Pandoradio 1.mkv", 3.2e7, None)], "Ghost Urn", ["Ghost Urn", "Pandoradio #1"]),
+    ([("[X] Show OVA - 01.mkv", 5e8, 1)], "The OVA", ["The OVA"]), ([("Strange.mkv", 5e8, None)], "The OVA", ["The OVA"]), ([], "The OVA", ["The OVA"]))],
+      ["the regular season", None, "only extras", None, None, None])
+check("may be another special", [audit._copy_of_special(*a) for a in (("Toradora.S00E06.OVA.Bluray.720p", "Toradora! Recap", 26.5, 3, 26.47, 25), ("Toradora! Recap", "Toradora! Recap", 26.5, 3, 26.47, 25),
+    ("X.S00E06.OVA", "The Beach", 26.5, 25, 26.47, 25), ("X.S00E06.OVA", "The Beach", 26.5, 3, 24.0, 25), ("X.S00E06.OVA", "The Beach", 26.5, 3, 26.47, 5))], [True, False, False, False, False])
+_pic = {n: bytes((i * k) % 251 for i in range(576)) for n, k in (("a", 7), ("b", 31))}
+check("same picture", [audit.same_picture("a", x, 1500, lambda p, at: _pic[p] if p in _pic else bytes(576)) for x in ("a", "b")] + [audit.same_picture("z", "z", 1500, lambda p, at: bytes(576))], [True, False, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
