@@ -2139,7 +2139,7 @@ def _penalised_for_its_name(r, name):
         specs = next(f.get("specifications") or [] for f in forms if f.get("name") == name)
     except Exception:
         return False
-    hits = {str(s.get("name") or "").lower() for s in specs if len(str(s.get("name") or "")) >= 4 and _re.search(rf"(?<!\w){_re.escape(str(s['name']))}(?!\w)", t, _re.I)}
+    hits = {str(s.get("name") or "").lower() for s in specs if len(str(s.get("name") or "")) >= 2 and _re.search(rf"(?<!\w){_re.escape(str(s['name']))}(?!\w)", t, _re.I)}
     show = " " + _show_name(r.get("title") or "") + " "
     return bool(hits) and all(f" {parser.norm_title(h)} " in show for h in hits) and _release_group_of(r.get("title")) not in hits
 
