@@ -942,6 +942,8 @@ hunter._ask_prowlarr = _oa
 _ad = ["Ace of Diamond", "Diamond no Ace"]
 check("another programme inside", [bool(audit.another_program(i, _ad, {"audioLanguages": l, "runTime": r}, 24)) for i, l, r in (("Mother.Undercover.S01E03.720p.WEB.h264-EDITH", "eng", "52:22"), ("Mother.Undercover.S01E03.720p.WEB.h264-EDITH", "jpn", "52:22"),
     ("Mother.Undercover.S01E03", "eng", "23:40"), ("[Erai-raws] Diamond no Ace - 35 [1080p]", "eng", "52:22"), ("a8f3c2e19b", "eng", "52:22"), ("Mother.Undercover.S01E03", "und", "52:22"))], [True, False, False, False, False, False])
+check("dots back to spaces", [audit.with_spaces(t) for t in ("[Erai-raws].Diamond.no.Ace-Act.II.Second.Season.Part.2-07.[1080p.CR.WEB-DL.AVC.AAC][MultiSub][C87C27A8]", "Diamond.No.Ace.S01E11.1080p.CR.WEB-DL.AAC2.0.H.264-playWEB", "[SubsPlease] Ace - 05 (1080p)")],
+      ["[Erai-raws] Diamond no Ace-Act II Second Season Part 2 - 07 [1080p.CR.WEB-DL.AVC.AAC][MultiSub][C87C27A8]", "Diamond.No.Ace.S01E11.1080p.CR.WEB-DL.AAC2.0.H.264-playWEB", "[SubsPlease] Ace - 05 (1080p)"])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

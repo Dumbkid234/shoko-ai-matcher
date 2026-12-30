@@ -299,8 +299,19 @@ def _removed_before(rel, title, eps, rows=None):
     return ""
 
 
+def with_spaces(rel):
+    """A fansub name an indexer wrote with dots, as it was: '[Erai-raws].Diamond.no.Ace-Act.II.Second.Season.Part.2-07.[1080p...'
+    read as 'Diamond no Ace-Act II Second Season Part', so the guard let through what it refused with spaces. -> name"""
+    t = str(rel or "")
+    if not re.match(r"\[[^\]]+\]\.\S+$", t.split("  (released as")[0]) or t.count(".") < 3:
+        return t
+    out = "".join(x if x.startswith("[") else re.sub(r"-(\d{1,4}(?:v\d)?)(?=[\s.]|$)", r" - \1", x).replace(".", " ") for x in re.split(r"(\[[^\]]*\])", t))
+    return re.sub(r"\s+", " ", out).strip()
+
+
 def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None, target_ids=None, episodes=None, movie_meta=None, already_out=False):
     """Evaluate a pre-rename grab or queue item. Returns (severity, reason_str): '', 'warn', or 'blatant'."""
+    release_title = with_spaces(release_title)
     rel = (release_title or "").strip()
     if not rel:
         return "", ""
