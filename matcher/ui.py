@@ -130,6 +130,7 @@ table.sub{width:100%;margin-top:6px}table.sub td{padding:4px 6px;font-size:12px;
     <div class="ctrl">
       <button class="pri" onclick="doAction('/scan',null,null,this)" title="Scan newly unrecognized Shoko files (Pass 1 + Pass 2 AI) & run quick Arr Audit">Scan Now</button>
       <button id="btn-auto1" onclick="toggleSetting('auto_approve_tier1',this)" title="Toggle automatic approval of 99%+ Tier-1 deterministic matches">Auto Tier-1: --</button>
+      <button id="btn-aisure" onclick="toggleSetting('ai_auto_sure',this)" title="Link AI matches without asking when the AI is at least 95% sure, the episode is free and the file is exactly as long as AniDB says. Off: every AI match waits for you">Sure AI Matches: --</button>
       <button id="btn-autobl" onclick="toggleSetting('auto_blocklist_arr',this)" title="Toggle automatic cancel & blocklist of blatant bad grabs in Sonarr/Radarr queues">Auto-Blocklist: --</button>
       <button onclick="const t=document.getElementById('tools-bar');t.style.display=t.style.display==='flex'?'none':'flex'" title="Show or hide maintenance, AVDump, System Health & Debug Report tools">Tools &#9662;</button>
       <input type="search" id="q" placeholder="Filter show or filename..." style="min-width:190px" oninput="renderTable()">
@@ -767,7 +768,7 @@ async function poll(){
     b2.textContent='Auto-Blocklist: '+(bl?'ON':'OFF'); b2.className=bl?'tog-danger':'tog-off';
     const hb=document.getElementById('btn-hunt'), hu=!!(lastData.settings&&lastData.settings.hunt_auto);
     if(hb){hb.textContent='Auto-Hunt: '+(hu?'ON':'OFF'); hb.className=hu?'tog-on':'tog-off';}
-    [['btn-hfb','hunt_fallback','Next-Best'],['btn-spec','specials_auto','Auto-Specials'],['btn-sdx','seadex_auto','SeaDex Upgrades'],['btn-gauto','guard_auto','Auto-Guard']].forEach(([id,k,l])=>{const b=document.getElementById(id);if(!b)return;const on=!!(lastData.settings&&lastData.settings[k]);b.textContent=l+': '+(on?'ON':'OFF');b.className=on?'tog-on':'tog-off';});
+    [['btn-hfb','hunt_fallback','Next-Best'],['btn-spec','specials_auto','Auto-Specials'],['btn-aisure','ai_auto_sure','Sure AI Matches'],['btn-sdx','seadex_auto','SeaDex Upgrades'],['btn-gauto','guard_auto','Auto-Guard']].forEach(([id,k,l])=>{const b=document.getElementById(id);if(!b)return;const on=!!(lastData.settings&&lastData.settings[k]);b.textContent=l+': '+(on?'ON':'OFF');b.className=on?'tog-on':'tog-off';});
     [['btn-r-universe','group_rule_universe','One show per universe'],['btn-r-spin','group_rule_spinoffs','Spin-off series separate'],['btn-r-remake','group_rule_remakes','Remakes separate'],['btn-r-cross','group_rule_crossovers','Alt-universes & parodies separate'],['btn-r-learn','group_learn_pin','Pin my Shoko fixes'],['btn-big-model','group_big_model','Reasoning model']].forEach(([id,k,l])=>{const b=document.getElementById(id);if(b){const on=!!(lastData.settings&&lastData.settings[k]);b.textContent=l+': '+(on?'ON':'OFF');b.className=on?'ok':'';}});
     const ag=!!(lastData.settings&&lastData.settings.auto_sort_groups), b3=document.getElementById('btn-autogrp');
     b3.textContent='Auto-Sort: '+(ag?'ON':'OFF'); b3.className=ag?'tog-on':'tog-off';

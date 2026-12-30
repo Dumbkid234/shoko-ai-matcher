@@ -399,7 +399,44 @@ def match_by_name(arr_hint, series, filename, mi=None, cache=None, trust_name=Fa
     return s, e, f"'{e['title']}' of '{s.get('name')}' by name ({score:.0%})" + (f", length ({dur:.0f} min)" if long_ok else "") + (f", day ({aep.get('air_date')})" if day_ok else "")
 
 
+_RE_SLOT_WARNING = re.compile(r"Release (?:says )?S\d+E\d+ (?:but Sonarr matched|vs Sonarr) S\d+E\d+")
+
+
 def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded=None, mi=None, cache=None):
+    """The exact lists, days and titles (_match_by_lists), and for specials and films a second look at the names. The name
+    finds what no list has, and overrules a list that points at a differently named episode ('Ajin: Confront' listed as
+    'Compel'; 'Two Shots' as 'Two Shots / All or Nothing')."""
+    got, imported = _match_by_lists(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
+    eps = (arr_hint or {}).get("episodes") or []
+    movie = (arr_hint or {}).get("media_type") == "movie"
+    if not arr_hint or got and (got.get("source") == "Override+Arr" or len(got.get("episode_ids") or []) > 1) or not (movie or len(eps) == 1):
+        return got, imported
+    warn = arr_hint.get("arr_warning") or ""
+    if warn and not (_RE_SLOT_WARNING.search(warn) and not re.search(r"(?i)another (?:show|anime)|runtime", warn)):
+        return got, imported    # the release itself is doubted: its slot's title proves nothing
+    if not movie and int(eps[0].get("season") or 0) and got:
+        return got, imported
+    try:
+        hit = match_by_name(arr_hint, id_verified, filename, mi, cache)
+    except Exception as ex:
+        print(f"[WARN] Match by name: {str(ex)[:120]}")
+        hit = None
+    if not hit or (got and hit[1]["episode_id"] in (got.get("episode_ids") or [])):
+        return got, imported
+    s, e, why = hit
+    if warn:
+        show = set().union(*[_name_parts(t)[0] for t in [arr_hint.get("title")] + list(arr_hint.get("alt_titles") or [])[:12]] or [set()])
+        said = _name_parts(re.sub(r"[._]", " ", f"{arr_hint.get('torrent_name') or ''} {os.path.basename(str(arr_hint.get('original_file_path') or ''))}"))[0]
+        mine = _name_parts(e["title"], show)[0]
+        if not mine or not mine <= said:
+            return got, imported    # the download never carried that title
+    if got:
+        why += f"; {got.get('source')} says '{got.get('episode_label')}', which has another name"
+    return {"series_id": s["series_id"], "series_name": s.get("name"), "episode_ids": [e["episode_id"]], "anidb_id": None, "range_start": None, "range_end": None,
+            "episode_label": f"{e['type']} {e['number']} - {e['title']}".strip(" -"), "confidence": 98, "source": "Name+Arr", "meta_flag": "", "reason": why}, imported
+
+
+def _match_by_lists(arr_hint, id_verified, filename, mapping_idx, global_unadded=None, mi=None, cache=None):
     if not arr_hint or arr_hint.get("arr_warning"):
         return None, False
     today = datetime.date.today()
@@ -560,12 +597,12 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
 
     if is_s00 and target_dt:
         # AniDB often leaves a special unnamed ('Episode S1' of Initial D: Legend is TVDB's 'Battle Digest', both
-        # 2022-01-07, 47 of 50 minutes): the same day, the same length and the only one of its kind. Waits for you
+        # 2022-01-07, 47 of 50 minutes): the same day, the same length and the only one of its kind
         dur = float((mi or {}).get("duration_min") or 0)
         unnamed = [(s, e) for s, e in all_eps if e["type"] == "Special" and re.fullmatch(r"(?:episode )?s?\d+", parser.norm_title(e["title"]))
                    and parser.parse_date(e["air_date"]) == target_dt and dur and abs(dur - float(e.get("duration_min") or 0)) <= max(3, 0.1 * dur)]
         if len(unnamed) == 1:
-            return mk(*unnamed[0], 92, "Date + length", f"AniDB's unnamed special of the same day ({aep.get('air_date')}) and length ({dur:.0f} min) as '{aep.get('title')}'"), False
+            return mk(*unnamed[0], 98, "Date + length", f"AniDB's unnamed special of the same day ({aep.get('air_date')}) and length ({dur:.0f} min) as '{aep.get('title')}'"), False
 
     if is_s00 and target_dt:
         hit = _special_of_own_entry(arr_hint, target_dt, mi, cache)
@@ -1353,13 +1390,24 @@ def sweep_pending_tier1():
     return done
 
 
+def _sure_ai_match(fid, match, cache=None):
+    """An AI match you allowed to be linked without you (off unless you turn it on): 95% sure, one free episode, and the file
+    is as long as AniDB says it is. -> bool"""
+    if match.get("source") != "AI Agent" or db.get_setting("ai_auto_sure", "false").lower() != "true" or not match.get("series_id") or len(match.get("episode_ids") or []) != 1:
+        return False
+    dur = float((clients.shoko_mediainfo(fid, cache=cache) or {}).get("duration_min") or 0)
+    e = next((x for x in clients.shoko_list_episodes(match["series_id"], cache=cache) if x["episode_id"] == int(match["episode_ids"][0])), None)
+    want = float((e or {}).get("duration_min") or 0)
+    return bool(e and not e.get("has_file") and dur and want and abs(dur - want) <= max(2.0, 0.1 * want))
+
+
 def _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache):
     # An early streaming drop (CR/AMZN a week before TVDB's date) matched deterministically at 98%+ by episode number
     # and air date, or by a unique episode title, is linked like any other: these sat in Pending a day each
     # (Marronnier S01E12, A Tale of the Secret Saint S01E13). A wrong guess still shows up when AniDB hashes it.
     row_status, row_source = "pending", match["source"]
     eids = match.get("episode_ids") or []
-    if auto_tier1 and row_source in config.TIER1_SOURCES and match["confidence"] >= 98 and (match.get("meta_flag") or "") in ("", "early_release") and eids and not any(e in used_eids_batch for e in eids):
+    if auto_tier1 and (row_source in config.TIER1_SOURCES or _sure_ai_match(fid, match, cache)) and match["confidence"] >= 95 and (row_source == "AI Agent" or match["confidence"] >= 98) and (match.get("meta_flag") or "") in ("", "early_release") and eids and not any(e in used_eids_batch for e in eids):
         try:
             http_pool.shoko_req("POST", f"/api/v3/File/{fid}/Link", payload={"EpisodeIDs": eids})
             used_eids_batch.update(eids)
@@ -1898,7 +1946,7 @@ def build_debug_report(max_traces=15):
             "model": config.OLLAMA_MODEL, "vram_budget_mb": config.VRAM_PAUSE_MB,
             "anibridge_edges": mappings.MAPPINGS.anibridge_edges,
             "anime_ids_loaded": len(mappings.MAPPINGS.anidb_meta),
-            "settings": {"auto_approve_tier1": db.get_setting("auto_approve_tier1", "true").lower() == "true", "auto_blocklist_arr": db.get_setting("auto_blocklist_arr", "false").lower() == "true"},
+            "settings": {"ai_auto_sure": db.get_setting("ai_auto_sure", "false").lower() == "true", "auto_approve_tier1": db.get_setting("auto_approve_tier1", "true").lower() == "true", "auto_blocklist_arr": db.get_setting("auto_blocklist_arr", "false").lower() == "true"},
             "scan_state": config.get_state_snapshot(),
         },
         "proposal_summary": {"by_status": by_status, "by_source": by_source, "by_meta_flag": by_flag, "confidence_buckets": conf_buckets},

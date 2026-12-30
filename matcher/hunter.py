@@ -4796,6 +4796,15 @@ def decide_stalled_queue():
             state, status, hrs = r0.get("trackedDownloadState"), (r0.get("status") or "").lower(), _age_hours(r0)
             msgs = "; ".join(m for r in rows for st in r.get("statusMessages") or [] for m in st.get("messages") or []) or r0.get("errorMessage") or ""
             why = None
+            if arr == "sonarr" and r0.get("_lost") and state == "importing" and hrs >= 1 and all((r.get("episode") or {}).get("hasFile") for r in rows):
+                # imported by import_orphaned; Sonarr never noticed and would show it as 'importing' for ever
+                try:
+                    keep = config.seed_protected(r0.get("indexer"))
+                    http_pool.arr_req(arr, "DELETE", f"/api/v3/queue/{int(r0['id'])}?removeFromClient={'false' if keep else 'true'}&blocklist=false&skipRedownload=true", timeout=60)
+                    config.diag_log("QUEUE_DECIDE", f"Sonarr: '{r0.get('title')}' is imported; its leftover entry left the queue")
+                except Exception as ex:
+                    print(f"[WARN] Leftover queue entry {r0.get('title')}: {ex}")
+                continue
             if (state in ("importBlocked", "importPending") or (state == "importing" and r0.get("_lost"))) and hrs >= BLOCKED_DECIDE_HOURS:
                 why = f"blocked at import for {int(hrs)} h ({msgs[:120]})"
             elif state in ("importBlocked", "importPending") and dl in flagged and hrs >= FLAGGED_BLOCKED_HOURS:

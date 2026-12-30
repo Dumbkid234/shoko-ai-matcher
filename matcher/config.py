@@ -15,7 +15,7 @@ if FORCE_IPV4:
         return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
     socket.getaddrinfo = _ipv4_getaddrinfo
 
-VERSION = "11.1.10"
+VERSION = "11.2.0"
 # Bumped only when file-matching logic changes: pending proposals are then decided again once (not on every release)
 MATCH_LOGIC_VERSION = "11.0.7"
 SHOKO_URL = os.environ["SHOKO_URL"].rstrip("/")
@@ -95,8 +95,8 @@ ANIBRIDGE_URL = "https://github.com/anibridge/anibridge-mappings/releases/latest
 ANIME_IDS_PATH = "/data/anime_ids.json"
 ANIME_IDS_URL = "https://raw.githubusercontent.com/Kometa-Team/Anime-IDs/master/anime_ids.json"
 
-TIER1_SOURCES = {"AniBridge+Arr", "Override+Arr", "IDs+Arr", "IDs+Arr ±1d", "Arr Title", "Auto-Import+Arr"}
-ALLOWED_SETTINGS = {"auto_approve_tier1", "auto_blocklist_arr", "auto_sort_groups", "group_preferences",
+TIER1_SOURCES = {"AniBridge+Arr", "Override+Arr", "IDs+Arr", "IDs+Arr ±1d", "Arr Title", "Auto-Import+Arr", "Name+Arr", "Date + length"}
+ALLOWED_SETTINGS = {"auto_approve_tier1", "ai_auto_sure", "auto_blocklist_arr", "auto_sort_groups", "group_preferences",
                     "group_rule_spinoffs", "group_rule_remakes", "group_rule_crossovers", "group_rule_universe", "group_learn_pin",
                     "poster_auto", "poster_jf_refresh", "group_big_model", "hunt_auto", "hunt_budget", "hunt_fallback", "specials_auto", "seadex_auto", "guard_auto", "adopt_auto"}
 # written by the app itself, never from the UI

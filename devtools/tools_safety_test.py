@@ -332,7 +332,7 @@ def unnamed(minutes, *eps):
     return m and (m["episode_ids"], m["confidence"] < 98)
 
 
-check("unnamed special", unnamed(47.5, EP), ([7], True))
+check("unnamed special", unnamed(47.5, EP), ([7], False))
 check("another length", unnamed(24.0, EP), None)
 check("another day", unnamed(47.5, dict(EP, air_date="2022-02-07")), None)
 check("two of them", unnamed(47.5, EP, dict(EP, episode_id=8, number=2)), None)
@@ -800,6 +800,26 @@ check("may be another special", [audit._copy_of_special(*a) for a in (("Toradora
     ("X.S00E06.OVA", "The Beach", 26.5, 25, 26.47, 25), ("X.S00E06.OVA", "The Beach", 26.5, 3, 24.0, 25), ("X.S00E06.OVA", "The Beach", 26.5, 3, 26.47, 5))], [True, False, False, False, False])
 _pic = {n: bytes((i * k) % 251 for i in range(576)) for n, k in (("a", 7), ("b", 31))}
 check("same picture", [audit.same_picture("a", x, 1500, lambda p, at: _pic[p] if p in _pic else bytes(576)) for x in ("a", "b")] + [audit.same_picture("z", "z", 1500, lambda p, at: bytes(576))], [True, False, False])
+_le, _bi = clients.shoko_list_episodes, animedb.by_id
+def _ep(i, t, d="", m=None, ty="Episode", n=1): return {"episode_id": i, "title": t, "air_date": d, "duration_min": m, "type": ty, "number": n, "has_file": False}
+_wks = {1: [_ep(10, "Dawn Memories", "2025-05-01", 24, n=5)] + [_ep(30 + k, f"Other Title {k}", "", 24, n=k) for k in range(8)], 2: [_ep(11, "Dawn Memories", "2025-12-01", 86, n=3), _ep(12, "Across the Seven Seas", "", 86)],
+        3: [_ep(13, "OVA", "1990-11-09", 55)], 4: [_ep(14, "OVA", "1988-12-21", 60)], 5: [_ep(15, "Compel", "2015-11-27", 105), _ep(16, "Confront", "2016-05-06", 106, n=2)],
+        6: [_ep(17, "The Goodbye Kiss", "2010-12-20", 24, n=12)], 7: [_ep(18, "Sword Art Offline: Ordinal Scale", "2017-09-27", 15, "Special")]}
+clients.shoko_list_episodes = lambda sid, **k: _wks[sid]
+animedb.by_id = lambda **k: None
+def _mbn(title, st, sids, names, mins, day="", movie=False, fn="x.mkv"):
+    h = {"title": st, "media_type": "movie" if movie else "show", "year": int(day[:4] or 0) if day else 0, "episodes": [] if movie else [{"season": 0, "episode": 1, "title": title, "air_date": day}]}
+    r = engine.match_by_name(h, [{"series_id": a, "name": b} for a, b in zip(sids, names)], fn, {"duration_min": mins})
+    return r and r[1]["episode_id"]
+check("specials by name", [_mbn("Omnibus 03: Dawn Memories", "Summer Pockets", (1, 2), ("Summer Pockets", "Summer Pockets Movie"), 86.2, "2025-12-01"),
+    _mbn("Hell's Wind", "Violence Jack", (3, 4), ("Violence Jack: Hell's Wind", "Violence Jack: Evil Town"), 54.6, "1990-11-09"),
+    _mbn("", "Ajin: Demi-Human – Confront", (5,), ("Ajin Collection",), 106, "2016-05-06", True, "Ajin Confront (2016).mkv"),
+    _mbn("The Goodbye Kiss (Hadairo Shougeki Version)", "Samurai Girls", (6,), ("Samurai Girls",), 24, "2010-12-20"),
+    _mbn("Sword Art Offline: Ordinal Scale", "Sword Art Online", (7,), ("Sword Art Online the Movie: Ordinal Scale",), 23.7, "2017-09-27"),
+    _mbn("Dawn Memories", "Summer Pockets", (1, 2), ("Summer Pockets", "Summer Pockets Movie"), 0, ""),
+    _mbn("TBA", "Summer Pockets", (1, 2), ("a", "b"), 86, "")], [11, 13, 16, None, None, None, None])
+clients.shoko_list_episodes, animedb.by_id = _le, _bi
+check("a film's stories need lengths", [engine._segments_of_film([{"duration_min": 85}, {"duration_min": m}], {"duration_min": 85}) for m in (None, 1)], [False, True])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
