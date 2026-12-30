@@ -854,6 +854,14 @@ check("titled despite its number", [hunter._titled_despite_number(t, {"title": s
 _ovl = [{"id": 40 + n, "episodeNumber": 41 + n, "title": f"Pure Pure Pleiades - Clementine Fugitive Version Episode {n}"} for n in (1, 2, 3)] + [{"id": 99, "episodeNumber": 1, "title": "Movie 1 The Undead King"}]
 check("told apart by a number", [hunter._the_only_special(t, _ovl[k], _ovl, True, "Overlord") for t, k in (("Overlord (2015) - S00E44 - Pure Pure Pleiades Clementine Fugitive Version Episode 3 [WEBDL-1080p][AV1]", 2),
     ("Overlord (2015) - S00E44 - Pure Pure Pleiades Clementine Fugitive Version Episode 3 [WEBDL-1080p][AV1]", 1), ("Overlord Pure Pure Pleiades Clementine Fugitive Version [1080p]", 0), ("[x] Overlord Pure Pure Pleiades Clementine Fugitive Version Episode 2 [1080p]", 1))], [True, False, False, True])
+_gs, _mi, _le = db.get_setting, clients.shoko_mediainfo, clients.shoko_list_episodes
+db.get_setting = lambda k, d="": "true" if k == "ai_auto_sure" else _gs(k, d)
+clients.shoko_mediainfo = lambda *a, **k: {"duration_min": 23.0}
+clients.shoko_list_episodes = lambda *a, **k: [{"episode_id": 9, "duration_min": 24, "has_file": False}]
+_sm = lambda f, why="fits", flag="", eid=9: engine._sure_ai_match(1, {"source": "AI Agent", "series_id": 3, "episode_ids": [eid], "reason": why, "meta_flag": flag, "_file": f})
+check("sure AI matches", [_sm("Kurokos Basketball - S00E10 - Tip-off.mkv"), _sm("Saint Seiya (1986) - S03E05 - 104 - Death.mkv"), _sm("Show - S00E02 - X.mkv", "[Arr Check: removed before] sure"), _sm("Show - S00E02 - X.mkv", flag="early_release"),
+    _sm("Show - S00E02 - X.mkv", eid=8), _sm("Ajin Confront (2016).mkv"), _sm("")], [True, False, False, False, False, True, False])
+db.get_setting, clients.shoko_mediainfo, clients.shoko_list_episodes = _gs, _mi, _le
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

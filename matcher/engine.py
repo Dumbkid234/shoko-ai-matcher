@@ -1435,7 +1435,12 @@ def sweep_pending_tier1():
 
 def _sure_ai_match(fid, match, cache=None):
     """An AI match you allowed to be linked without you (off unless you turn it on): 95% sure, one free episode, and the file
-    is as long as AniDB says it is. -> bool"""
+    is as long as AniDB says it is. Never against a warning: told that Saint Seiya S03E05 was the 2024 remake, the AI called
+    the warning mistaken and was 100% sure. And only specials and films: a regular episode the exact rules couldn't place
+    has something wrong with it. -> bool"""
+    why, name = str(match.get("reason") or ""), str(match.get("_file") or "")
+    if match.get("meta_flag") or re.search(r"\[Arr Check|title differs|\[DUPLICATE|WARN", why) or not name or re.search(r"(?<![A-Za-z0-9])S0*[1-9]\d*E\d", name, re.I):
+        return False
     if match.get("source") != "AI Agent" or db.get_setting("ai_auto_sure", "false").lower() != "true" or not match.get("series_id") or len(match.get("episode_ids") or []) != 1:
         return False
     dur = float((clients.shoko_mediainfo(fid, cache=cache) or {}).get("duration_min") or 0)
@@ -1708,6 +1713,7 @@ def run_scan(force_rescan_pending=False):
                 if match is not None:
                     det_count += 1
                     match = _apply_undo_memory(fid, match)
+                    match["_file"] = filename
                     row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)
                     if did_auto:
                         auto_linked += 1
@@ -1727,6 +1733,7 @@ def run_scan(force_rescan_pending=False):
                     if match is not None:
                         det_count += 1
                         match = _apply_undo_memory(fid, match)
+                        match["_file"] = filename
                         row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)
                         if did_auto:
                             auto_linked += 1
@@ -1767,6 +1774,7 @@ def run_scan(force_rescan_pending=False):
                         match = {"series_id": None, "series_name": None, "episode_ids": [], "anidb_id": None, "range_start": None, "range_end": None, "episode_label": None, "confidence": 0, "source": "AI Agent", "meta_flag": "", "reason": f"Agent error: {ex}"[:1000]}
 
                 match = _apply_undo_memory(fid, match)
+                match["_file"] = filename
                 row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)
                 if did_auto:
                     auto_linked += 1
