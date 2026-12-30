@@ -447,11 +447,15 @@ def match_by_name(arr_hint, series, filename, mi=None, cache=None, trust_name=Fa
 def _entry_in_the_title(arr_hint, unadded, mi=None, cache=None):
     """A special TVDB lists under one show and AniDB as an episode of another: Genshiken S00E12 'More Otaku no Video 1985' is
     the second episode of 'Otaku no Video', an entry Shoko didn't have. The one entry whose whole name (three words or
-    more) stands in the title is added, and its episode of exactly that title taken. -> (series, episode, why) or None"""
+    more) stands in the title is added, and its episode of that title taken (AniDB: '1985 More Otaku no Video'). -> (series, episode, why) or None"""
     aep = arr_hint["episodes"][0]
     want, show = parser.norm_title(aep.get("title") or ""), parser.norm_title(arr_hint.get("title") or "")
     named = {}
-    for g in unadded or []:
+    try:
+        known = clients.shoko_search_series(aep.get("title") or "", local_only=False, cache=cache)[:8] if len(want.split()) >= 3 else []
+    except Exception:
+        known = []
+    for g in list(unadded or []) + known:
         t = parser.norm_title(g.get("title") or "")
         if g.get("anidb_id") and len(t.split()) >= 3 and len(t) >= 10 and f" {t} " in f" {want} " and t != want and t not in show and show not in t:
             named[int(g["anidb_id"])] = g
@@ -459,7 +463,7 @@ def _entry_in_the_title(arr_hint, unadded, mi=None, cache=None):
         return None
     aid, g = next(iter(named.items()))
     sid, name = clients.shoko_ensure_anidb_series(aid, cache=cache)
-    hits = [e for e in clients.shoko_list_episodes(sid, cache=cache) if parser.norm_title(e.get("title") or "") == want and not e.get("has_file")]
+    hits = [e for e in clients.shoko_list_episodes(sid, cache=cache) if sorted(parser.norm_title(e.get("title") or "").split()) == sorted(want.split()) and not e.get("has_file")]
     dur, listed = float((mi or {}).get("duration_min") or 0), float((hits[0].get("duration_min") if hits else 0) or 0)
     if len(hits) != 1 or (dur and listed and abs(dur - listed) > max(3.0, 0.15 * listed)):
         return None
