@@ -43,8 +43,19 @@ def _prowlarr_search(query, movie=False):
     return list(config.ttl_cached(key, 1200, lambda: _prowlarr_ask(query, movie)))
 
 
+def _plain_query(query):
+    """'Gundam GQuuuuuuX -Beginning-' tells most indexers to leave 'Beginning' out, and '~', '!', ':' or '…' at a word's edge
+    finds nothing on others. Inside a word they stay ('Re:Zero', "I'll")."""
+    return " ".join(_re.sub(r"(?<!\w)[^\w\s]+|[^\w\s]+(?!\w)", " ", str(query)).split())
+
+
 def _prowlarr_ask(query, movie=False):
-    cats = ["2000"] if movie else ["5000", "5070"]
+    plain = _plain_query(query)
+    return (_ask_prowlarr(plain, movie) if plain else []) or (_ask_prowlarr(query, movie) if plain != query else [])
+
+
+def _ask_prowlarr(query, movie=False):
+    cats = ["2000", "5070"] if movie else ["5000", "5070"]   # anime trackers file films under anime
     qs = urllib.parse.urlencode([("query", query), ("type", "search"), ("limit", "1000")] + [("categories", c) for c in cats])
     res = http_pool.http_json("GET", f"{config.PROWLARR_URL}/api/v1/search?{qs}", headers={"X-Api-Key": config.PROWLARR_KEY}, timeout=120)
     return [r for r in res if not _RE_UPSCALE.search(r.get("title") or "")] if isinstance(res, list) else []
@@ -403,7 +414,14 @@ def _season_for_special(t, ep, size):
     t = _re.sub(r"[._]", " ", t or "")
     mins = int(ep.get("runtime") or 0)
     return bool(mins >= 5 and _RE_WHOLE_SEASON.search(t) and not _re.search(r"\b(?:OVAs?|OADs?|ONAs?|specials?|movies?|film|S00\w*|special edition)\b", t, _re.I)
-                and int(size or 0) > mins * 0.35e9)
+                and (int(size or 0) > mins * 0.35e9 or _show_is_called(ep)))
+
+
+def _show_is_called(ep):
+    """The special has a name that AniDB also gives a whole TV series ('Pandora in the Crimson Shell: Ghost Urn' is both the
+    OVA and the 12 episodes): 'Ghost Urn S01' is the series then, however small. -> bool"""
+    from . import animedb
+    return any(str(h.get("type") or "").upper() == "TV" and int(h.get("episodes") or 0) > 3 for h in animedb.lookup_title(ep.get("title") or ""))
 
 
 def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id=None, failed=()):
@@ -769,17 +787,25 @@ def _special_in_other_series(ep, sid, show_title):
             return len(t) >= 10 or len(tw) >= 1
         ew = words(et)
         return len(tw) >= 2 and len(ew) >= 2 and len(tw & ew) / len(tw | ew) >= 0.6
+    day = parser.parse_date(ep.get("airDate"))
+    def near(e):
+        # 'Farewell to Space Battleship Yamato' is the film of 1978, 'Farewell, Space Battleship Yamato' an episode of 2019
+        d = parser.parse_date(e.get("airDate"))
+        return not day or not d or abs((day - d).days) <= 800
     try:
         others = [x for x in config.ttl_cached("sonarr_series_list", 600, lambda: http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or [])
                   if int(x.get("id") or 0) != int(sid) and ((parser.norm_title(x.get("title") or "").split() or [""])[0] == first
                       # or the special's title starts with that series' name: The Fruit of Grisaia S00E16 'Grisaia:
                       # Phantom Trigger - 03. Stargazer' is episode 3 of 'Grisaia: Phantom Trigger'
                       or (len(norm(x.get("title"))) >= 10 and len((x.get("title") or "").split()) >= 2 and t.startswith(norm(x.get("title")))))]
-        others.sort(key=lambda x: not t.startswith(norm(x.get("title"))))
-        for x in others[:6]:
+        # nearest names first: of fifteen 'Mobile Suit Gundam ...' only six were looked at, and SEED Destiny's 'Special Edition
+        # III' was downloaded again while SEED's own specials held it
+        mine = words(show_title)
+        others.sort(key=lambda x: (not t.startswith(norm(x.get("title"))), -len(mine & words(x.get("title")))))
+        for x in others[:15]:
             eps = config.ttl_cached(f"sonarr_eps:{x['id']}", 3600,
                                     lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(x['id'])}", timeout=60) or [])
-            if any(e.get("hasFile") and same(e.get("title")) for e in eps):
+            if any(e.get("hasFile") and same(e.get("title")) and near(e) for e in eps):
                 return x.get("title")
             # the special's title carries the other series' name before the episode's own: Lupin III S00E62 'The
             # Woman Called Fujiko Mine: Ghost Town' is episode 'Ghost Town' of 'Lupin the Third: The Woman Called
@@ -3124,8 +3150,12 @@ def _certain_film(rel_title, m, own_names, size):
     names = " ".join(own_names)
     if _re.search(r"\b(?:extras|bonus|trailers?|nc(?:op|ed)|soundtrack|ost)\b", core, _re.I) or (_re.search(r"\w\W*\s\+\s*[A-Z]\w{2,}", core) and "+" not in names):
         return False
-    if _re.search(r"\bE\d{2}", core) or _re.search(r"\s-\s*\d{2,3}(?:v\d)?\s*(?:[\[(]|$)", core.strip()):
-        return False   # an episode ('...Seiran.Three.2019.E041080p...' for the film 'Seiran 1')
+    if _re.search(r"\bE\d{2}", core) or _re.search(r"\s-\s*\d{2,3}(?:v\d)?\s*(?:[\[(|/]|$)", core.strip()):
+        return False   # an episode ('...Seiran.Three.2019.E041080p...' for the film 'Seiran 1'; '... Gekitotsu - 02 | Legend of ...')
+    front = _re.split(r"(?i)\s*[\[(]|\b\d{3,4}[pix]\d*\b|\b(?:bd|dvd|web|blu)", core.strip(), maxsplit=1)[0]
+    ours = set(_re.findall(r"\d+", names)) | {str(y + d) for y in audit.movie_years(m) for d in (-1, 0, 1)}
+    if any(x not in ours for x in _re.findall(r"(?<!\d)\d{3,4}(?!\d)", front)):
+        return False   # 'Space.Battleship.Yamato.2199-18-SUB' is not the film of 1977
     last = _re.search(r"\b(\d{1,2}|ii|iii|iv|v|vi)\s*$", str(m.get("title") or ""), _re.I)
     if last:
         n = _ROMAN.get(last.group(1).lower()) or int(last.group(1))
@@ -3219,7 +3249,8 @@ def _movie_title_ok(rel_title, m, names):
     df = audit._title_df()
     rel_tok = audit._title_tokens(_re.sub(r"\[[^\]]*\]", " ", rel_title))
     best = 0.0
-    for n in names:
+    short = _short_title(names[0]) if names else ""   # 'Area 88 - Act 3' is 'Area 88 Act III: Burning Mirage'
+    for n in list(names) + ([short] if _instalments(short) else []):
         nt = audit._title_tokens(n)
         if not nt:
             continue
@@ -3263,10 +3294,16 @@ def _is_the_tv_show(rel_title, m):
     core = _re.split(r"\s*[\[(]|\s+(?:19|20)\d\d\b|\s+\d{3,4}p\b|\s+(?:DVD|BD|BluRay|WEB)", t, maxsplit=1, flags=_re.I)[0].strip(" -")
     try:
         from . import animedb   # each of its names: '[DB] Mirai Shounen Conan | Future Boy Conan [Dual Audio 10bit BD1080p]'
-        tv = [x for c in _re.split(r"\s+[|/]\s+", core) for x in animedb.lookup_title(c.strip(" -")) if str(x.get("type") or "").upper() in ("TV", "ONA")]
+        found = [x for c in _re.split(r"\s+[|/]\s+", core) for x in animedb.lookup_title(c.strip(" -"))]
     except Exception:
         return False
+    tv = [x for x in found if str(x.get("type") or "").upper() in ("TV", "ONA")]
     if not tv:
+        return False
+    # 'GQuuuuuuX -Beginning-' is a synonym of the series too, but 'Beginning' stands in the film's title only
+    words = lambda x: set(parser.norm_title(x).split())
+    if any((words(core) & words(x.get("title") or "")) - set().union(*[words(y.get("title") or "") for y in tv])
+           for x in found if str(x.get("type") or "").upper() == "MOVIE"):
         return False
     ry, year = parser.extract_source_year(rel_title), int(m.get("year") or 0)
     return not (ry and year and int(ry) == year and all(int(x.get("year") or 0) != year for x in tv))
@@ -3304,6 +3341,8 @@ def _film_release_ok(t, m, own_names):
     names, spaced = " ".join(own_names), _re.sub(r"[._]", " ", t)
     if _RE_CAM.search(spaced) or (_RE_MANY.search(spaced) and not _RE_MANY.search(names)) or _mostly_other_words(t, own_names):
         return False   # filmed in a cinema; the show's shorts, specials or OVAs together; another title
+    if _re.search(r"\b(?:act|part|vol(?:ume)?|chapter)s?\W*\d\s*(?:&(?:amp;|#?38;)?|\+|and|~)\s*\d\b", spaced, _re.I):
+        return False   # 'Area 88 - Act 1 & 2'
     if _RE_FILM_PACK.search(spaced) and not _RE_FILM_PACK.search(names):
         return False
     return not _is_the_tv_show(t, m)
@@ -5398,7 +5437,10 @@ def fix_blocked_imports():
         if not ((quality or {}).get("quality") or {}).get("id"):
             quality = _quality_of_file(dl, v.get("path"))
         if not ((quality or {}).get("quality") or {}).get("id"):
-            continue
+            if int(ep.get("seasonNumber") or 0) != 0 or ep.get("hasFile"):
+                continue
+            # nothing names a quality ('[SMC] Sailor Moon SuperS Memorial (LD.H264.AAC)', a LaserDisc): the lowest, so any better copy replaces it
+            quality = {"quality": {"id": 1, "name": "SDTV"}, "revision": {"version": 1, "real": 0, "isRepack": False}}
         files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [ep_id], "quality": quality,
                   "languages": v.get("languages") or x.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "",
                   "downloadId": dl, "indexerFlags": 0}]

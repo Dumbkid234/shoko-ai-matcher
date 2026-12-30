@@ -256,6 +256,7 @@ def _name_words(name):
     """The words of a release's name, group and all, without its extension and what an indexer adds in brackets at the end"""
     n = parser.basename(str(name or "").strip())
     n = re.sub(r"\.(?:mkv|mp4|avi|nzb|ts)\b.*$", "", n, flags=re.I)
+    n = re.sub(r"(?<![\d.])(\d{1,3})\.5(?!\d)", r"\1half", n)    # episode 12.5 is not episode 12
     return set(re.sub(r"[^a-z0-9]+", " ", n.lower()).split())
 
 
@@ -282,12 +283,19 @@ def _removed_before(rel, title, eps, rows=None):
             rows += [(re.sub(r"E\d+", slot[3:], r[0]), re.sub(r"(?i)(S\d+)E\d+", r"\1" + slot[3:], r[1] or ""), r[2]) for r in c.execute(
                 "SELECT target_label, actual_label, reason FROM arr_audits WHERE arr_type='sonarr' AND audit_key LIKE 'remake:%' AND status='deleted' AND title=? AND target_label LIKE ?",
                 (title or "", slot[:3] + "E%"))]
+    doubtful = 0
     for lbl, was, why in rows:
         was = re.search(r"Pre-import:\s*(.+)$", was or "")[1] if "Pre-import:" in (was or "") else was
         w = _name_words(was)
         both = len(w & words) / (len(w | words) or 1)
+        if any(re.fullmatch(r"\d{1,4}(?:half)?", x) for x in w ^ words):
+            continue    # another episode number
         if len(w) >= 4 and (both >= 0.85 or both >= 0.7 and _group_tag(was) and _group_tag(was) == _group_tag(rel)):   # the same with 'MULTi' for 'DUAL'
-            return (why or "wrong file")[:160]
+            if not re.match(r"(?:Wrong Duplicate|Shoko ED2K aired)", why or ""):
+                return (why or "wrong file")[:160]
+            doubtful += 1       # a matter of which number an episode has, and that was sometimes ours to correct: only the second time
+            if doubtful >= 2:
+                return (why or "wrong file")[:160]
     return ""
 
 
@@ -481,7 +489,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             elif ep_dt:
                 if ep_dt > today + datetime.timedelta(days=14) and rel_yr <= today.year:
                     blatant.append(f"Release year ({rel_yr}) conflicts with future Sonarr air date ({ep_dt.isoformat()})")
-                elif abs(rel_yr - ep_dt.year) > 1 and (not ser_yr or abs(rel_yr - ser_yr) > 1):
+                elif abs(rel_yr - ep_dt.year) > 1 and (not ser_yr or abs(rel_yr - ser_yr) > 1) and str(rel_yr) not in str(eps[0].get("title") or ""):   # 'More Otaku no Video 1985'
                     warns.append(f"Release year ({rel_yr}) conflicts with Sonarr air year ({ep_dt.year})")
 
     # 5b. Grabbed for a special, named for a film you have: 'My Hero Academia World Heroes Mission' for S00E01 came back from
@@ -1158,10 +1166,24 @@ def _no_research(reason):
     return r.startswith("Grabbed for special") or r.startswith("The special S00E") or ("the show of the same name from" in r and "you have too" in r)
 
 
+def _refused_often(audit_key, times=4, hours=6):
+    """Four refusals for one episode in six hours: Sonarr's own search only brings more of the same (forty 'Lupin III - Part 6'
+    in a row for the 1971 episode 6). The Hunter goes on looking for it by its own rules. -> bool"""
+    with db.db_conn() as c:
+        r = c.execute("SELECT arr_type, title, target_label FROM arr_audits WHERE audit_key=?", (audit_key,)).fetchone()
+        if not r or not re.match(r"S\d+E\d+", r["target_label"] or ""):
+            return False
+        n = c.execute("SELECT COUNT(*) FROM arr_audits WHERE arr_type=? AND title=? AND substr(target_label,1,6)=? AND status='blocklisted' AND updated_at>datetime('now', ?)",
+                      (r["arr_type"], r["title"], r["target_label"][:6], f"-{int(hours)} hours")).fetchone()[0]
+    return n >= times - 1
+
+
 def blocklist_arr_queue_item(arr_type, queue_id=None, download_id="", release_title="", audit_key=None, skip_redownload=False):
     qid = int(queue_id) if queue_id else find_queue_item_id(arr_type, download_id, release_title)
     if not qid:
         raise RuntimeError(f"Item is no longer in {arr_type} queue (may have already finished importing)")
+    if audit_key and not skip_redownload:
+        skip_redownload = _refused_often(audit_key)
     keep = False
     try:
         q = http_pool.arr_req(arr_type, "GET", "/api/v3/queue?pageSize=2000", timeout=30) or {}
@@ -1614,6 +1636,9 @@ def special_by_shared_absolute(rel, eps, series_id):
     p = parser.parse_anime_filename(rel or "")
     if p.get("season") == 0 and not _carries_a_part(rel, eps[0].get("title")):
         show = next((s.get("title") or "" for s in clients.sonarr_series_list() if int(s.get("id") or 0) == int(series_id)), "") if config.ANIME_SONARR_URL else ""
+        # by every name of the show: 'Urusei Yatsura' alone was read as 'Urusei Yatsura 1', Sonarr calling the show Those Obnoxious Aliens
+        ser = next((s for s in clients.sonarr_series_list() if int(s.get("id") or 0) == int(series_id)), {}) if show else {}
+        show = " ".join([show] + [a.get("title") or "" for a in ser.get("alternateTitles") or []] + list(_anidb_titles(ser.get("tvdbId")) or []) if show else [])
         other = _names_other_special(rel, eps[0], series_id, show=show) if show else None
         if other:
             return f"The special S00E{int(eps[0].get('episode') or 0):02d} is '{eps[0].get('title')}'; this release is '{other}'"

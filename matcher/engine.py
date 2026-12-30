@@ -211,6 +211,15 @@ def _check_runtime_flag(mi, ep_dur_min):
     return ""
 
 
+def _double_finale(all_eps, e, arr_eps, mi):
+    """The last episode of a season, aired this very day, twice as long: a one-hour finale ('The Detective Is Already Dead' S2 E13,
+    47 minutes). AniDB lists it with the usual length until someone corrects it. -> bool"""
+    reg = [int(x.get("number") or 0) for x in all_eps if x.get("type") == "Episode"]
+    a, b = parser.parse_date(e.get("air_date")), parser.parse_date((arr_eps or [{}])[0].get("air_date"))
+    dur, want = float((mi or {}).get("duration_min") or 0), float(e.get("duration_min") or 0)
+    return bool(len(arr_eps or []) == 1 and len(reg) >= 6 and int(e.get("number") or 0) == max(reg) and a and b and abs((a - b).days) <= 1 and want and 1.7 <= dur / want <= 2.3)
+
+
 def _unmatched_to_retry(hours=20):
     """Pending files nothing was found for, decided 20+ hours ago: tried again once a day, because AniDB gets a new weekly
     episode a day or two after it aired ('Dark Machine' 11 waited for a click). A file the model gave no answer for (it is
@@ -539,6 +548,8 @@ def _match_by_lists(arr_hint, id_verified, filename, mapping_idx, global_unadded
             if len(matched_shoko) == len(ep_nums) and matched_shoko:
                 e0 = matched_shoko[0]
                 rt_warn = _check_runtime_flag(mi, e0.get("duration_min"))
+                if rt_warn and etype == "Episode" and _double_finale(all_s_eps, e0, arr_eps, mi):
+                    rt_warn = ""
                 want_m, has_m = float(e0.get("duration_min") or 0), float((mi or {}).get("duration_min") or 0)
                 if not rt_warn and etype != "Episode" and want_m >= 10 and has_m and not 0.65 <= has_m / want_m <= 1.45:
                     rt_warn = f"Runtime {has_m:.0f}m for a special of {want_m:.0f}m"   # 24 minutes as the 15-minute 'Sword Art Offline'
