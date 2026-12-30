@@ -299,6 +299,16 @@ def _removed_before(rel, title, eps, rows=None):
     return ""
 
 
+def _is_an_ova_series(title):
+    """The show itself is an OVA ('Key the Metal Idol'): the word in a release's name says nothing against its episodes. -> bool"""
+    try:
+        from . import animedb
+        kinds = {str(h.get("type") or "").upper() for h in animedb.lookup_title(title or "")}
+    except Exception:
+        return False
+    return "OVA" in kinds and "TV" not in kinds
+
+
 def with_spaces(rel):
     """A fansub name an indexer wrote with dots, as it was: '[Erai-raws].Diamond.no.Ace-Act.II.Second.Season.Part.2-07.[1080p...'
     read as 'Diamond no Ace-Act II Second Season Part', so the guard let through what it refused with spaces. -> name"""
@@ -367,6 +377,9 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                 if ser and (_h._own_title_season(rel, ser) in {int(e.get("season") or 0) for e in eps}
                             or any(n in {int(e.get("season") or 0) for e in eps} and f" {t} " in flat for t, n in _h._season_titles(ser).items())):
                     hits = []
+                elif ser and any(re.sub(r"\W", "", str(a.get("title") or "").lower()) == nt.replace(" ", "") and a.get("sceneSeasonNumber") in (None, -1) and a.get("seasonNumber") in (None, -1)
+                                 for a in [{"title": ser.get("title")}] + list(ser.get("alternateTitles") or [])):
+                    hits = []       # a name of the whole show: 'Dragon Ball Z Kai', 'Kiss x Sis' for KissXSis
                 elif ser and ser.get("id"):
                     # a season runs for years: 'Pokemon Horizons' (2023) is still right for its 2026 episodes
                     sns = {int(e.get("season") or 0) for e in eps}
@@ -389,7 +402,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                 blatant.append(f"Release contains '{mj.group(1)}' (extra/promo grabbed for regular S{int(eps[0].get('season') or 0):02d}E{int(eps[0].get('episode') or 0):02d})")
         mo = parser._RE_SOURCE_OVA.search(rel)
         if mo and not parser._RE_SOURCE_OVA.search(title_ctx):
-            if arr_type == "sonarr" and eps and (eps[0].get("season") or 0) > 0:
+            if arr_type == "sonarr" and eps and (eps[0].get("season") or 0) > 0 and not _is_an_ova_series(target_title):
                 warns.append(f"Release contains '{mo.group(1)}' (special/OVA grabbed for regular S{int(eps[0].get('season') or 0):02d}E{int(eps[0].get('episode') or 0):02d})")
 
     # 2b. A special that shares the show's own name (Gantz S00E02 'Gantz', the 2011 live-action film): a release named
@@ -561,7 +574,15 @@ def validate_arr_source(arr_hint, filename, mi=None):
 
     # Runtime check
     dur_min = (mi or {}).get("duration_min")
-    if isinstance(dur_min, (int, float)) and 0 < dur_min < 4.0:
+    listed = float(arr_hint.get("runtime") or 0)
+    if isinstance(dur_min, (int, float)) and dur_min > 0 and listed:
+        if arr_type == "radarr" and listed >= 40 and abs(dur_min - listed) <= max(2.0, 0.03 * listed):
+            # the year of a new edition ('Laputa.Castle.in.the.Sky.2014...'), and the length to the minute
+            reasons = [r for r in reasons if not re.match(r"Release year \(\d+\) (?:conflicts with|differs from) Radarr[^;]*$", r)]
+        if arr_type == "sonarr" and dur_min >= 1.6 * listed:
+            # 'Burn the Witch' of 60 minutes is no 20-minute episode of the show, whatever its name leaves out
+            reasons = [r for r in reasons if not ("has the show's own name" in r and r.count(";") <= 1)]
+    if isinstance(dur_min, (int, float)) and 0 < dur_min < 4.0 and not 0 < listed <= 6:
         if arr_type == "radarr":
             reasons.append(f"Duration is only {dur_min}m for a Radarr movie (likely trailer/extra)")
         else:
@@ -661,6 +682,10 @@ def _is_another_you_have(name, minutes, show, slot_title, others):
     for t, m, *_ in others:
         own = _title_tokens(t) - base - {"movie", "film"}
         if m and (minutes is None or abs(m - minutes) <= 1) and own and max(map(len, own)) >= 6 and own <= words:
+            if len(own) == 1:   # one common word is no title: 'Air in Summer - Universe' was refused as the film 'The Summer'
+                said = _title_tokens(parser.parse_anime_filename(name or "").get("title") or "") - base - {"movie", "film"}
+                if said != own:
+                    continue
             return t
     return None
 
