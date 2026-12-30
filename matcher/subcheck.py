@@ -147,6 +147,13 @@ def _foreign_subs(f):
     return bool(subs) and not any(readable({"language": x}) for x in subs) and not any(a.startswith("en") for a in lang("audioLanguages"))
 
 
+def _nothing_to_read(f):
+    """Sonarr's own reading of the file: Japanese (or unnamed) audio and no subtitle track at all: a raw, or lines in the
+    picture or beside it. Only a look tells. -> bool"""
+    mi = f.get("mediaInfo") or {}
+    return bool(mi) and not str(mi.get("subtitles") or "").strip() and "en" not in {x.strip().lower()[:2] for x in str(mi.get("audioLanguages") or "").split("/")}
+
+
 def _sonarr_own(seen, had):
     """Downloads Sonarr found by itself (a new show's first search: 33 Eyeshield 21 episodes with Portuguese and Spanish
     subtitles only) never were the Hunter's, so nothing looked at them. -> [(arr, file record, item key, release)]"""
@@ -161,7 +168,7 @@ def _sonarr_own(seen, had):
     out = []
     for sid in sorted({v[2] for k, v in imp.items() if not done(k, v[1])}):
         for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=60) or []:
-            if int(f["id"]) in imp and _foreign_subs(f) and not done(int(f["id"]), imp[int(f["id"])][1]):
+            if int(f["id"]) in imp and (_foreign_subs(f) or _nothing_to_read(f)) and not done(int(f["id"]), imp[int(f["id"])][1]):
                 ep, rel, _ = imp[int(f["id"])]
                 out.append(("sonarr", f, f"sonarr:ep:{ep}", rel))
     return out
