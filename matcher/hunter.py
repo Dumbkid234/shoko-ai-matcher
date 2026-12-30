@@ -1686,6 +1686,15 @@ def _titled_as_another(t, ep, specials, show_title):
         _special_match(t, sp, named, show_title) for sp in specials if int(sp.get("id") or 0) != int(ep.get("id") or 0))
 
 
+_RE_RECAP = _re.compile(r"\b(?:recap|digest|summary|highlights?|compilation|soushuuhen|omnibus)\b", _re.I)
+
+
+def _no_recap(t, special_title):
+    """A recap special and a release that says nothing of a recap: 'Clear Card Arc: Recap' was sent the whole 'Clear Card
+    Arc' twice, 15 GB each. -> bool"""
+    return bool(_RE_RECAP.search(special_title or "")) and not _RE_RECAP.search(_re.sub(r"[._]", " ", t or "")) and not _RE_S00.search(t or "")
+
+
 def _special_release_ok(t, ep, specials, show_title):
     """Sonarr's mapping of a release onto a special (S00) is trusted only when the release says it is one (S00E10,
     'OVA', 'Special', 'Movie') or names this special by its title: '[Exiled-Destiny].Hell.Girl.Three.Vessels.Ep10'
@@ -1868,7 +1877,8 @@ def hunt_sonarr(budget, now, report):
                 # your films, and the show's other specials that have a file: 'Afro Samurai Resurrection' is one of them
                 films = audit._your_films() + [(e.get("title") or "", 1, 0) for e in specials if e.get("hasFile") and int(e.get("id") or 0) != int(ep.get("id") or 0)]
                 pool = [r for r in pool if not audit._is_another_you_have(r["title"], None, title, ep.get("title") or "", films)
-                        and not audit.film_for_short_special(r["title"], ep.get("title") or "", ep.get("runtime"))]
+                        and not audit.film_for_short_special(r["title"], ep.get("title") or "", ep.get("runtime"))
+                        and not _no_recap(r["title"], ep.get("title") or "")]
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
                            key=lambda r: _rank(r, seadex), reverse=True)
             pushed, why, sent_title = None, "nothing found on your indexers", ""
@@ -4416,6 +4426,16 @@ ORPHAN_TRIES = 4
 ORPHAN_RETRY_HOURS = 2
 
 
+def _by_own_title(vids, ser, eps):
+    """The videos of a finished download with the episodes their season's own title and number say, when that holds for
+    every one of them. -> [video with "episodes"] or []"""
+    if not vids or not _season_titles(ser) or any(_RE_RAWS.search(os.path.basename(str(v.get("path") or ""))) for v in vids):
+        return []
+    hit = own_title_files([os.path.basename(str(v["path"])) for v in vids], ser, eps)
+    out = [dict(v, episodes=[hit[os.path.basename(str(v["path"]))]]) for v in vids if os.path.basename(str(v["path"])) in hit]
+    return out if len(out) == len(vids) else []
+
+
 def import_orphaned(days=5):
     """A download that finished but that Sonarr dropped from its queue without importing or failing it ('[Lake Fansub]
     Trava - 01-04.mkv', grabbed for all five parts, holding four): its folder is still in the download client's
@@ -4500,6 +4520,16 @@ def import_orphaned(days=5):
                     done += 1
             except Exception as ex:
                 print(f"[WARN] Finished download '{title[:60]}': {str(ex)[:100]}")
+        if vids and not ok:
+            # Sonarr can't read the name ('Getter Robo Go - 02' for its Getter Robo): 30 finished episodes lay in their folders
+            try:
+                ser = http_pool.arr_req("sonarr", "GET", f"/api/v3/series/{sid}", timeout=30) or {}
+                hit = _by_own_title(vids, ser, config.ttl_cached(f"orphan_eps:{sid}", 60, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or []))
+            except Exception:
+                hit = []
+            if hit:
+                vids, ok = hit, True
+                ids = [int(e["id"]) for v in vids for e in v["episodes"]]
         if not ok or len(ids) != len(set(ids)):
             continue
         files = [{"path": v["path"], "seriesId": sid, "episodeIds": [int(e["id"]) for e in v["episodes"]], "quality": v.get("quality"),
