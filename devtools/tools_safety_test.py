@@ -894,6 +894,12 @@ check("refused often", [audit._refused_often("ro:3"), audit._refused_often("ro:9
 _dd = ("S03E02 - The Twin Pillars", "[Erai-raws] Ginga Eiyuu Densetsu - Die Neue These - Gekitotsu - 02 [1080p]", "Wrong Duplicate Episode! Valid copy already exists")
 check("a doubtful removal counts from the second", [bool(audit._removed_before("[Erai-raws] Ginga Eiyuu Densetsu - Die Neue These - Gekitotsu - 02 [1080p].mkv", "LOGH", [{"season": 3, "episode": 2}], rows=[_dd] * n)) for n in (1, 2)]
       + [bool(audit._removed_before("[EJF] Honey and Clover - 12.5 [DVD 576p FLAC AC3] (Dual Audio)", "H", [{"season": 0, "episode": 1}], rows=[("S00E01", "[EJF] Honey and Clover - 12 [DVD 576p FLAC AC3] (Dual Audio)", "a remake")]))], [False, True, False])
+check("search words", [hunter._plain_query(x) for x in ("Gundam GQuuuuuuX -Beginning-", "Unless… ~Next Shine~", "Re:Zero K-ON! I'll", "Haikyu!!")], ["Gundam GQuuuuuuX Beginning", "Unless Next Shine", "Re:Zero K-ON I'll", "Haikyu"])
+from matcher import animedb as _adb
+_lt = _adb.lookup_title
+_adb.lookup_title = lambda t, limit=8: [{"title": "Kidou Senshi Gundam: GQuuuuuuX", "type": "TV", "year": 2025}, {"title": "Kidou Senshi Gundam: GQuuuuuuX - Beginning", "type": "MOVIE", "year": 2025}] if "GQ" in t else [{"title": "Mirai Shounen Conan", "type": "TV", "year": 1978}, {"title": "Mirai Shounen Conan: Kyodaiki Gigant no Fukkatsu", "type": "MOVIE", "year": 1984}]
+check("a film whose name is also the series' synonym", [hunter._is_the_tv_show("[LinRip] Mobile Suit Gundam GQuuuuuuX -Beginning- [BDRip 1080p]", {"year": 2025}), hunter._is_the_tv_show("Future Boy Conan [neo1024] [DVD h264]", {"year": 1979})], [False, True])
+_adb.lookup_title = _lt
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

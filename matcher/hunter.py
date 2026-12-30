@@ -43,8 +43,19 @@ def _prowlarr_search(query, movie=False):
     return list(config.ttl_cached(key, 1200, lambda: _prowlarr_ask(query, movie)))
 
 
+def _plain_query(query):
+    """'Gundam GQuuuuuuX -Beginning-' tells most indexers to leave 'Beginning' out, and '~', '!', ':' or '…' at a word's edge
+    finds nothing on others. Inside a word they stay ('Re:Zero', "I'll")."""
+    return " ".join(_re.sub(r"(?<!\w)[^\w\s]+|[^\w\s]+(?!\w)", " ", str(query)).split())
+
+
 def _prowlarr_ask(query, movie=False):
-    cats = ["2000"] if movie else ["5000", "5070"]
+    plain = _plain_query(query)
+    return (_ask_prowlarr(plain, movie) if plain else []) or (_ask_prowlarr(query, movie) if plain != query else [])
+
+
+def _ask_prowlarr(query, movie=False):
+    cats = ["2000", "5070"] if movie else ["5000", "5070"]   # anime trackers file films under anime
     qs = urllib.parse.urlencode([("query", query), ("type", "search"), ("limit", "1000")] + [("categories", c) for c in cats])
     res = http_pool.http_json("GET", f"{config.PROWLARR_URL}/api/v1/search?{qs}", headers={"X-Api-Key": config.PROWLARR_KEY}, timeout=120)
     return [r for r in res if not _RE_UPSCALE.search(r.get("title") or "")] if isinstance(res, list) else []
@@ -3278,10 +3289,16 @@ def _is_the_tv_show(rel_title, m):
     core = _re.split(r"\s*[\[(]|\s+(?:19|20)\d\d\b|\s+\d{3,4}p\b|\s+(?:DVD|BD|BluRay|WEB)", t, maxsplit=1, flags=_re.I)[0].strip(" -")
     try:
         from . import animedb   # each of its names: '[DB] Mirai Shounen Conan | Future Boy Conan [Dual Audio 10bit BD1080p]'
-        tv = [x for c in _re.split(r"\s+[|/]\s+", core) for x in animedb.lookup_title(c.strip(" -")) if str(x.get("type") or "").upper() in ("TV", "ONA")]
+        found = [x for c in _re.split(r"\s+[|/]\s+", core) for x in animedb.lookup_title(c.strip(" -"))]
     except Exception:
         return False
+    tv = [x for x in found if str(x.get("type") or "").upper() in ("TV", "ONA")]
     if not tv:
+        return False
+    # 'GQuuuuuuX -Beginning-' is a synonym of the series too, but 'Beginning' stands in the film's title only
+    words = lambda x: set(parser.norm_title(x).split())
+    if any((words(core) & words(x.get("title") or "")) - set().union(*[words(y.get("title") or "") for y in tv])
+           for x in found if str(x.get("type") or "").upper() == "MOVIE"):
         return False
     ry, year = parser.extract_source_year(rel_title), int(m.get("year") or 0)
     return not (ry and year and int(ry) == year and all(int(x.get("year") or 0) != year for x in tv))
