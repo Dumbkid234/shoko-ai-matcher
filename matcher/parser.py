@@ -16,7 +16,7 @@ _RE_SE_ABS = re.compile(r"S\d{1,2}E\d{1,4}\s+[-–]\s+(\d{1,4})\b", re.I)
 _RE_EP_WORD = re.compile(r"(?:^|[\s._-])(?:ep(?:isode)?\.?|#)\s*(\d{1,4})(?:v(\d))?(?:[\s._\-\[\(]|$)", re.I)
 _RE_DASH_EP = re.compile(r"[\s._]+[-–][\s._]+(\d{1,4})(?:\.5)?(?:v(\d))?(?:[\s._\-\[\(]|$)", re.I)
 _RE_EP_RANGE = re.compile(r"S(\d{1,2})E(\d{1,4})\s*[-–]\s*E?(\d{1,4})|(?:^|[\s._\-\(\[])(\d{1,3})\s*[-–~]\s*(\d{1,3})(?:[\s._\-\)\]]|$)", re.I)
-_RE_NOISE_NUM = re.compile(r"\b(19|20)\d{2}\b|1080p|720p|480p|2160p|4k|x264|x265|h\.?264|h\.?265|hevc|av1|10bit|8bit|ac3|eac3|aac|flac|opus|dts|truehd|(?<!\d)(?:5\.1|2\.0|7\.1)(?!\d)|\b\d{3,4}x\d{3,4}\b", re.I)
+_RE_NOISE_NUM = re.compile(r"\b(19|20)\d{2}\b|1080p|720p|480p|2160p|4k|x264|x265|h\.?264|h\.?265|hevc|av1|(?:8|10|12)[ ._-]?bits?|ac3|eac3|aac|flac|opus|dts|truehd|(?<!\d)(?:5\.1|2\.0|7\.1)(?!\d)|\b\d{3,4}x\d{3,4}\b", re.I)
 _RE_BARE_EP = re.compile(r"(?:^|[\s._-])(\d{1,4})(?:v\d)?(?:[\s._\-\[\(]|$)")
 _RE_EP_TITLE = re.compile(r"S\d{1,2}E\d{1,4}(?:\s+[-–]\s+\d{1,4})?\s*[-–]\s*([^\[\(]+)", re.I)
 _RE_SEASON_DIR = re.compile(r"^(season|s)\s*\d+$|^(specials|ovas?|extras?)$", re.I)
@@ -157,6 +157,8 @@ def parse_anime_filename(filename):
 
     # Strip bracketed/parenthesized tech tags before extracting episode numbers so [1080p] / [FD7BE247] never confuse parser
     stripped = _RE_BRACKETS.sub(" ", base)
+    if " " not in stripped.strip() and stripped.count("_") >= 2:
+        stripped = stripped.replace("_", " ")   # '[WHW]_Bubblegum_Crisis_Tokyo_2040_15_[DVD...]' was read as episode 2040
     stripped = re.sub(r"\s+", " ", stripped).strip()
 
     season, ep, abs_ep, ep_end, ver = None, None, None, None, None

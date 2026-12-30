@@ -506,6 +506,10 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
     if not arr_hint or got and (got.get("source") == "Override+Arr" or len(got.get("episode_ids") or []) > 1) or not (movie or len(eps) == 1):
         return got, imported
     warn = _blocking(arr_hint.get("arr_warning"))
+    if warn and not movie and all(_SOFT.fullmatch(x) for x in warn.split("; ")):
+        m, imp = _match_by_lists(dict(arr_hint, arr_warning=""), id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
+        if m and int(m.get("confidence") or 0) >= 98 and len(m.get("episode_ids") or []) == 1 and not m.get("meta_flag") and _answers_the_warning(warn, m, arr_hint, id_verified, mi, cache):
+            return dict(m, confidence=98, reason=m["reason"] + " (the release's own name and number say the same)"), imp
     if warn and not (_RE_SLOT_WARNING.search(warn) and not re.search(r"(?i)another (?:show|anime)|runtime", warn)):
         return got, imported    # the release itself is doubted: its slot's title proves nothing
     if not movie and int(eps[0].get("season") or 0) and got:
@@ -545,6 +549,32 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
 def _blocking(warn):
     """The part of a warning that doubts which episode the file is. One audio track where the name says two is no such doubt."""
     return "; ".join(x for x in (warn or "").split("; ") if x and not x.startswith("Dual-Audio regression"))
+
+
+_SOFT = re.compile(r"Release (?:says )?S\d+E\d+ (?:but Sonarr matched|vs Sonarr) S\d+E\d+.*|Release ep #\d+ disagrees with Sonarr .*|Duration is only [\d.]+m for regular .*")
+
+
+def _answers_the_warning(warn, m, arr_hint, id_verified, mi, cache):
+    """The lists' own answer explains what the warning wonders about: 'Jormungand Perfect Order - 07' in Sonarr's S01E19 is episode 7
+    of AniDB's 'Jormungand: Perfect Order', by number and by name; 3.5 minutes are what AniDB lists for Encouragement of Climb. -> bool"""
+    e = next((x for x in clients.shoko_list_episodes(m["series_id"], cache=cache) if x["episode_id"] == m["episode_ids"][0]), None)
+    if not e:
+        return False
+    dur, listed = float((mi or {}).get("duration_min") or 0), float(e.get("duration_min") or 0)
+    if "Duration is only" in warn and not (dur and 0 < listed <= 7 and abs(dur - listed) <= 1.2):
+        return False
+    if not re.search(r"Release (?:says |ep |S\d)", warn):
+        return True
+    rel = os.path.basename(str(arr_hint.get("original_file_path") or arr_hint.get("scene_name") or arr_hint.get("torrent_name") or "").replace("\\", "/"))
+    p = parser.parse_anime_filename(rel)
+    if p.get("episode") is None or e.get("type") != "Episode" or int(e.get("number") or 0) != int(p["episode"]) or (dur and listed and abs(dur - listed) > max(4.0, 0.2 * listed)):
+        return False
+    aid = next((s.get("anidb_id") for s in id_verified if s.get("series_id") == m["series_id"]), None)
+    d = animedb.by_id(anidb_id=aid) if aid else None
+    toks = lambda t: {w for w in parser.norm_title(re.sub(r"[._]", " ", str(t or ""))).split() if len(w) >= 3 and not w.isdigit() and w not in _FILLER}
+    show, said = set().union(*[toks(t) for t in [arr_hint.get("title")] + list(arr_hint.get("alt_titles") or [])]), toks(rel)
+    own = [toks(t) - show for t in [m.get("series_name"), (d or {}).get("title")] + list((d or {}).get("synonyms") or [])]
+    return any(o and o <= said for o in own)
 
 
 def _several_in_one(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi, cache):

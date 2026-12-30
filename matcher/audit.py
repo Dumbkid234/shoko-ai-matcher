@@ -309,6 +309,20 @@ def _is_an_ova_series(title):
     return "OVA" in kinds and "TV" not in kinds
 
 
+def _season_years(target_ids, eps):
+    """The years the season of these episodes ran. -> {int}"""
+    try:
+        ser = next((x for x in clients.sonarr_series_list() if int(x.get("tvdbId") or 0) == int((target_ids or {}).get("tvdb_id") or -1)), None)
+        sns = {int(e.get("season") or 0) for e in eps} - {0}
+        if not ser or not sns:
+            return set()
+        return {int(str(e.get("airDate"))[:4]) for e in config.ttl_cached(
+            f"sonarr_eps:{int(ser['id'])}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(ser['id'])}", timeout=60) or [])
+            if int(e.get("seasonNumber") or 0) in sns and str(e.get("airDate") or "")[:4].isdigit()}
+    except Exception:
+        return set()
+
+
 def with_spaces(rel):
     """A fansub name an indexer wrote with dots, as it was: '[Erai-raws].Diamond.no.Ace-Act.II.Second.Season.Part.2-07.[1080p...'
     read as 'Diamond no Ace-Act II Second Season Part', so the guard let through what it refused with spaces. -> name"""
@@ -386,6 +400,12 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                     years |= {int(str(e.get("airDate"))[:4]) for e in config.ttl_cached(
                         f"sonarr_eps:{int(ser['id'])}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(ser['id'])}", timeout=60) or [])
                         if int(e.get("seasonNumber") or 0) in sns and str(e.get("airDate") or "")[:4].isdigit()}
+            n_rel = parsed.get("episode") if parsed.get("season") is None else None
+            if hits and n_rel:
+                hits = [h for h in hits if not h.get("episodes") or int(h["episodes"]) >= int(n_rel)]   # 'Grappler Baki - Episode 25' is not the OVA of 1994
+            if hits and len(nt) >= 8 and any(abs(len(a) - len(b)) <= 1 and (a.startswith(b) or b.startswith(a)) for a in [nt.replace(" ", "")]
+                                             for b in [re.sub(r"\W", "", parser.norm_title(target_title or ""))]):
+                hits = []       # 'Anime-Gatari' for Anime-Gataris
             if hits and years and nt not in tnorm and not any(abs(int(h["year"]) - y) <= 1 for h in hits for y in years):
                 blatant.append(f"Release is named for another anime: '{hits[0]['title']}' ({hits[0]['year']}), not "
                                f"{target_title} episodes from {min(years)}")
@@ -454,7 +474,8 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
         aep = eps[0]
         s_arr, e_arr, abs_arr = aep.get("season"), aep.get("episode"), aep.get("absolute")
         s_rel, e_rel = parsed["season"], parsed["episode"]
-        if e_rel is not None and e_arr is not None:
+        # the release names the episode itself: 'Pokemon - 035 - The Bridge Bike Gang' is it, though TVDB counts it as 36
+        if e_rel is not None and e_arr is not None and not _carries_title(rel, aep.get("title"), target_title or ""):
             if s_rel is not None and s_arr is not None:
                 if s_rel == s_arr and e_rel != e_arr and e_rel != abs_arr and not (s_rel == 0 and e_rel == 0) and not (s_rel == 0 and _names_special(rel, aep.get("title"))):
                     blatant.append(f"Release says S{s_rel:02d}E{e_rel:02d} but Sonarr matched S{s_arr:02d}E{e_arr:02d}")
@@ -513,7 +534,8 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             elif ep_dt:
                 if ep_dt > today + datetime.timedelta(days=14) and rel_yr <= today.year:
                     blatant.append(f"Release year ({rel_yr}) conflicts with future Sonarr air date ({ep_dt.isoformat()})")
-                elif abs(rel_yr - ep_dt.year) > 1 and (not ser_yr or abs(rel_yr - ser_yr) > 1) and str(rel_yr) not in str(eps[0].get("title") or ""):   # 'More Otaku no Video 1985'
+                elif abs(rel_yr - ep_dt.year) > 1 and (not ser_yr or abs(rel_yr - ser_yr) > 1) and str(rel_yr) not in str(eps[0].get("title") or "") \
+                        and rel_yr not in _season_years(target_ids, eps):   # 'More Otaku no Video 1985'; 'Pocket Monsters (2023) 160' of 2026
                     warns.append(f"Release year ({rel_yr}) conflicts with Sonarr air year ({ep_dt.year})")
 
     # 5b. Grabbed for a special, named for a film you have: 'My Hero Academia World Heroes Mission' for S00E01 came back from
