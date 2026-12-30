@@ -1056,7 +1056,11 @@ def _hash_says(f):
     """AniDB itself knows this very file: its link is no guess. -> bool"""
     r = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(os.path.basename(str(f.get('path') or '')), safe='')}", timeout=20)
     rows = r.get("List", []) if isinstance(r, dict) else (r or [])
-    return bool(rows) and evidence._link_source(int(rows[0]["ID"])) == "anidb_hash"
+    if not rows:
+        return False
+    # the link itself says who made it: a file still in Pending has none, and was taken for one AniDB knows
+    full = http_pool.shoko_req("GET", f"/api/v3/File/{int(rows[0]['ID'])}?include=XRefs", timeout=20) or {}
+    return any(str(e.get("Source") or "").lower() == "anidb" for x in full.get("SeriesIDs") or [] for e in x.get("EpisodeIDs") or [])
 
 
 def remove_same_picture(days=14):

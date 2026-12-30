@@ -862,6 +862,13 @@ _sm = lambda f, why="fits", flag="", eid=9: engine._sure_ai_match(1, {"source": 
 check("sure AI matches", [_sm("Kurokos Basketball - S00E10 - Tip-off.mkv"), _sm("Saint Seiya (1986) - S03E05 - 104 - Death.mkv"), _sm("Show - S00E02 - X.mkv", "[Arr Check: removed before] sure"), _sm("Show - S00E02 - X.mkv", flag="early_release"),
     _sm("Show - S00E02 - X.mkv", eid=8), _sm("Ajin Confront (2016).mkv"), _sm("")], [True, False, False, False, False, True, False])
 db.get_setting, clients.shoko_mediainfo, clients.shoko_list_episodes = _gs, _mi, _le
+_sr = http_pool.shoko_req
+def _xr(src): return lambda m, u, **k: {"List": [{"ID": 5}]} if "PathEndsWith" in u else {"SeriesIDs": [{"EpisodeIDs": [{"Source": src}]}] if src else []}
+_hs = []
+for _src in ("AniDB", "User", None):
+    http_pool.shoko_req = _xr(_src); _hs.append(audit._hash_says({"path": "/a/b.mkv"}))
+http_pool.shoko_req = _sr
+check("AniDB knows the file", _hs, [True, False, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
