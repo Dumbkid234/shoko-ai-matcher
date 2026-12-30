@@ -438,6 +438,9 @@ def match_by_name(arr_hint, series, filename, mi=None, cache=None, trust_name=Fa
     if not found or found[0][0] < 0.75:
         return None
     score, long_ok, day_ok, s, e = found[0]
+    listed = float(e.get("duration_min") or 0)
+    if long_ok is False and listed and listed % 5 == 0 and dur >= 5 and abs(listed - dur) <= 0.25 * listed and not any(x[0] > score - 0.4 for x in found[1:]):
+        long_ok = True      # AniDB's '25 minutes' is a guess ('The Yusuke Chapters' runs 21.6), and no other title comes near
     rivals = [x for x in found[1:] if x[0] > score - 0.2 and not (long_ok and x[1] is False) and not (day_ok and x[2] is False and x[1] is not True)]
     if rivals or e.get("has_file") or long_ok is False or not (long_ok or day_ok or trust_name):
         return None
