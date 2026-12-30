@@ -942,18 +942,19 @@ def _shape(f):
 def remake_suspects(files, first_year):
     """Files of an old 4:3 series that are widescreen and of another length than their neighbours: Saint Seiya (1986) S03
     held ten episodes of the 2024 CG remake, 23:00 each between originals of 23:28, 'Saint Seiya - S03E03 1080p CR WEB'.
-    DVDs store 4:3 in 720x480 or 720x576, so those count as 4:3. -> [file]"""
+    720x480 and 720x576 say nothing, a DVD stores either shape in them. A season that is widescreen as a whole (InuYasha's
+    Final Act) is no suspect: at least three of its episodes must be 4:3. -> [file]"""
     if not first_year or first_year > 2002:
         return []
     reg = [f for f in files if int(f.get("seasonNumber") or 0) > 0 and _shape(f)]
     wide = [f for f in reg if _shape(f) >= 1.7]
-    old = [f for f in reg if _shape(f) <= 1.52]
-    if len(old) < 8 or len(old) < 0.7 * len(reg):
+    old = [f for f in reg if _shape(f) <= 1.46 and not re.match(r"7[02][04]x(?:480|576)$", str(f["mediaInfo"].get("resolution")))]
+    if len(old) < 8:
         return []
     out = []
     for f in wide:
-        near = sorted(_minutes(x["mediaInfo"].get("runTime")) for x in old if x["seasonNumber"] == f["seasonNumber"]) or sorted(_minutes(x["mediaInfo"].get("runTime")) for x in old)
-        if abs(_minutes(f["mediaInfo"].get("runTime")) - near[len(near) // 2]) * 60 >= 15:
+        near = sorted(_minutes(x["mediaInfo"].get("runTime")) for x in old if x["seasonNumber"] == f["seasonNumber"])
+        if len(near) >= 3 and abs(_minutes(f["mediaInfo"].get("runTime")) - near[len(near) // 2]) * 60 >= 15:
             out.append(f)
     return out
 

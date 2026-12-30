@@ -828,7 +828,7 @@ check("another special's title", [audit._names_other_special(r, {"episode": n, "
 def _rf(i, res, t, sn=3): return {"id": i, "seasonNumber": sn, "mediaInfo": {"resolution": res, "runTime": t}}
 _old = [_rf(i, "960x720", "23:28") for i in range(9)]
 check("a remake among old episodes", [[f["id"] for f in audit.remake_suspects(x, y)] for x, y in ((_old + [_rf(50, "1920x1080", "23:00")], 1986), (_old + [_rf(50, "1920x1080", "23:28")], 1986),
-    (_old + [_rf(50, "1920x1080", "23:00")], 2010), (_old[:3] + [_rf(50, "1920x1080", "23:00")], 1986), (_old + [_rf(50, "720x480", "23:00")], 1986))], [[50], [], [], [], []])
+    (_old + [_rf(50, "1920x1080", "23:00")], 2010), (_old[:3] + [_rf(50, "1920x1080", "23:00")], 1986), (_old + [_rf(50, "720x480", "23:00")], 1986), (_old + [_rf(50 + k, "1920x1080", "24:03", 7) for k in range(20)], 1986), (_old[:4] + [_rf(20 + k, "960x720", "23:28", 1) for k in range(6)] + [_rf(50 + k, "1920x1080", "23:00") for k in range(9)], 1986))], [[50], [], [], [], [], [], list(range(50, 59))])
 _bar = bytes(0 if c in (0, 1, 2, 3, 28, 29, 30, 31) else 40 + (r * c) % 180 for r in range(18) for c in range(32)); _full = bytes(40 + (r * c) % 180 for r in range(18) for c in range(32))
 check("bars left and right", [audit._fills_the_width("x", 1400, lambda p, t: b) for b in (_bar, _full, bytes(576))], [False, True, None])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
