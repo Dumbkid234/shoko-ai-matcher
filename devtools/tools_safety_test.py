@@ -848,6 +848,12 @@ check("an anime of its own", [_oe("InuYasha: Kuroi Tessaiga", "2008-07-30", 29.7
 animedb.lookup_title, clients.shoko_by_anidb, clients.shoko_list_episodes = _lt, _sb, _le
 check("a sample is no special", [bool(audit._no_episode_reason(m, "jpn", 25, r, "Pandora")) for m, r in ((1.0, "pandora.e11.1080p.bluray.x264-uranime-sample.mkv"), (1.0, "Pandora Short.mkv"), (24, "Pandora sample.mkv"))], [True, False, False])
 check("fits the small model", [http_pool._fits({"messages": [{"role": "user", "content": "x" * n}], "options": {"num_ctx": 8192, "num_predict": 300}}) for n in (1000, 60000)], [True, False])
+_sreg = [{"seasonNumber": 3, "episodeNumber": n, "title": f"Chapter {n} of War"} for n in range(1, 25)] + [{"seasonNumber": 1, "episodeNumber": 5, "title": "The Beach Trip"}]
+check("titled despite its number", [hunter._titled_despite_number(t, {"title": st}, "Slime", _sreg) for t, st in (("Slime.S03E48.Digression.Luminus.Memories.1080p.CR.WEB-DL-VARYG", "Digression: Luminus Memories"),
+    ("Slime.S03E10.Chapter.10.of.War.1080p", "Digression: Luminus Memories"), ("Slime.S01E05.The.Beach.Trip.1080p", "The Beach Trip"), ("Slime.S03E12.Digression.Luminus.Memories.1080p", "Digression: Luminus Memories"))], [True, False, False, True])
+_ovl = [{"id": 40 + n, "episodeNumber": 41 + n, "title": f"Pure Pure Pleiades - Clementine Fugitive Version Episode {n}"} for n in (1, 2, 3)] + [{"id": 99, "episodeNumber": 1, "title": "Movie 1 The Undead King"}]
+check("told apart by a number", [hunter._the_only_special(t, _ovl[k], _ovl, True, "Overlord") for t, k in (("Overlord (2015) - S00E44 - Pure Pure Pleiades Clementine Fugitive Version Episode 3 [WEBDL-1080p][AV1]", 2),
+    ("Overlord (2015) - S00E44 - Pure Pure Pleiades Clementine Fugitive Version Episode 3 [WEBDL-1080p][AV1]", 1), ("Overlord Pure Pure Pleiades Clementine Fugitive Version [1080p]", 0), ("[x] Overlord Pure Pure Pleiades Clementine Fugitive Version Episode 2 [1080p]", 1))], [True, False, False, True])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
