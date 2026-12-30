@@ -837,6 +837,16 @@ check("removed once, refused after", [bool(audit._removed_before(r, "Saint Seiya
     ("Saint Seiya - S03E05 - DUAL 1080p WEB x264 -NanDesuKa (CR)", 5), ("Saint Seiya - S03E04 - MULTi 1080p WEB x264 -NanDesuKa (CR).mkv", 4), ("Saint Seiya - S03E04 - DUAL 1080p WEB x264 -OtherGrp (CR).mkv", 4))], [True, False, True, False, True, False])
 check("a season for a special", [hunter._season_for_special(t, {"runtime": m}, gb * 10**9) for t, m, gb in (("Pandora In The Crimson Shell Ghost Urn S01 1080p BluRay x264-URANiME", 25, 16), ("Big Order S01+OVA 1080p BDRip", 25, 12),
     ("[Medex] Planetarian Snow Globe S01 [BDRip 1080p x264 FLAC 24bit]", 37, 3), ("[Moxie] xxxHOLiC S00E02-E03 (BD Remux 1080p)", 25, 16), ("Cyborg 009 vs Devilman S01 BluRay 1080p REMUX", 30, 9))], [True, False, False, False, False])
+check("only the show in common", [engine._only_share_the_show(a, b, {"title": t}) for a, b, t in (("InuYasha: Kuroi Tessaiga", "InuYasha and Detective Conan Secret Conversation", "InuYasha"),
+    ("Birth of a Metal Devil", "Birth of the Metal Devil", "Detroit Metal City"), ("Overlord: Ple Ple Pleiades 2", "Ple Ple Pleiades 2", "Overlord"), ("OVA 1", "The Beach Episode Again", "X"), ("Reunion", "InuYasha Reunited", "InuYasha"))], [True, False, False, False, False])
+_lt, _sb, _le = animedb.lookup_title, clients.shoko_by_anidb, clients.shoko_list_episodes
+animedb.lookup_title = lambda t, **k: [{"title": t, "anidb_id": 7323, "type": "SPECIAL", "episodes": 1, "year": 2008, "episode_minutes": 29}]
+clients.shoko_by_anidb = lambda a, cache=None: {"series_id": 5, "name": "InuYasha: Kuroi Tessaiga", "anidb_id": a}
+clients.shoko_list_episodes = lambda *a, **k: [{"episode_id": 77, "type": "Episode", "number": 1, "title": "Complete Movie", "has_file": False}]
+_oe = lambda t, d, m: (lambda r: r and r[1]["episode_id"])(engine._own_entry_by_title({"title": "InuYasha", "episodes": [{"season": 0, "episode": 5, "title": t, "air_date": d}]}, {"duration_min": m}))
+check("an anime of its own", [_oe("InuYasha: Kuroi Tessaiga", "2008-07-30", 29.7), _oe("InuYasha: Kuroi Tessaiga", "2008-07-30", 95), _oe("InuYasha: Kuroi Tessaiga", "2001-07-30", 29.7), _oe("InuYasha", "2008-07-30", 29.7)], [77, None, None, None])
+animedb.lookup_title, clients.shoko_by_anidb, clients.shoko_list_episodes = _lt, _sb, _le
+check("a sample is no special", [bool(audit._no_episode_reason(m, "jpn", 25, r, "Pandora")) for m, r in ((1.0, "pandora.e11.1080p.bluray.x264-uranime-sample.mkv"), (1.0, "Pandora Short.mkv"), (24, "Pandora sample.mkv"))], [True, False, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
