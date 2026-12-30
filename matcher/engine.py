@@ -431,8 +431,10 @@ def match_by_name(arr_hint, series, filename, mi=None, cache=None, trust_name=Fa
             else:
                 names = [e["title"]] + ([f"{s.get('name')} {e['title']}"] if movie else [])
             score = max([_same_name(w, _name_parts(n, show)) for w in want for n in names if n] or [0.0])
-            if score < 0.5:
+            if score < 0.5 and not (score >= 0.4 and not movie):
                 continue
+            if movie and e["type"] != "Episode" and not any(_name_parts(t)[0] <= w[0] for w in want):
+                continue     # the 'Storyboards' of Castle in the Sky, 125 minutes too
             e_day, e_dur = parser.parse_date(e.get("air_date")), float(e.get("duration_min") or 0)
             if year and e_day and abs(e_day.year - year) > 2:
                 continue
@@ -442,7 +444,7 @@ def match_by_name(arr_hint, series, filename, mi=None, cache=None, trust_name=Fa
             day_ok = abs((e_day - day).days) <= 3 if day and e_day else None
             found.append((score, long_ok, day_ok, s, e))
     # a second candidate as good as the best: nobody can tell from the name alone
-    found.sort(key=lambda x: (-x[0], x[1] is not True, x[2] is not True))
+    found.sort(key=lambda x: (-x[0], x[1] is not True, x[2] is not True, abs(float(x[4].get("duration_min") or 0) - dur) if dur else 0))
     if not found:
         return None
     if 0.4 <= found[0][0] < 0.75 and found[0][1] and found[0][2] and len(found[0]) == 5:
@@ -524,7 +526,9 @@ def try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global
         day = parser.parse_date(eps[0].get("air_date"))
         mine = next((x for x in clients.shoko_list_episodes(got["series_id"], cache=cache) if x["episode_id"] == got["episode_ids"][0]), {})
         of_day = lambda x: bool(day and parser.parse_date(x.get("air_date")) and abs((parser.parse_date(x["air_date"]) - day).days) <= 1)
-        if of_day(mine) and (_WHOLE_WORK.fullmatch(parser.norm_title(mine.get("title") or "")) or not of_day(e)):
+        show = _show_words(arr_hint)
+        like = _same_name(_name_parts(eps[0].get("title"), show), _name_parts(mine.get("title"), show))
+        if of_day(mine) and (_WHOLE_WORK.fullmatch(parser.norm_title(mine.get("title") or "")) or (like >= 0.4 and not of_day(e))):
             return got, imported
     if warn:
         show = set().union(*[_name_parts(t)[0] for t in [arr_hint.get("title")] + list(arr_hint.get("alt_titles") or [])[:12]] or [set()])
@@ -621,16 +625,22 @@ def _match_by_lists(arr_hint, id_verified, filename, mapping_idx, global_unadded
                 # AniBridge's coordinate can be wrong (MHA S00E01 -> 'Hero Notebook' when it is the OVA 'Rescue!
                 # Rescue Training!'): when Sonarr's episode title AND air date both disagree with it, it is not trusted
                 # and the date/title tiers below (or the AI) decide
-                a_t = aep.get("title") or ""
+                a_t, d_bad_title = aep.get("title") or "", False
                 a_dt = parser.parse_date(aep.get("air_date"))
                 e_dt = parser.parse_date(matched_shoko[0].get("air_date"))
                 t_bad = bool(parser.norm_title(a_t) not in ("", "tba", "tbd") and len(matched_shoko) == 1
                              and not parser.titles_agree(parser.norm_title(a_t), matched_shoko[0].get("title") or ""))
+                if t_bad and etype == "Episode" and len(parser.norm_title(a_t).split()) >= 2:
+                    # the episode of exactly that title is another one of the same series: AniBridge counts Gokujo.'s episodes 5 and 6 the
+                    # other way round than TVDB
+                    exact = [e for e in all_s_eps if parser.norm_title(e.get("title") or "") == parser.norm_title(a_t)]
+                    if len(exact) == 1 and exact[0]["episode_id"] != matched_shoko[0]["episode_id"] and not exact[0]["has_file"]:
+                        d_bad_title = True
                 if not t_bad and etype == "Special" and len(matched_shoko) == 1 and _only_share_the_show(a_t, matched_shoko[0].get("title"), arr_hint):
                     t_bad = True    # 'InuYasha: Kuroi Tessaiga' and 'InuYasha and Detective Conan Secret Conversation'
                 # no date to compare: a special under another title is no proof ('Shunmuki: First Half' as the film's
                 # special 2 'Cast Event': the list ties every special of the show to the film's by number)
-                d_bad = bool(a_dt and abs((a_dt - e_dt).days) > 14) if e_dt else etype == "Special"
+                d_bad = d_bad_title or (bool(a_dt and abs((a_dt - e_dt).days) > 14) if e_dt else etype == "Special")
                 if t_bad and d_bad:
                     print(f"[MATCH] {src_lbl} coordinate AniDB #{aid} {etype} {ep_nums} ignored: Sonarr's '{a_t}' ({a_dt}) "
                           f"disagrees with '{matched_shoko[0].get('title')}' ({e_dt}) on title and date")
