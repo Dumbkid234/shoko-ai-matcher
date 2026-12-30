@@ -256,6 +256,7 @@ def _name_words(name):
     """The words of a release's name, group and all, without its extension and what an indexer adds in brackets at the end"""
     n = parser.basename(str(name or "").strip())
     n = re.sub(r"\.(?:mkv|mp4|avi|nzb|ts)\b.*$", "", n, flags=re.I)
+    n = re.sub(r"(?<![\d.])(\d{1,3})\.5(?!\d)", r"\1half", n)    # episode 12.5 is not episode 12
     return set(re.sub(r"[^a-z0-9]+", " ", n.lower()).split())
 
 
@@ -282,12 +283,19 @@ def _removed_before(rel, title, eps, rows=None):
             rows += [(re.sub(r"E\d+", slot[3:], r[0]), re.sub(r"(?i)(S\d+)E\d+", r"\1" + slot[3:], r[1] or ""), r[2]) for r in c.execute(
                 "SELECT target_label, actual_label, reason FROM arr_audits WHERE arr_type='sonarr' AND audit_key LIKE 'remake:%' AND status='deleted' AND title=? AND target_label LIKE ?",
                 (title or "", slot[:3] + "E%"))]
+    doubtful = 0
     for lbl, was, why in rows:
         was = re.search(r"Pre-import:\s*(.+)$", was or "")[1] if "Pre-import:" in (was or "") else was
         w = _name_words(was)
         both = len(w & words) / (len(w | words) or 1)
+        if any(re.fullmatch(r"\d{1,4}(?:half)?", x) for x in w ^ words):
+            continue    # another episode number
         if len(w) >= 4 and (both >= 0.85 or both >= 0.7 and _group_tag(was) and _group_tag(was) == _group_tag(rel)):   # the same with 'MULTi' for 'DUAL'
-            return (why or "wrong file")[:160]
+            if not re.match(r"(?:Wrong Duplicate|Shoko ED2K aired)", why or ""):
+                return (why or "wrong file")[:160]
+            doubtful += 1       # a matter of which number an episode has, and that was sometimes ours to correct: only the second time
+            if doubtful >= 2:
+                return (why or "wrong file")[:160]
     return ""
 
 

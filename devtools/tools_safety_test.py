@@ -891,6 +891,9 @@ with db.db_conn() as c:
     c.executemany("INSERT INTO arr_audits (audit_key, arr_type, title, target_label, status, updated_at) VALUES (?, 'sonarr', 'RO Show', ?, ?, CURRENT_TIMESTAMP)",
                   [(f"ro:{n}", "S01E06 (x)", "blocklisted" if n < 3 else "open") for n in range(4)] + [("ro:9", "S01E07 (x)", "open")])
 check("refused often", [audit._refused_often("ro:3"), audit._refused_often("ro:9"), audit._refused_often("nope")], [True, False, False])
+_dd = ("S03E02 - The Twin Pillars", "[Erai-raws] Ginga Eiyuu Densetsu - Die Neue These - Gekitotsu - 02 [1080p]", "Wrong Duplicate Episode! Valid copy already exists")
+check("a doubtful removal counts from the second", [bool(audit._removed_before("[Erai-raws] Ginga Eiyuu Densetsu - Die Neue These - Gekitotsu - 02 [1080p].mkv", "LOGH", [{"season": 3, "episode": 2}], rows=[_dd] * n)) for n in (1, 2)]
+      + [bool(audit._removed_before("[EJF] Honey and Clover - 12.5 [DVD 576p FLAC AC3] (Dual Audio)", "H", [{"season": 0, "episode": 1}], rows=[("S00E01", "[EJF] Honey and Clover - 12 [DVD 576p FLAC AC3] (Dual Audio)", "a remake")]))], [False, True, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

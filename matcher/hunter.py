@@ -776,6 +776,11 @@ def _special_in_other_series(ep, sid, show_title):
             return len(t) >= 10 or len(tw) >= 1
         ew = words(et)
         return len(tw) >= 2 and len(ew) >= 2 and len(tw & ew) / len(tw | ew) >= 0.6
+    day = parser.parse_date(ep.get("airDate"))
+    def near(e):
+        # 'Farewell to Space Battleship Yamato' is the film of 1978, 'Farewell, Space Battleship Yamato' an episode of 2019
+        d = parser.parse_date(e.get("airDate"))
+        return not day or not d or abs((day - d).days) <= 800
     try:
         others = [x for x in config.ttl_cached("sonarr_series_list", 600, lambda: http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or [])
                   if int(x.get("id") or 0) != int(sid) and ((parser.norm_title(x.get("title") or "").split() or [""])[0] == first
@@ -789,7 +794,7 @@ def _special_in_other_series(ep, sid, show_title):
         for x in others[:15]:
             eps = config.ttl_cached(f"sonarr_eps:{x['id']}", 3600,
                                     lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(x['id'])}", timeout=60) or [])
-            if any(e.get("hasFile") and same(e.get("title")) for e in eps):
+            if any(e.get("hasFile") and same(e.get("title")) and near(e) for e in eps):
                 return x.get("title")
             # the special's title carries the other series' name before the episode's own: Lupin III S00E62 'The
             # Woman Called Fujiko Mine: Ghost Town' is episode 'Ghost Town' of 'Lupin the Third: The Woman Called
