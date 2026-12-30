@@ -823,7 +823,7 @@ check("a film's stories need lengths", [engine._segments_of_film([{"duration_min
 check("the release says the episode's title", [audit._carries_title(*a) for a in (("[Anime Time] Pokemon - 1213 - The Road Most Traveled.mkv", "The Road Most Traveled!", "Pokémon: To Be a Pokémon Master"),
     ("[Anime Time] Pokemon - 01 - Pokemon I Choose You.mkv", "The Road Most Traveled!", "Pokémon"), ("Yu Yu Hakusho - 12.mkv", "Yu Yu Hakusho", "Yu Yu Hakusho"), ("Gantz (2004) - S00E02 - Gantz", "Gantz", "Gantz"))], [True, False, False, False])
 _s0 = [{"episodeNumber": 1, "title": "Since That Day (Recap)"}, {"episodeNumber": 7, "title": "Ilse's Notebook: Memoirs of a Scout Regiment Member"}]
-check("another special's title", [audit._names_other_special(r, {"episode": n, "title": t}, 1, _s0) for r, n, t in (("[LostYears] Attack on Titan S00E01 - Ilse's Notebook (WEB)", 1, "Since That Day (Recap)"),
+check("another special's title", [audit._names_other_special(r, {"episode": n, "title": t}, 1, _s0, "Attack on Titan") for r, n, t in (("[LostYears] Attack on Titan S00E01 - Ilse's Notebook (WEB)", 1, "Since That Day (Recap)"),
     ("Attack on Titan S00E07 Ilse's Notebook", 7, "Ilse's Notebook: Memoirs of a Scout Regiment Member"), ("Attack on Titan S00E01", 1, "Since That Day (Recap)"))], [_s0[1]["title"], None, None])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost

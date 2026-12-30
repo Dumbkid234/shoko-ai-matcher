@@ -39,6 +39,11 @@ def _carries_title(rel, title, show=""):
             and w <= set(parser.norm_title(re.sub(r"[\[\]()._]", " ", rel or "")).split()))
 
 
+def _carries_a_part(rel, title, show=""):
+    """_carries_title for a title or one of its halves: "Pikachu's Winter Vacation (Delibird's Dilemma)", 'Act 4 - The Cross-Shaped Wound'. -> bool"""
+    return any(_carries_title(rel, t, show) for t in [title or ""] + re.split(r"[:(/]| - ", title or ""))
+
+
 def _title_tokens(t):
     t = parser.norm_title(t)
     words = [w for w in _RE_TITLE_NOISE.sub(" ", t).split() if len(w) >= 2 or w.isdigit()]
@@ -204,7 +209,7 @@ def release_names_other_show(release_title, target, library=None, episodes=None)
     """Does a release name a different show than the series it was grabbed or imported for?
     target / library entries: {"title", "alt_titles"}. -> (severity, reason): ('blatant'|'warn'|'', text)"""
     mine = release_title_score(release_title, target)
-    if mine is None or mine >= 0.5 or (len(episodes or []) == 1 and _carries_title(release_title, episodes[0].get("title"), target.get("title"))):
+    if mine is None or mine >= 0.5 or (len(episodes or []) == 1 and _carries_a_part(release_title, episodes[0].get("title"), target.get("title"))):
         return "", ""
     rel_t = _release_show_title(release_title)
     df = _title_df()
@@ -284,9 +289,10 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             said = {int(y) for y in re.findall(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?![\dp])", rel)}
             if hits and years and any(abs(a - b) <= 1 for a in said for b in years):
                 hits = []
-            if hits and (not re.search(r"[a-z]{3}", nt) or (len(eps) == 1 and _carries_title(rel, eps[0].get("title"), target_title))):
+            if hits and (not re.search(r"[a-z]{3}", nt) or (len(eps) == 1 and _carries_a_part(rel, eps[0].get("title"), target_title))):
                 hits = []   # a Japanese name leaves only its number ('100'), and an episode's own title settles it
-            if hits and any(set(nt.split()) <= set(parser.norm_title(n).split()) for n in [target_title] + list((target_ids or {}).get("alt_titles") or []) if n):
+            if hits and any(set(nt.split()) <= set(parser.norm_title(n).split()) for n in [target_title] + list((target_ids or {}).get("alt_titles") or [])
+                            + list(_anidb_titles((target_ids or {}).get("tvdb_id")) or []) if n):
                 hits = [h for h in hits if parser.norm_title(h.get("title") or "") == nt]   # 'Yamato' is short for this show, and only a nickname of the other
             if hits and (target_ids or {}).get("tvdb_id"):
                 from . import hunter as _h
@@ -433,11 +439,11 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
 
     # 5b. Grabbed for a special, named for a film you have: 'My Hero Academia World Heroes Mission' for S00E01 came back from
     # another indexer the minute the first copy was removed
-    if (arr_type == "sonarr" and not blatant and len(eps) == 1 and int(eps[0].get("season") or 0) == 0 and not _carries_title(rel, eps[0].get("title"), target_title)
-            and (parsed["season"], parsed["episode"]) != (0, eps[0].get("episode"))):
+    if (arr_type == "sonarr" and not blatant and len(eps) == 1 and int(eps[0].get("season") or 0) == 0 and not _carries_a_part(rel, eps[0].get("title"), target_title)):
         try:
             t = _is_another_you_have(rel, None, target_title or "", eps[0].get("title") or "", _your_films())
-            if t:
+            shared = (_title_tokens(eps[0].get("title") or "") & _title_tokens(t or "")) - _title_tokens(target_title or "")
+            if t and not (shared and (parsed["season"], parsed["episode"]) == (0, eps[0].get("episode"))):   # 'S00E05 Endless Waltz 01' is the OVA, not the film
                 blatant.append(f"Release is the film '{t}', which you already have, not '{eps[0].get('title')}'")
         except Exception as fx:
             print(f"[WARN] Film-name check failed: {fx}")
@@ -1449,7 +1455,7 @@ def release_season_conflict(rel, eps, series_seasons):
     return f"Release is season {rs} ('{m.group(0)}') but was grabbed for {lbl}; this show has its own season {rs} in Sonarr"
 
 
-def _names_other_special(rel, ep, series_id, specials=None):
+def _names_other_special(rel, ep, series_id, specials=None, show=""):
     """'Attack on Titan S00E01 - Ilse's Notebook' for S00E01 'Since That Day': the number fits, the title is S00E07's. -> its title or None"""
     try:
         specials = specials if specials is not None else config.ttl_cached(f"sonarr_s00:{int(series_id)}", 600, lambda: http_pool.arr_req(
@@ -1457,9 +1463,9 @@ def _names_other_special(rel, ep, series_id, specials=None):
     except Exception:
         return None
     hits = [e["title"] for e in specials if int(e.get("episodeNumber") or 0) != int(ep.get("episode") or 0) and e.get("title")
-            and (_carries_title(rel, e["title"]) or _carries_title(rel, e["title"].split(":")[0]))]
+            and (_carries_title(rel, e["title"], show) or _carries_title(rel, e["title"].split(":")[0], show))]
     mine = set(parser.norm_title(ep.get("title") or "").split())
-    return hits[0] if len(hits) == 1 and not set(parser.norm_title(hits[0].split(":")[0]).split()) <= mine else None
+    return hits[0] if hits and not set(parser.norm_title(hits[0].split(":")[0]).split()) <= mine else None
 
 
 def special_by_shared_absolute(rel, eps, series_id):
@@ -1469,8 +1475,9 @@ def special_by_shared_absolute(rel, eps, series_id):
     if not eps or len(eps) != 1 or int(eps[0].get("season") or 0) != 0 or not series_id:
         return ""
     p = parser.parse_anime_filename(rel or "")
-    if p.get("season") == 0 and not _carries_title(rel, eps[0].get("title")):
-        other = _names_other_special(rel, eps[0], series_id)
+    if p.get("season") == 0 and not _carries_a_part(rel, eps[0].get("title")):
+        show = next((s.get("title") or "" for s in clients.sonarr_series_list() if int(s.get("id") or 0) == int(series_id)), "") if config.ANIME_SONARR_URL else ""
+        other = _names_other_special(rel, eps[0], series_id, show=show) if show else None
         if other:
             return f"The special S00E{int(eps[0].get('episode') or 0):02d} is '{eps[0].get('title')}'; this release is '{other}'"
     if eps[0].get("absolute") is None or p.get("season") == 0 or re.search(r"[ _-]\d{1,3}\.5(?!\d)", rel or ""):
