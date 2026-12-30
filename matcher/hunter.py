@@ -2481,7 +2481,7 @@ def _any_rank(r):
     return (int(r.get("customFormatScore") or 0), int(r.get("qualityWeight") or 0), int(r.get("seeders") or 0), int(r.get("size") or 0))
 
 
-FILL_RULES = "10.162"
+FILL_RULES = "11.3.10"
 
 
 def _one_file(t):
@@ -2837,6 +2837,21 @@ def direct_fill(now, report):
         (report["sent"] if sent else report["missed"]).append(f"{title} (direct search): {len(sent)} episode(s)")
 
 
+def says_dubbed(title):
+    """The name says there is English audio ('Pokemon Chronicles 1998 Complete DVD-RIP x264 English Dub'), and no fan or AI
+    dub. -> bool"""
+    t = _re.sub(r"[._]", " ", str(title or ""))
+    return bool(_re.search(r"\beng(?:lish)?[ -]*(?:dub(?:bed)?|audio)\b|\bdual[ -]?audio\b", t, _re.I)) and not _RE_FAKE_DUB.search(str(title or ""))
+
+
+def _gap_cap(key):
+    """How big a pack may be for one missing episode: 12 GB and 3 more for each. A season searched twice for nothing may
+    take a bigger one: episode 57 of Legend of the Galactic Heroes comes only in packs of 43 GB. -> GB"""
+    with db.db_conn() as c:
+        r = c.execute("SELECT misses FROM hunt_log WHERE item_key=?", (key,)).fetchone()
+    return 60 if r and int(r[0] or 0) >= 2 else 0
+
+
 def fill_missing(now, report):
     """Missing episodes nothing in your profile can fill: take any decent version, so the show isn't empty. Sonarr
     upgrades it later when something your profile prefers appears.
@@ -2883,8 +2898,7 @@ def fill_missing(now, report):
             break
         ser = series[sid]
         title = ser.get("title") or str(sid)
-        if _language_gated("sonarr", ser.get("qualityProfileId")):
-            continue
+        gated = _language_gated("sonarr", ser.get("qualityProfileId"))   # a dub-only show: only what says it is dubbed
         done += 1
         key, label = f"sonarr:fill:{sid}:{sn}", f"{title} S{sn:02d} (any version)"
         missing = {int(e["episodeNumber"]): e for e in seasons[(sid, sn)] if int(e["id"]) not in taken}
@@ -2900,7 +2914,8 @@ def fill_missing(now, report):
         except Exception as ex:
             _log(key, label, now, None, f"season search failed: {str(ex)[:80]}")
             continue
-        res = [r for r in res if _alive(r) and not _RE_SUBS_ONLY.search(r.get("title") or "")]
+        res = [r for r in res if _alive(r) and not _RE_SUBS_ONLY.search(r.get("title") or "") and (not gated or says_dubbed(r.get("title")))]
+        cap = _gap_cap(key)
         tgt = {"title": title, "alt_titles": [a.get("title") for a in ser.get("alternateTitles") or []] + _main_titles(tvdb_id=ser.get("tvdbId"))
                + list(audit._anidb_titles(ser.get("tvdbId")) or []), "tvdb_id": ser.get("tvdbId")}
         # Sonarr's mapping alone isn't enough: 'Yandere Dark Elf S01E01 A Girl I Met in Another World' was mapped to
@@ -2961,7 +2976,7 @@ def fill_missing(now, report):
         if (pack and id(pack) not in clean) or (not pack and len(missing) >= 5 and len(singles_clean) < len(missing)):
             # an AV1 or low-ranked season pack, or a few scattered episodes ('Saint Seiya [TSHS] episode 039 (VHS HiFi
             # rip)'), only when no ordinary pack of the whole show has them all
-            most = min(gb_left, 12 + 3 * len(missing))
+            most = min(gb_left, max(cap, 12 + 3 * len(missing)))
             whole = _gap_pack([r for r in res if id(r) in clean], sid, sn, missing, all_eps0, ser, tgt, sn_years, rank, clean, most, guard_ok)
             first = min([int(e.get("seasonNumber") or 0) for e in all_eps0 if int(e.get("seasonNumber") or 0) > 0] or [sn])
             if not whole and sn != first:
@@ -3025,7 +3040,7 @@ def fill_missing(now, report):
         still = {n: e for n, e in missing.items() if n not in got}
         if still:
             all_eps = config.ttl_cached(f"sonarr_eps:{sid}", 600, lambda: [])
-            p5 = _gap_pack(res, sid, sn, still, all_eps, ser, tgt, sn_years, rank, clean, min(gb_left, 12 + 3 * len(still)), guard_ok)
+            p5 = _gap_pack(res, sid, sn, still, all_eps, ser, tgt, sn_years, rank, clean, min(gb_left, max(cap, 12 + 3 * len(still))), guard_ok)
             if p5:
                 picks.append(p5)
                 why = (why + " + " if why else "") + "a pack for the rest, only the missing episodes are imported"
