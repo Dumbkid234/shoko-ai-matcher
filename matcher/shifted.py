@@ -22,12 +22,13 @@ def _norm(t):
     return parser.norm_title(t or "")
 
 
-def right_slot(me, eps, twins=()):
+def right_slot(me, eps, twins=(), taken=()):
     """Sonarr's episode that is this AniDB episode: its title (in any language AniDB has) within a week of its day, a similar title on
     the day itself, or the only one of that day. me: {type, number, titles, air}; twins: AniDB days with two episodes. -> episode or None"""
     day = parser.parse_date(me["air"])
     if not day:
         return None
+    eps = [e for e in eps if e["id"] not in taken]
     pool = [(e, parser.parse_date(e.get("airDate"))) for e in eps if (int(e.get("seasonNumber") or 0) > 0) == (me["type"] == "Episode")]
     if me["type"] != "Episode":
         pool = [(e, parser.parse_date(e.get("airDate"))) for e in eps]
@@ -78,7 +79,7 @@ def plan_series(eps, files, known):
         if not more:
             break
         seasons |= more
-    out = []
+    out, sure, open_ = [], {}, []
     for f, e in one.items():
         if int(e.get("seasonNumber") or 0) not in seasons:
             continue
@@ -89,9 +90,20 @@ def plan_series(eps, files, known):
                 to = right_slot(me, eps, {d for d, n in days.items() if n > 1})
                 if to:
                     found[to["id"]] = (to, me)
-        if len(found) == 1 and e["id"] not in found:
-            to, me = next(iter(found.values()))
-            out.append((files[f], e, to, me))
+        if len(found) == 1:
+            sure[f] = next(iter(found.values()))
+        elif not found:
+            open_.append(f)
+    # what two slots of one day could be ('The Man from the South / A Fruitless Lunchtime' shares half its title with both) is settled by
+    # the other files: one of the two is taken
+    taken = {to["id"] for to, _ in sure.values()}
+    for f in open_:
+        got = {to["id"]: (to, me) for me in known[f] if me["type"] in _KINDS for to in [right_slot(me, eps, (), taken)] if to}
+        if len(got) == 1:
+            sure[f] = next(iter(got.values()))
+    for f, (to, me) in sure.items():
+        if to["id"] != one[f]["id"]:
+            out.append((files[f], one[f], to, me))
     return out
 
 
