@@ -957,12 +957,13 @@ _cf = lambda n: f"Custom Formats  have score {n} below Movie's profile minimum 1
 check("a film in any version", (hunter._film_any_version(_fm, [({"title": "A"}, [_cf(0)], "A.raw")]), list(_calls), _prof["p"], hunter._film_any_version(_fm, [({"title": "B"}, [_cf(-10000)], "B")]), hunter._film_any_version(_fm, [({"title": "C"}, ["Unknown Movie"], "C")])), (arrs.pushed_as("A", "A.raw") if "arrs" in globals() else hunter.arrs.pushed_as("A", "A.raw"), [7, 4], 4, None, None))
 hunter.http_pool.arr_req, hunter._push = _oa, _op
 from matcher import engine as _en
-_oc = (_en.clients.shoko_ensure_anidb_series, _en.clients.shoko_list_episodes)
+_oc, _osr = (_en.clients.shoko_ensure_anidb_series, _en.clients.shoko_list_episodes), _en.clients.shoko_search_series
+_en.clients.shoko_search_series = lambda q, local_only=True, cache=None: [{"anidb_id": 130, "title": "Otaku no Video", "shoko_id": 77}]
 _en.clients.shoko_ensure_anidb_series = lambda aid, cache=None: (77, "Otaku no Video")
-_en.clients.shoko_list_episodes = lambda sid, cache=None: [{"episode_id": 1, "title": "Otaku no Video 1982", "type": "Episode", "number": 1, "duration_min": 50}, {"episode_id": 2, "title": "More Otaku no Video 1985", "type": "Episode", "number": 2, "duration_min": 50}]
+_en.clients.shoko_list_episodes = lambda sid, cache=None: [{"episode_id": 1, "title": "Otaku no Video 1982", "type": "Episode", "number": 1, "duration_min": 50}, {"episode_id": 2, "title": "1985 More Otaku no Video", "type": "Episode", "number": 2, "duration_min": 50}]
 _ot = lambda t, d=46.5: (_en._entry_in_the_title({"title": "Genshiken", "episodes": [{"title": t, "season": 0}]}, [{"anidb_id": 130, "title": "Otaku no Video"}, {"anidb_id": 9, "title": "Eiken"}], {"duration_min": d}) or [0, {"episode_id": None}])[1]["episode_id"]
 check("a special of another entry", [_ot("More Otaku no Video 1985"), _ot("More Otaku no Video 1985", 5), _ot("Otaku Talk")], [2, None, None])
-_en.clients.shoko_ensure_anidb_series, _en.clients.shoko_list_episodes = _oc
+(_en.clients.shoko_ensure_anidb_series, _en.clients.shoko_list_episodes), _en.clients.shoko_search_series = _oc, _osr
 _oe = audit.evaluate_grab_rules
 audit.evaluate_grab_rules = lambda *a, **k: ("blatant", "Release is named for another anime: 'X'") if "Part" in a[1] else ("blatant", "Release says S00E01")
 check("asked again after the import", [bool(audit._names_another_anime(r, {"title": "Ace"}, e)) for r, e in (("Ace Part 2 - 07", {"seasonNumber": 1}), ("Ace - 07", {"seasonNumber": 1}), ("Ace Part 2 - 07", {"seasonNumber": 0}))], [True, False, False])
