@@ -908,6 +908,17 @@ check("two acts are no film", hunter._film_release_ok("Area 88 - Act 1 & 2 - [DV
 check("a pack or a numbered episode is no film", [hunter._certain_film(t, {"title": n, "year": y, "runtime": 100}, [n], 5e9) for t, n, y in (("(Femme) Uchuu Senkan Yamato (Space Battleship Yamato) 2199 [BD 10-bit 720p AAC]", "Space Battleship Yamato", 1977), ("[EG]Giant Robo The Animation The Day The Earth Stood Still 07(1080p 10bit)", "Giant Robo: The Day the Earth Stood Still", 1992), ("Giant Robo The Day the Earth Stood Still (1992) [1080p]", "Giant Robo: The Day the Earth Stood Still", 1992))], [False, False, True])
 from matcher import subcheck as _sc
 check("nothing to read", [_sc._nothing_to_read({"mediaInfo": m}) for m in ({"audioLanguages": "jpn", "subtitles": ""}, {"audioLanguages": "jpn/eng"}, {"audioLanguages": "jpn", "subtitles": "eng"}, {"audioLanguages": "und"}, None)], [True, False, False, True, False])
+from matcher import dupres as _dr
+_oa, _om, _on = _dr.http_pool.arr_req, _dr.arrs.monitor, []
+with db.db_conn() as c:
+    c.execute("CREATE TABLE IF NOT EXISTS delete_log (ts INTEGER, arr TEXT, file_id INTEGER, path TEXT, caller TEXT, reason TEXT)")
+    c.execute("INSERT INTO delete_log (ts, arr, file_id, path, caller, reason) VALUES (1,'sonarr',1,'/anime/Berserk (2016) [tvdb-307111]/Berserk (2016) - S01E11 - 011 - Shadows of Ideas.mkv','shoko_release_pass < auto_guard','')")
+_dr.http_pool.arr_req = lambda a, m, p, **k: [{"id": 5, "tvdbId": 307111, "title": "Berserk (2016)", "monitored": True}] if p.endswith("/series") else [
+    {"id": 90, "seasonNumber": 1, "episodeNumber": 10, "hasFile": True, "monitored": True}, {"id": 91, "seasonNumber": 1, "episodeNumber": 11, "hasFile": False, "monitored": False}]
+_dr.arrs.monitor = lambda ids, on: _on.append((ids, on))
+db.set_setting("slots_given_back", "[]")
+check("a slot given up is wanted again, once", (_dr.give_back_slots(), _dr.give_back_slots(), _on), (["Berserk (2016) S01E11"], [], [([91], True)]))
+_dr.http_pool.arr_req, _dr.arrs.monitor = _oa, _om
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

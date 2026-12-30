@@ -236,6 +236,35 @@ def _slot_refilled(rel):
     return sum(1 for r in rows if folder and folder in (r[0] or "") and f"S{m.group(1)}E{m.group(2)}" in os.path.basename(r[0] or "")) >= 2
 
 
+def give_back_slots(dry=False):
+    """Regular episodes that were switched off here because the wrong file kept coming, and that have none: wanted again,
+    once each. -> [label]"""
+    done = set(json.loads(db.get_setting("slots_given_back", "[]") or "[]"))
+    with db.db_conn() as c:
+        rows = {(m.group(1), int(m.group(2)), int(m.group(3))) for r in c.execute("SELECT path FROM delete_log WHERE arr='sonarr' AND caller LIKE 'shoko_release_pass%'")
+                for m in [re.search(r"\[tvdb-(\d+)\].*?\bS(\d{2})E(\d{2,4})\b", r[0] or "")] if m}
+    want = {k for k in rows if k[1] > 0 and "%s:%s:%s" % k not in done}
+    if not want:
+        return []
+    out = []
+    for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
+        mine = {k[1:] for k in want if k[0] == str(s.get("tvdbId"))}
+        if not mine or not s.get("monitored"):
+            continue
+        eps = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}", timeout=60) or []
+        on = {int(e["seasonNumber"]) for e in eps if e.get("hasFile")}
+        for e in eps:
+            if (int(e["seasonNumber"]), int(e["episodeNumber"])) in mine and not e.get("hasFile") and not e.get("monitored") and int(e["seasonNumber"]) in on:
+                if not dry:
+                    arrs.monitor([int(e["id"])], True)
+                out.append(f"{s['title']} S{int(e['seasonNumber']):02d}E{int(e['episodeNumber']):02d}")
+    if not dry:
+        db.set_setting("slots_given_back", json.dumps(sorted(done | {"%s:%s:%s" % k for k in want})))
+        if out:
+            config.diag_log("DUP_RESOLVE", "Wanted again: " + ", ".join(out[:20]))
+    return out
+
+
 def shoko_release_pass(dry=False):
     """Works through Shoko's 'Release Management' and 'Duplicate Files' lists, the way you would:
       * a file Shoko calls redundant that is really another cut is marked a variation in Shoko, so Shoko never
@@ -246,6 +275,10 @@ def shoko_release_pass(dry=False):
         Sonarr location (SEED Destiny Special Edition II: your hchcsen folder and Sonarr's S00E04).
     Anything else is left listed. -> (summary, lines)"""
     arr_idx, lines, marked, removed, left = clients.ArrIndex(), [], 0, 0, 0
+    try:
+        lines += [f"{x}: wanted again" for x in give_back_slots(dry)]
+    except Exception as ex:
+        lines.append(f"Slots to give back: {str(ex)[:80]}")
     try:
         series = (http_pool.shoko_req("GET", "/api/v3/ReleaseManagement/Series?pageSize=200", timeout=60) or {}).get("List") or []
     except Exception as ex:
@@ -309,13 +342,13 @@ def shoko_release_pass(dry=False):
                     # season 2 episode 1, as the Urdr-Hunt special; '[SCY] Guilty Crown - 01' as 'Lost Christmas'): that
                     # slot stays wanted, the release is blocklisted so Sonarr doesn't grab it again, the slot searched
                     wrong = _in_wrong_slot(eid, h)
-                    if wrong and _slot_refilled(rel):
+                    by_hunter = _absolute_special(h) if wrong else []
+                    if wrong and not by_hunter and _slot_refilled(rel):
                         # Sonarr keeps filing the same episode into this slot from other postings (TVDB gives the
                         # Urdr-Hunt special the absolute number 26, so every 'Iron-Blooded Orphans - 26' lands there):
-                        # searching again only repeats it, so the slot goes off and stays for you to decide
-                        wrong = False
-                        lines.append(f"{s['SeriesTitle']}: Sonarr filed the same wrong episode into this slot again; slot unmonitored, not searched")
-                    by_hunter = _absolute_special(h) if wrong else []
+                        # searching again only repeats it: the slot stays wanted, but only the Hunter looks. It used to go off,
+                        # and Berserk (2016) S01E11 was given up that way after two files of the 1997 series
+                        by_hunter = [int(e["id"]) for e in _slot_episodes(h)]
                     if not dry and by_hunter:
                         audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=False, blocklist=False)
                         arrs.monitor(by_hunter, True)
@@ -323,7 +356,7 @@ def shoko_release_pass(dry=False):
                         audit.delete_arr_bad_file("sonarr", h["arr_file_id"], trigger_search=wrong, blocklist=wrong, unmonitor=not wrong)
                     removed += 1
                     lines.append(f"{s['SeriesTitle']}: removed the second copy {name[:80]} in Sonarr (kept {os.path.basename(k.get('AbsolutePath') or '')[:60]}); "
-                                 + ("it sat in a special's slot by its number: the Hunter looks for the special by title" if by_hunter else
+                                 + ("it sat in another episode's slot: the Hunter looks for the right one" if by_hunter else
                                     "it sat in another episode's slot: blocklisted, slot searched again" if wrong else "slot unmonitored"))
                 else:
                     left += 1
