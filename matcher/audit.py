@@ -683,7 +683,7 @@ def _is_another_you_have(name, minutes, show, slot_title, others):
         own = _title_tokens(t) - base - {"movie", "film"}
         if m and (minutes is None or abs(m - minutes) <= 1) and own and max(map(len, own)) >= 6 and own <= words:
             if len(own) == 1:   # one common word is no title: 'Air in Summer - Universe' was refused as the film 'The Summer'
-                said = _title_tokens(parser.parse_anime_filename(name or "").get("title") or "") - base - {"movie", "film"}
+                said = _title_tokens(parser.parse_anime_filename(name or "").get("title") or "") - base - {"movie", "film", "the", "director", "directors", "cut", "extended", "edition", "version", "special", "complete"}
                 if said != own:
                     continue
             return t
