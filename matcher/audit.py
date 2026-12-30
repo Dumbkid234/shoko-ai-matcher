@@ -933,6 +933,82 @@ def _copy_of_special(release, title, minutes, slot, other_minutes, other_slot):
     return not slot or abs(minutes - slot) > max(2, 0.25 * slot) or not want
 
 
+def _shape(f):
+    """Width by height of an episode file's picture, 1.33 or 1.78; 0 unknown"""
+    m = re.match(r"(\d+)x(\d+)$", str(((f or {}).get("mediaInfo") or {}).get("resolution") or ""))
+    return int(m[1]) / int(m[2]) if m and int(m[2]) else 0.0
+
+
+def remake_suspects(files, first_year):
+    """Files of an old 4:3 series that are widescreen and of another length than their neighbours: Saint Seiya (1986) S03
+    held ten episodes of the 2024 CG remake, 23:00 each between originals of 23:28, 'Saint Seiya - S03E03 1080p CR WEB'.
+    DVDs store 4:3 in 720x480 or 720x576, so those count as 4:3. -> [file]"""
+    if not first_year or first_year > 2002:
+        return []
+    reg = [f for f in files if int(f.get("seasonNumber") or 0) > 0 and _shape(f)]
+    wide = [f for f in reg if _shape(f) >= 1.7]
+    old = [f for f in reg if _shape(f) <= 1.52]
+    if len(old) < 8 or len(old) < 0.7 * len(reg):
+        return []
+    out = []
+    for f in wide:
+        near = sorted(_minutes(x["mediaInfo"].get("runTime")) for x in old if x["seasonNumber"] == f["seasonNumber"]) or sorted(_minutes(x["mediaInfo"].get("runTime")) for x in old)
+        if abs(_minutes(f["mediaInfo"].get("runTime")) - near[len(near) // 2]) * 60 >= 15:
+            out.append(f)
+    return out
+
+
+def _fills_the_width(path, seconds, frame=None):
+    """No black bars left and right: a 4:3 picture inside a 16:9 file is still the original. -> bool or None"""
+    lit = seen = 0
+    for i in range(1, 9):
+        p = (frame or _frame)(path, seconds * i / 9.0)
+        if not p or _flat(p):
+            continue
+        side = [p[r * 32 + c] for r in range(18) for c in (0, 1, 2, 29, 30, 31)]
+        seen += 1
+        lit += sum(side) / len(side) > 24
+    return None if seen < 4 else lit >= 0.75 * seen
+
+
+def remove_remake_files():
+    """The files remake_suspects names, when a later anime carries the show's whole name, the picture fills the width and
+    AniDB's hash doesn't say it is the old episode. Downloads only, never your own; the episode is searched again. -> removed"""
+    import shutil
+    if not shutil.which("ffmpeg"):
+        return 0
+    done = 0
+    for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []:
+        year = int(s.get("year") or 0)
+        if not year or year > 2002 or not (s.get("statistics") or {}).get("episodeFileCount"):
+            continue
+        later = [t for t in animedb.longer_titles(parser.norm_title(s.get("title") or "")) if int(t.get("year") or 0) >= max(2008, year + 8) and str(t.get("type") or "").upper() in ("TV", "ONA")]
+        if not later:
+            continue
+        for f in remake_suspects(http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={int(s['id'])}", timeout=60) or [], year):
+            fid = int(f["id"])
+            try:
+                if not downloaded_file("sonarr", fid) or users_own_file("sonarr", fid) or _hash_says(f) or not _fills_the_width(f["path"], _minutes(f["mediaInfo"].get("runTime")) * 60):
+                    continue
+                m = re.search(r"S(\d+)E(\d+)", f.get("relativePath") or "")
+                key, lbl = f"remake:sonarr:{fid}", m.group(0) if m else str(fid)
+                why = f"widescreen, {f['mediaInfo'].get('runTime')} long, among 4:3 episodes of {s['title']} ({year}): a remake's episode ('{later[0]['title']}', {later[0].get('year')})"
+                upsert_arr_audit(key, "post_hash", "sonarr", "blatant", s["title"], lbl, f.get("sceneName") or os.path.basename(f["path"]), why, arr_file_id=fid)
+                delete_arr_bad_file("sonarr", fid, audit_key=key, trigger_search=True)
+                done += 1
+                print(f"[GUARD] Removed {s['title']} {lbl}: {why}")
+            except Exception as ex:
+                print(f"[WARN] Remake check #{fid}: {str(ex)[:140]}")
+    return done
+
+
+def _hash_says(f):
+    """AniDB itself knows this very file: its link is no guess. -> bool"""
+    r = http_pool.shoko_req("GET", f"/api/v3/File/PathEndsWith/{urllib.parse.quote(os.path.basename(str(f.get('path') or '')), safe='')}", timeout=20)
+    rows = r.get("List", []) if isinstance(r, dict) else (r or [])
+    return bool(rows) and evidence._link_source(int(rows[0]["ID"])) == "anidb_hash"
+
+
 def remove_same_picture(days=14):
     """'Toradora.S00E06.OVA' taken for the recap was the Bento OVA, which is there as S00E05: the same length and the same
     picture. Downloads of the last two weeks only, never your own. -> removed"""
@@ -3664,7 +3740,7 @@ def auto_guard():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     _close_stale_tasks()
-    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials, remove_same_picture, remove_proven_copies, close_one_file_seasons):
+    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials, remove_same_picture, remove_remake_files, remove_proven_copies, close_one_file_seasons):
         try:
             step()
         except Exception as ex:
