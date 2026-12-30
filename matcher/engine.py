@@ -1759,6 +1759,12 @@ def run_scan(force_rescan_pending=False):
                     match, _ = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
                     if match is not None:
                         det_count += 1
+                known_bad = re.search(r"was removed from this episode before[^\]]*", str((arr_hint or {}).get("arr_warning") or ""))
+                if match is None and known_bad:
+                    # the guard has judged this very release and deletes it within the hour: 13 minutes of the AI for each of three
+                    # Saint Seiya remake files held up that guard, the Hunter and everything else
+                    match = {"series_id": None, "series_name": None, "episode_ids": [], "anidb_id": None, "range_start": None, "range_end": None, "episode_label": None,
+                             "confidence": 0, "source": "Known wrong file", "meta_flag": "wrong_metadata", "reason": known_bad.group(0)[:400]}
                 if match is None:
                     used_llm = True
                     ai_count += 1
