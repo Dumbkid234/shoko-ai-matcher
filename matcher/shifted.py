@@ -48,7 +48,7 @@ def right_slot(me, eps, twins=(), taken=()):
                 and any(parser.titles_genuinely_match(e.get("title"), t) for t in me["titles"])]
         if len(near) == 1:
             return near[0]
-    return of_day[0] if len(of_day) == 1 and me["air"][:10] not in twins and not like else None
+    return of_day[0] if not taken and len(of_day) == 1 and me["air"][:10] not in twins and not like else None
 
 
 def plan_series(eps, files, known):
