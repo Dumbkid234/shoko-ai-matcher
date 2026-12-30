@@ -1029,6 +1029,50 @@ def _fills_the_width(path, seconds, frame=None):
     return None if seen < 4 else lit >= 0.75 * seen
 
 
+def another_program(inside, names, media, runtime):
+    """What is inside a download is another programme altogether: '[Erai-raws] Diamond no Ace - 35' held 'Mother.Undercover.
+    S01E03.720p.WEB.h264-EDITH', and it became Ace of Diamond S01E03. All three have to say so: no word of the show in the
+    file's own name, audio that isn't Japanese, and a length that isn't the episode's. -> why or ''"""
+    own = set(re.findall(r"[a-z]{3,}", parser.norm_title(re.sub(r"[._]", " ", re.split(r"(?i)\bS\d{1,2}E\d|\b\d{3,4}p\b|\[", inside or "", maxsplit=1)[0]))))
+    show = set(re.findall(r"[a-z]{3,}", parser.norm_title(" ".join(n for n in names if n))))
+    langs = {x.strip().lower() for x in str((media or {}).get("audioLanguages") or "").split("/") if x.strip()} - {"und", "zxx", "mul"}
+    got, want = _minutes((media or {}).get("runTime")) or 0, float(runtime or 0)
+    if len(own) < 2 or own & show or not langs or langs & {"jpn", "ja", "chi", "zho", "kor"} or not got or not want or 0.5 < got / want < 1.5:
+        return ""
+    return f"it is another programme: the file inside is '{(inside or '')[:80]}', {got:.0f} minutes long, audio {'/'.join(sorted(langs))}"
+
+
+def remove_other_programs(days=4):
+    """Imports of the last days that another_program names. Downloads only; the episode is searched again. -> removed"""
+    since, done = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400)), 0
+    shows = {int(s["id"]): s for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []}
+    for h in http_pool.arr_req("sonarr", "GET", f"/api/v3/history/since?date={since}&eventType=downloadFolderImported", timeout=90) or []:
+        d, s = h.get("data") or {}, shows.get(int(h.get("seriesId") or 0))
+        inside = os.path.splitext(os.path.basename(str(d.get("droppedPath") or "").replace("\\", "/")))[0]
+        if h.get("eventType") != "downloadFolderImported" or not s or not str(d.get("fileId") or "").isdigit() or not inside:
+            continue
+        names = [s.get("title")] + [a.get("title") for a in s.get("alternateTitles") or []]
+        probe = {"audioLanguages": "eng", "runTime": "9:59:00"}
+        if not another_program(inside, names, probe, 24):
+            continue        # the name alone clears it: nearly all of them
+        fid = int(d["fileId"])
+        try:
+            f = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{fid}", timeout=30) or {}
+            why = another_program(inside, names + list(_anidb_titles(s.get("tvdbId")) or []), f.get("mediaInfo"), s.get("runtime") or 24)
+            if not why or users_own_file("sonarr", fid) or _hash_says(f):
+                continue
+            m = re.search(r"S(\d+)E(\d+)", f.get("relativePath") or "")
+            key, lbl = f"program:sonarr:{fid}", m.group(0) if m else str(fid)
+            upsert_arr_audit(key, "post_hash", "sonarr", "blatant", s["title"], lbl, inside, why, arr_file_id=fid)
+            delete_arr_bad_file("sonarr", fid, audit_key=key, trigger_search=True)
+            done += 1
+            print(f"[GUARD] Removed {s['title']} {lbl}: {why}")
+        except Exception as ex:
+            if "404" not in str(ex):
+                print(f"[WARN] Another programme check #{fid}: {str(ex)[:140]}")
+    return done
+
+
 def remove_remake_files():
     """The files remake_suspects names, when a later anime carries the show's whole name, the picture fills the width and
     AniDB's hash doesn't say it is the old episode. Downloads only, never your own; the episode is searched again. -> removed"""
@@ -3832,7 +3876,7 @@ def before_ai():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return 0
     n = 0
-    for step in (remove_no_specials, remove_same_picture, remove_remake_files):
+    for step in (remove_other_programs, remove_no_specials, remove_same_picture, remove_remake_files):
         try:
             n += int(step() or 0)
         except Exception as ex:
@@ -3848,7 +3892,7 @@ def auto_guard():
     if db.get_setting("guard_auto", "false").lower() != "true":
         return True, "Automatic Arr Guard is off"
     _close_stale_tasks()
-    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_no_specials, remove_same_picture, remove_remake_files, remove_proven_copies, close_one_file_seasons):
+    for step in (_close_kept_duplicates, shield_protected, remove_same_named_imports, remove_misnamed_specials, remove_other_programs, remove_no_specials, remove_same_picture, remove_remake_files, remove_proven_copies, close_one_file_seasons):
         try:
             step()
         except Exception as ex:
