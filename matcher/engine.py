@@ -2034,6 +2034,10 @@ def scheduler_loop():
                 from . import hunter as _hunter2
                 jobs.submit("specials", "Monitor OVA/movie specials", _hunter2.monitor_specials)
             jobs.submit("guard_auto", "Arr Guard: automatic safe fixes", audit.auto_guard)
+            if time.time() - float(db.get_setting("shifted_last", "0") or 0) > 7 * 86400 and config.ANIME_SONARR_URL:
+                from . import shifted as _shifted
+                db.set_setting("shifted_last", str(int(time.time())))
+                jobs.submit("shifted", "Files one slot off in Sonarr", _shifted.run)
             from . import nsfw as _nsfw
             if _nsfw.has_new_shows():
                 jobs.submit("nsfw", "18+ suggestions for newly added shows", _nsfw.scan)

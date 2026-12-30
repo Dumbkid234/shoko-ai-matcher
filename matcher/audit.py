@@ -2450,7 +2450,7 @@ def build_remap_plan(series_title):
     cand_efids = {c["ef_id"] for c in candidates}
     checked_occ = set()
     shoko_ep_cache = clients.ScanCache()
-    for _ in range(180):
+    for _ in range(0 if any(str(r["audit_key"]).startswith("shift:") for r in audit_rows) else 180):   # shifted.py has judged every file of the season itself
         next_occ = None
         for c in candidates:
             occ = slot_to_ep[c["dst_slot"]].get("episodeFileId")
