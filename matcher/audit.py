@@ -272,6 +272,10 @@ def _removed_before(rel, title, eps, rows=None):
         with db.db_conn() as c:
             rows = [tuple(r) for r in c.execute("SELECT target_label, actual_label, reason FROM arr_audits WHERE arr_type='sonarr' AND stage='post_hash' AND status='deleted' "
                                                 "AND title=? AND target_label LIKE ?", (title or "", slot + "%"))]
+        with db.db_conn() as c:     # a remake's episode removed next door: the group's others are the remake too
+            rows += [(re.sub(r"E\d+", slot[3:], r[0]), re.sub(r"(?i)(S\d+)E\d+", r"\1" + slot[3:], r[1] or ""), r[2]) for r in c.execute(
+                "SELECT target_label, actual_label, reason FROM arr_audits WHERE arr_type='sonarr' AND audit_key LIKE 'remake:%' AND status='deleted' AND title=? AND target_label LIKE ?",
+                (title or "", slot[:3] + "E%"))]
     for lbl, was, why in rows:
         was = re.search(r"Pre-import:\s*(.+)$", was or "")[1] if "Pre-import:" in (was or "") else was
         w = _name_words(was)

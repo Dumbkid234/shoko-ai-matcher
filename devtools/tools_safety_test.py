@@ -835,6 +835,8 @@ _rb = [("S03E04 - Dangerous Shun!", "Saint Seiya - S03E04 - DUAL 1080p WEB x264 
 check("removed once, refused after", [bool(audit._removed_before(r, "Saint Seiya", [{"season": 3, "episode": n}], rows=[x for x in _rb if x[0].startswith(f"S03E{n:02d}")])) for r, n in (
     ("Saint Seiya - S03E04 - DUAL 1080p WEB x264 -NanDesuKa (CR).mkv (Japanese, English Dubs)", 4), ("[DragsterPS] Saint Seiya S03E04 [720p] [Multi-Audio]", 4), ("SAINT.SEIYA.Knights.of.the.Zodiac.S03E05.A.Leap.of.Faith.1080p.CR.WEB-DL-VARYG", 5),
     ("Saint Seiya - S03E05 - DUAL 1080p WEB x264 -NanDesuKa (CR)", 5))], [True, False, True, False])
+check("a season for a special", [hunter._season_for_special(t, {"runtime": m}, gb * 10**9) for t, m, gb in (("Pandora In The Crimson Shell Ghost Urn S01 1080p BluRay x264-URANiME", 25, 16), ("Big Order S01+OVA 1080p BDRip", 25, 12),
+    ("[Medex] Planetarian Snow Globe S01 [BDRip 1080p x264 FLAC 24bit]", 37, 3), ("[Moxie] xxxHOLiC S00E02-E03 (BD Remux 1080p)", 25, 16), ("Cyborg 009 vs Devilman S01 BluRay 1080p REMUX", 30, 9))], [True, False, False, False, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

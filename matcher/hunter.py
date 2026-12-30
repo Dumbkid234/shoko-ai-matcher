@@ -394,6 +394,18 @@ def undo_numbered_specials(days=30):
     return done
 
 
+_RE_WHOLE_SEASON = _re.compile(r"\bS\d{1,2}\b(?!\s*E\d)|\bSeason\s*\d", _re.I)
+
+
+def _season_for_special(t, ep, size):
+    """A whole season under a special's title: 'Pandora In The Crimson Shell Ghost Urn S01', 16 GB, for the 25-minute OVA
+    'Ghost Urn' (the show itself is called that). An OVA pack calls itself one, or is as small as an OVA. -> bool"""
+    t = _re.sub(r"[._]", " ", t or "")
+    mins = int(ep.get("runtime") or 0)
+    return bool(mins >= 5 and _RE_WHOLE_SEASON.search(t) and not _re.search(r"\b(?:OVAs?|OADs?|ONAs?|specials?|movies?|film|S00\w*|special edition)\b", t, _re.I)
+                and int(size or 0) > mins * 0.35e9)
+
+
 def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id=None, failed=()):
     """Sonarr's own search for one special (S00), then a grab onto that episode of the one release named for it:
     its title matches this special and no other special of the show, it is alive, not foreign-only, not a bundle,
@@ -415,6 +427,8 @@ def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id
                 continue   # a format you penalise (foreign subs, raws): only AV1 / low-quality groups as a last resort
         named = parser.norm_title(show_title) and parser.norm_title(show_title) in parser.norm_title(t)
         if not _special_match(t, ep, bool(named), show_title):
+            continue
+        if _season_for_special(t, ep, r.get("size")):
             continue
         if _numbered_arc_episode(t, ep):
             # 'Kimetsu no Yaiba Hashira Geiko Hen - 02' is episode 2 of the Hashira Training TV arc, not the
@@ -1878,7 +1892,7 @@ def hunt_sonarr(budget, now, report):
                 films = audit._your_films() + [(e.get("title") or "", 1, 0) for e in specials if e.get("hasFile") and int(e.get("id") or 0) != int(ep.get("id") or 0)]
                 pool = [r for r in pool if not audit._is_another_you_have(r["title"], None, title, ep.get("title") or "", films)
                         and not audit.film_for_short_special(r["title"], ep.get("title") or "", ep.get("runtime"))
-                        and not _no_recap(r["title"], ep.get("title") or "")]
+                        and not _no_recap(r["title"], ep.get("title") or "") and not _season_for_special(r["title"], ep, r.get("size"))]
             cands = sorted((r for r in pool if r.get("protocol") == "usenet" or int(r.get("seeders") or 0) > 0),
                            key=lambda r: _rank(r, seadex), reverse=True)
             pushed, why, sent_title = None, "nothing found on your indexers", ""
