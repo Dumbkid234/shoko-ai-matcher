@@ -906,6 +906,8 @@ _a8 = {"title": "Area 88 Act III: Burning Mirage", "year": 1986, "runtime": 95}
 check("a film by its act", [_mto(t, _a8, [_a8["title"]]) >= 0.9 for t in ("Area 88 - Act 3 - [DVDrip 936x702 X264-10bit ac3]", "Area 88 - Act 2 - [DVDrip]", "[Metal] Area 88 1985 OVA (DVD)")], [True, False, False])
 check("two acts are no film", hunter._film_release_ok("Area 88 - Act 1 & 2 - [DVDrip 936x702 X264]", _a8, [_a8["title"]]), False)
 check("a pack or a numbered episode is no film", [hunter._certain_film(t, {"title": n, "year": y, "runtime": 100}, [n], 5e9) for t, n, y in (("(Femme) Uchuu Senkan Yamato (Space Battleship Yamato) 2199 [BD 10-bit 720p AAC]", "Space Battleship Yamato", 1977), ("[EG]Giant Robo The Animation The Day The Earth Stood Still 07(1080p 10bit)", "Giant Robo: The Day the Earth Stood Still", 1992), ("Giant Robo The Day the Earth Stood Still (1992) [1080p]", "Giant Robo: The Day the Earth Stood Still", 1992))], [False, False, True])
+from matcher import subcheck as _sc
+check("nothing to read", [_sc._nothing_to_read({"mediaInfo": m}) for m in ({"audioLanguages": "jpn", "subtitles": ""}, {"audioLanguages": "jpn/eng"}, {"audioLanguages": "jpn", "subtitles": "eng"}, {"audioLanguages": "und"}, None)], [True, False, False, True, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
