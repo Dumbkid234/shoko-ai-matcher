@@ -944,6 +944,18 @@ check("another programme inside", [bool(audit.another_program(i, _ad, {"audioLan
     ("Mother.Undercover.S01E03", "eng", "23:40"), ("[Erai-raws] Diamond no Ace - 35 [1080p]", "eng", "52:22"), ("a8f3c2e19b", "eng", "52:22"), ("Mother.Undercover.S01E03", "und", "52:22"))], [True, False, False, False, False, False])
 check("dots back to spaces", [audit.with_spaces(t) for t in ("[Erai-raws].Diamond.no.Ace-Act.II.Second.Season.Part.2-07.[1080p.CR.WEB-DL.AVC.AAC][MultiSub][C87C27A8]", "Diamond.No.Ace.S01E11.1080p.CR.WEB-DL.AAC2.0.H.264-playWEB", "[SubsPlease] Ace - 05 (1080p)")],
       ["[Erai-raws] Diamond no Ace-Act II Second Season Part 2 - 07 [1080p.CR.WEB-DL.AVC.AAC][MultiSub][C87C27A8]", "Diamond.No.Ace.S01E11.1080p.CR.WEB-DL.AAC2.0.H.264-playWEB", "[SubsPlease] Ace - 05 (1080p)"])
+_calls, _prof = [], {"p": 4}
+def _rad(arr, method, path, payload=None, **k):
+    if method == "PUT":
+        _prof["p"] = payload["qualityProfileId"]
+        _calls.append(_prof["p"])
+    return {"id": 9, "qualityProfileId": _prof["p"]} if path.startswith("/api/v3/movie/") else [{"id": 4, "name": "Mine"}, {"id": 7, "name": hunter.HELPER_PROFILE}]
+_oa, _op = hunter.http_pool.arr_req, hunter._push
+hunter.http_pool.arr_req, hunter._push = _rad, lambda arr, r, x: (_prof["p"] == 7, [], {})
+_fm = {"id": 9, "qualityProfileId": 4, "tmdbId": 1}
+_cf = lambda n: f"Custom Formats  have score {n} below Movie's profile minimum 100"
+check("a film in any version", (hunter._film_any_version(_fm, [({"title": "A"}, [_cf(0)], "A.raw")]), list(_calls), _prof["p"], hunter._film_any_version(_fm, [({"title": "B"}, [_cf(-10000)], "B")]), hunter._film_any_version(_fm, [({"title": "C"}, ["Unknown Movie"], "C")])), (arrs.pushed_as("A", "A.raw") if "arrs" in globals() else hunter.arrs.pushed_as("A", "A.raw"), [7, 4], 4, None, None))
+hunter.http_pool.arr_req, hunter._push = _oa, _op
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
