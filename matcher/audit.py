@@ -895,6 +895,8 @@ def same_picture(a, b, seconds, frame=_frame):
             continue
         seen += 1
         hits += any(y and _unlike(x, y) < 5 for y in (frame(b, max(0, at + o)) for o in (0, -0.5, 0.5, -1, 1, -2, 2, -3, 3)))
+        if seen - hits > 1:
+            return False   # two moments differ: no need to look on
     return seen >= 6 and hits >= 0.9 * seen
 
 
@@ -919,14 +921,17 @@ def remove_same_picture(days=14):
     with db.db_conn() as c:
         c.execute("CREATE TABLE IF NOT EXISTS same_picture (a INTEGER, b INTEGER, same INTEGER, PRIMARY KEY (a, b))")
         seen = {(r["a"], r["b"]): r["same"] for r in c.execute("SELECT * FROM same_picture")}
+    shows = {}
     for h in http_pool.arr_req("sonarr", "GET", f"/api/v3/history/since?date={since}&eventType=downloadFolderImported&includeEpisode=true", timeout=90) or []:
         fid, ep = str((h.get("data") or {}).get("fileId") or ""), h.get("episode") or {}
         if not fid.isdigit() or h.get("eventType") != "downloadFolderImported" or int(ep.get("seasonNumber") or 0) != 0 or int(ep.get("episodeFileId") or 0) != int(fid):
             continue
         fid, sid = int(fid), int(h["seriesId"])
         try:
-            files = {int(f["id"]): f for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=60) or [] if int(f.get("seasonNumber") or 0) == 0}
-            slots = {int(e["episodeFileId"]): e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}&seasonNumber=0", timeout=60) or [] if e.get("episodeFileId")}
+            if sid not in shows:
+                shows[sid] = ({int(f["id"]): f for f in http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile?seriesId={sid}", timeout=60) or [] if int(f.get("seasonNumber") or 0) == 0},
+                              {int(e["episodeFileId"]): e for e in http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}&seasonNumber=0", timeout=60) or [] if e.get("episodeFileId")})
+            files, slots = shows[sid]
             mins = {i: _minutes((f.get("mediaInfo") or {}).get("runTime")) for i, f in files.items()}
             dropped = os.path.basename(str((h.get("data") or {}).get("droppedPath") or "")) or h.get("sourceTitle") or ""
             twin = None
@@ -947,6 +952,7 @@ def remove_same_picture(days=14):
             why = f"the picture is that of S00E{int(twin['episodeNumber']):02d} '{twin.get('title')}', which you have"
             upsert_arr_audit(key, "post_hash", "sonarr", "blatant", ser.get("title") or "", lbl, dropped, f"Not this special: {why}", arr_file_id=fid)
             delete_arr_bad_file("sonarr", fid, audit_key=key)
+            files.pop(fid, None)
             done += 1
             print(f"[GUARD] Removed {ser.get('title')} {lbl}: {why} ({dropped[:80]})")
         except Exception as ex:
