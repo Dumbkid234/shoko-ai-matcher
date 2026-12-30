@@ -3786,6 +3786,28 @@ def _close_stale_tasks():
     return n
 
 
+def arr_file_there(arr_type, file_id):
+    """Sonarr/Radarr still has this file. A lookup that fails for another reason counts as there. -> bool"""
+    try:
+        return bool(http_pool.arr_req(arr_type, "GET", f"/api/v3/{'episodefile' if arr_type == 'sonarr' else 'moviefile'}/{int(file_id)}", timeout=20))
+    except Exception as ex:
+        return "404" not in str(ex)
+
+
+def before_ai():
+    """The guard's checks that need no AI, run before the AI is asked about files nothing else could place: samples, remakes and
+    copies of another special are deleted in seconds; the AI thought about each for minutes, with the guard waiting behind it. -> removed"""
+    if db.get_setting("guard_auto", "false").lower() != "true":
+        return 0
+    n = 0
+    for step in (remove_no_specials, remove_same_picture, remove_remake_files):
+        try:
+            n += int(step() or 0)
+        except Exception as ex:
+            print(f"[WARN] Before the AI, {step.__name__}: {str(ex)[:120]}")
+    return n
+
+
 def auto_guard():
     """Scheduled Arr Guard pass, so fixes don't wait for a click: plan open findings, apply the safe non-destructive
     tasks (remaps, alt-order dismissals), and carry out deletes ONLY when every file they remove is proven by Shoko's

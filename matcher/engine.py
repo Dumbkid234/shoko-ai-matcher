@@ -1744,6 +1744,18 @@ def run_scan(force_rescan_pending=False):
                         still.append((fid, rel_path, filename, path_ids, arr_hint, mi, candidates, id_verified, global_unadded, anilist_hits))
                 unmatched = still
 
+            if unmatched and audit.before_ai():
+                still = []
+                for u in unmatched:
+                    try:
+                        http_pool.shoko_req("GET", f"/api/v3/File/{u[0]}?include=AbsolutePaths", timeout=20)
+                        known = u[4] or {}
+                        gone = known.get("arr") in ("sonarr", "radarr") and known.get("arr_file_id") and not audit.arr_file_there(known["arr"], known["arr_file_id"])
+                    except Exception:
+                        gone = True
+                    if not gone:
+                        still.append(u)
+                unmatched = still
             imported_folders, ai_total = set(), len(unmatched)
             for idx, (fid, rel_path, filename, path_ids, arr_hint, mi, candidates, id_verified, global_unadded, anilist_hits) in enumerate(unmatched, 1):
                 t0 = time.time()
