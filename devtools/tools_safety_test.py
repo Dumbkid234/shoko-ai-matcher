@@ -881,6 +881,16 @@ check("the file is still there", _at, [True, False, True])
 check("the part isn't the episode", [bool(audit.release_season_conflict(r, [{"season": sn, "episode": n, "title": t}], [0, 1, 2, 3, 4, 5, 6])) for r, sn, n, t in (
     ("[Commie] Lupin the Third Part 6 - Volume 2 [BD 1080p AAC]", 1, 6, "Rainy Afternoons Are Dangerous!"), ("Lupin III - Part 6 - 18 - 1080p WEB", 1, 6, "Rainy Afternoons"), ("Lupin III - Part 6 - 18 - 1080p WEB", 6, 18, "X"),
     ("Show - 06 - The Plan Part 6 [1080p]", 1, 6, "The Plan Part 6"), ("Lupin III Part 1 - EP06", 1, 6, "Rainy"))], [True, True, False, False, False])
+_reg = [{"type": "Episode", "number": n, "air_date": "2026-12-%02d" % n, "duration_min": 25} for n in range(1, 14)]
+check("one-hour finale", [engine._double_finale(_reg, _reg[k], [{"air_date": d}], {"duration_min": m}) for k, d, m in ((12, "2026-12-13", 47.3), (11, "2026-12-12", 47.3), (12, "2026-11-01", 47.3), (12, "2026-12-13", 90))], [True, False, False, False])
+_uy = [{"episodeNumber": 1, "title": "Urusei Yatsura All-Star All-Out Attack!"}, {"episodeNumber": 3, "title": "Urusei Yatsura 1: Only You"}]
+check("the show's other name", [bool(audit._names_other_special("Urusei.Yatsura.S00E01.1982.1080p.BluRay.REMUX-ZR", {"episode": 1, "title": _uy[0]["title"]}, 1, _uy, sh)) for sh in ("Those Obnoxious Aliens Urusei Yatsura", )], [False])
+with db.db_conn() as c:
+    c.execute("CREATE TABLE IF NOT EXISTS arr_audits (audit_key TEXT PRIMARY KEY, arr_type TEXT, title TEXT, target_label TEXT, status TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+    c.execute("DELETE FROM arr_audits WHERE title='RO Show'")
+    c.executemany("INSERT INTO arr_audits (audit_key, arr_type, title, target_label, status, updated_at) VALUES (?, 'sonarr', 'RO Show', ?, ?, CURRENT_TIMESTAMP)",
+                  [(f"ro:{n}", "S01E06 (x)", "blocklisted" if n < 3 else "open") for n in range(4)] + [("ro:9", "S01E07 (x)", "open")])
+check("refused often", [audit._refused_often("ro:3"), audit._refused_often("ro:9"), audit._refused_often("nope")], [True, False, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

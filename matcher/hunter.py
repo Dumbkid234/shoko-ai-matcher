@@ -403,7 +403,14 @@ def _season_for_special(t, ep, size):
     t = _re.sub(r"[._]", " ", t or "")
     mins = int(ep.get("runtime") or 0)
     return bool(mins >= 5 and _RE_WHOLE_SEASON.search(t) and not _re.search(r"\b(?:OVAs?|OADs?|ONAs?|specials?|movies?|film|S00\w*|special edition)\b", t, _re.I)
-                and int(size or 0) > mins * 0.35e9)
+                and (int(size or 0) > mins * 0.35e9 or _show_is_called(ep)))
+
+
+def _show_is_called(ep):
+    """The special has a name that AniDB also gives a whole TV series ('Pandora in the Crimson Shell: Ghost Urn' is both the
+    OVA and the 12 episodes): 'Ghost Urn S01' is the series then, however small. -> bool"""
+    from . import animedb
+    return any(str(h.get("type") or "").upper() == "TV" and int(h.get("episodes") or 0) > 3 for h in animedb.lookup_title(ep.get("title") or ""))
 
 
 def _special_override(sid, ep, specials, show_title, prowlarr_titles, profile_id=None, failed=()):
@@ -775,8 +782,11 @@ def _special_in_other_series(ep, sid, show_title):
                       # or the special's title starts with that series' name: The Fruit of Grisaia S00E16 'Grisaia:
                       # Phantom Trigger - 03. Stargazer' is episode 3 of 'Grisaia: Phantom Trigger'
                       or (len(norm(x.get("title"))) >= 10 and len((x.get("title") or "").split()) >= 2 and t.startswith(norm(x.get("title")))))]
-        others.sort(key=lambda x: not t.startswith(norm(x.get("title"))))
-        for x in others[:6]:
+        # nearest names first: of fifteen 'Mobile Suit Gundam ...' only six were looked at, and SEED Destiny's 'Special Edition
+        # III' was downloaded again while SEED's own specials held it
+        mine = words(show_title)
+        others.sort(key=lambda x: (not t.startswith(norm(x.get("title"))), -len(mine & words(x.get("title")))))
+        for x in others[:15]:
             eps = config.ttl_cached(f"sonarr_eps:{x['id']}", 3600,
                                     lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(x['id'])}", timeout=60) or [])
             if any(e.get("hasFile") and same(e.get("title")) for e in eps):
@@ -5398,7 +5408,10 @@ def fix_blocked_imports():
         if not ((quality or {}).get("quality") or {}).get("id"):
             quality = _quality_of_file(dl, v.get("path"))
         if not ((quality or {}).get("quality") or {}).get("id"):
-            continue
+            if int(ep.get("seasonNumber") or 0) != 0 or ep.get("hasFile"):
+                continue
+            # nothing names a quality ('[SMC] Sailor Moon SuperS Memorial (LD.H264.AAC)', a LaserDisc): the lowest, so any better copy replaces it
+            quality = {"quality": {"id": 1, "name": "SDTV"}, "revision": {"version": 1, "real": 0, "isRepack": False}}
         files = [{"path": v["path"], "seriesId": int(x["seriesId"]), "episodeIds": [ep_id], "quality": quality,
                   "languages": v.get("languages") or x.get("languages") or [], "releaseGroup": v.get("releaseGroup") or "",
                   "downloadId": dl, "indexerFlags": 0}]
