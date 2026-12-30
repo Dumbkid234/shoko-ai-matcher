@@ -939,6 +939,9 @@ _oa, _qs = hunter._ask_prowlarr, []
 hunter._ask_prowlarr = lambda q, m=False: _qs.append(q) or [{"title": "a"}, {"title": q}]
 check("accents are searched both ways", (len(hunter._prowlarr_ask("Pokémon Vanity Affair")), len(hunter._prowlarr_ask("Naruto")), _qs), (3, 2, ["Pokemon Vanity Affair", "Pokémon Vanity Affair", "Naruto"]))
 hunter._ask_prowlarr = _oa
+_ad = ["Ace of Diamond", "Diamond no Ace"]
+check("another programme inside", [bool(audit.another_program(i, _ad, {"audioLanguages": l, "runTime": r}, 24)) for i, l, r in (("Mother.Undercover.S01E03.720p.WEB.h264-EDITH", "eng", "52:22"), ("Mother.Undercover.S01E03.720p.WEB.h264-EDITH", "jpn", "52:22"),
+    ("Mother.Undercover.S01E03", "eng", "23:40"), ("[Erai-raws] Diamond no Ace - 35 [1080p]", "eng", "52:22"), ("a8f3c2e19b", "eng", "52:22"), ("Mother.Undercover.S01E03", "und", "52:22"))], [True, False, False, False, False, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
