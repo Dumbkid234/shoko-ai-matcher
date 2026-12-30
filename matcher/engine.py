@@ -273,7 +273,8 @@ def _whole_of_parts(all_eps, matched, mi):
 def _segments_of_film(eps, mi):
     dur = float((mi or {}).get("duration_min") or 0)
     total = sum(float(e.get("duration_min") or 0) for e in eps)
-    return bool(dur and 2 <= len(eps) <= 12 and not any(e.get("has_file") for e in eps) and abs(total - dur) <= 0.1 * dur)
+    return bool(dur and 2 <= len(eps) <= 12 and all(float(e.get("duration_min") or 0) > 0 for e in eps)   # 'Movie 2', announced, has none
+                and not any(e.get("has_file") for e in eps) and abs(total - dur) <= 0.1 * dur)
 
 
 def _film_in_stories(s, eps, arr_hint):
@@ -315,6 +316,7 @@ def _special_of_own_entry(arr_hint, day, mi, cache=None):
 
 
 _FILLER = {"the", "a", "an", "of", "and", "no", "to", "in", "ova", "oad", "special", "specials", "movie", "film", "episode", "ep", "part", "vol", "volume", "gekijouban", "animation", "hen"}
+_VERSION = {"version", "cut", "uncut", "extended", "edition", "remix", "director", "directors", "digest", "recap", "summary", "compilation", "commentary", "making", "offline", "live", "memory"}
 _ROMAN = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9"}
 _WHOLE_WORK = re.compile(r"(?:complete movie|movie|ova|oad|ona|web|special|tv special|tba|tbd|full movie|(?:episode|volume|vol|part|movie|ova|special) ?s?\d*|s?\d+)")
 
@@ -332,7 +334,9 @@ def _same_name(a, b):
     if not wa or not wb or (na and nb and not na & nb) or not any(len(w) >= 4 for w in wa & wb):
         return 0.0
     small, big = sorted((wa, wb), key=len)
-    if small <= big and (len(small) >= 2 or len(big) <= 2):
+    if (wa ^ wb) & _VERSION:
+        return 0.0      # 'The Goodbye Kiss (Hadairo Shougeki Version)' is not 'The Goodbye Kiss'
+    if small <= big and (len(small) >= 2 or len(big) <= 2) and len(small) >= 0.5 * len(big):
         return max(0.8, len(small) / len(big))
     return len(wa & wb) / len(wa | wb)
 
@@ -361,6 +365,8 @@ def match_by_name(arr_hint, series, filename, mi=None, cache=None, trust_name=Fa
     for s in {int(x["series_id"]): x for x in series}.values():
         listed = clients.shoko_list_episodes(s["series_id"], cache=cache)
         normal = [e for e in listed if e["type"] == "Episode"]
+        d = animedb.by_id(anidb_id=s["anidb_id"]) if s.get("anidb_id") else None
+        usual = float((d or {}).get("duration_s") or 0) / 60
         for e in listed:
             if e["type"] not in ("Episode", "Special", "Other") or (e["type"] == "Episode" and not movie and int(aep.get("season") or 0) and len(normal) > 6):
                 continue
@@ -368,17 +374,18 @@ def match_by_name(arr_hint, series, filename, mi=None, cache=None, trust_name=Fa
             if _WHOLE_WORK.fullmatch(t):
                 if e["type"] != "Episode" or len(normal) != 1:
                     continue
-                d = animedb.by_id(anidb_id=s["anidb_id"]) if s.get("anidb_id") else None
                 names = [s.get("name")] + [(d or {}).get("title")] + list((d or {}).get("synonyms") or [])
             else:
-                names = [e["title"]]
+                names = [e["title"]] + ([f"{s.get('name')} {e['title']}"] if movie else [])
             score = max([_same_name(w, _name_parts(n, show)) for w in want for n in names if n] or [0.0])
             if score < 0.5:
                 continue
             e_day, e_dur = parser.parse_date(e.get("air_date")), float(e.get("duration_min") or 0)
             if year and e_day and abs(e_day.year - year) > 2:
                 continue
-            long_ok = abs(e_dur - dur) <= max(2.0, 0.08 * dur) if dur and e_dur else None
+            if e_day and day and abs((e_day - day).days) > 120 and not _WHOLE_WORK.fullmatch(t):
+                continue     # a namesake of another year half ('Battle Digest' of MF Ghost for Initial D's)
+            long_ok = abs(e_dur - dur) <= max(2.0, 0.08 * dur) if dur and e_dur else abs(usual - dur) <= max(3.0, 0.12 * dur) if dur and usual and e["type"] == "Episode" else None
             day_ok = abs((e_day - day).days) <= 3 if day and e_day else None
             found.append((score, long_ok, day_ok, s, e))
     # a second candidate as good as the best: nobody can tell from the name alone
