@@ -662,14 +662,14 @@ def _match_by_lists(arr_hint, id_verified, filename, mapping_idx, global_unadded
                 e_dt = parser.parse_date(matched_shoko[0].get("air_date"))
                 t_bad = bool(parser.norm_title(a_t) not in ("", "tba", "tbd") and len(matched_shoko) == 1
                              and not parser.titles_agree(parser.norm_title(a_t), matched_shoko[0].get("title") or ""))
-                if t_bad and etype == "Episode" and len(parser.norm_title(a_t).split()) >= 2:
+                if etype == "Episode" and len(matched_shoko) == 1 and len(parser.norm_title(a_t).split()) >= 2 and parser.norm_title(a_t) != parser.norm_title(matched_shoko[0].get("title") or ""):
                     # the episode of exactly that title is another one of the same series: AniBridge counts Gokujo.'s episodes 5 and 6 the
                     # other way round than TVDB
                     exact = [e for e in all_s_eps if parser.norm_title(e.get("title") or "") == parser.norm_title(a_t)]
-                    if not exact and a_dt and e_dt and a_dt != e_dt:     # "The Wet Bitches' Showdown!!" and 'Wet Bitch Showdown!!', of the same day
+                    if not exact and t_bad and a_dt and e_dt and a_dt != e_dt:     # "The Wet Bitches' Showdown!!" and 'Wet Bitch Showdown!!', of the same day
                         exact = [e for e in all_s_eps if parser.parse_date(e.get("air_date")) == a_dt and _same_name(_name_parts(a_t), _name_parts(e.get("title"))) >= 0.3]
                     if len(exact) == 1 and exact[0]["episode_id"] != matched_shoko[0]["episode_id"] and not exact[0]["has_file"]:
-                        d_bad_title = True
+                        t_bad = d_bad_title = True
                 if not t_bad and etype == "Special" and len(matched_shoko) == 1 and _only_share_the_show(a_t, matched_shoko[0].get("title"), arr_hint):
                     t_bad = True    # 'InuYasha: Kuroi Tessaiga' and 'InuYasha and Detective Conan Secret Conversation'
                 # no date to compare: a special under another title is no proof ('Shunmuki: First Half' as the film's
