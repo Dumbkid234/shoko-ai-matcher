@@ -818,6 +818,8 @@ check("specials by name", [_mbn("Omnibus 03: Dawn Memories", "Summer Pockets", (
     _mbn("Sword Art Offline: Ordinal Scale", "Sword Art Online", (7,), ("Sword Art Online the Movie: Ordinal Scale",), 23.7, "2017-09-27"),
     _mbn("Dawn Memories", "Summer Pockets", (1, 2), ("Summer Pockets", "Summer Pockets Movie"), 0, ""),
     _mbn("TBA", "Summer Pockets", (1, 2), ("a", "b"), 86, "")], [11, 13, 16, None, None, None, None])
+_wks[8] = [_ep(80 + k, f"Eizou Hakusho II: The {n} Chapters", "", m, "Special", 6 + k) for k, (n, m) in enumerate((("Hiei", 25), ("Kuwabara", 18.1), ("Kurama", 20), ("Yusuke", 25)))]
+check("a rounded length", [_mbn(f"Eizou Hakusho: {n}", "Yu Yu Hakusho", (8,), ("Yu Yu Hakusho: Ghost Files",), m, "1996-02-07") for n, m in (("Kurama", 17.4), ("Yusuke", 21.6), ("Hiei", 19.1), ("Yusuke", 12), ("Kuwabara", 14))], [82, 83, 80, None, None])
 clients.shoko_list_episodes, animedb.by_id = _le, _bi
 check("a film's stories need lengths", [engine._segments_of_film([{"duration_min": 85}, {"duration_min": m}], {"duration_min": 85}) for m in (None, 1)], [False, True])
 check("the release says the episode's title", [audit._carries_title(*a) for a in (("[Anime Time] Pokemon - 1213 - The Road Most Traveled.mkv", "The Road Most Traveled!", "Pokémon: To Be a Pokémon Master"),
