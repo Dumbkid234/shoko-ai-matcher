@@ -935,6 +935,10 @@ def _bt(*ts):
     return {i: r["title"] for i, r in hunter._by_episode_title([_pq(t) for t in ts], {"title": "Pokémon", "runtime": 25}, {e["id"]: e for e in _pe}, _pe, {"title": "Pokémon", "alt_titles": []}, set(), set()).items()}
 check("found by the episode's title", [_bt("Pokemon S08E09 Vanity affair 1080p JC WEB-DL x264 (AAC 2.0) [Hin+Tel+Tam+Eng]-T0Bi", "Pokemon - S08E09 - Vanity Affair"), _bt("Pokemon S09E08 Vanity Affair 1080p"), _bt("Some Show S08E09 Vanity Affair"), _bt("Pokemon - 0373-08x09 Advanced 101 Battle 09 - Vanity Affair [ColdFusion][70AD4284]"), _bt("Pokemon Episode 12")],
       [{1: "Pokemon S08E09 Vanity affair 1080p JC WEB-DL x264 (AAC 2.0) [Hin+Tel+Tam+Eng]-T0Bi"}, {}, {}, {1: "Pokemon - 0373-08x09 Advanced 101 Battle 09 - Vanity Affair [ColdFusion][70AD4284]"}, {}])
+_oa, _qs = hunter._ask_prowlarr, []
+hunter._ask_prowlarr = lambda q, m=False: _qs.append(q) or [{"title": "a"}, {"title": q}]
+check("accents are searched both ways", (len(hunter._prowlarr_ask("Pokémon Vanity Affair")), len(hunter._prowlarr_ask("Naruto")), _qs), (3, 2, ["Pokemon Vanity Affair", "Pokémon Vanity Affair", "Naruto"]))
+hunter._ask_prowlarr = _oa
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

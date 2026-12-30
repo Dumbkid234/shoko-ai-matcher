@@ -53,6 +53,11 @@ def _plain_query(query):
 
 def _prowlarr_ask(query, movie=False):
     plain = _plain_query(query)
+    bare = "".join(c for c in unicodedata.normalize("NFKD", plain) if not unicodedata.combining(c)) if _re.search(r"[a-z]", plain, _re.I) else plain
+    if bare != plain:   # 'Pokémon' finds nothing on usenet, 'Pokemon' does; 'Möbius' is written both ways
+        got = _ask_prowlarr(bare, movie)
+        have = {r.get("title") for r in got}
+        return got + [r for r in _ask_prowlarr(plain, movie) if r.get("title") not in have]
     return (_ask_prowlarr(plain, movie) if plain else []) or (_ask_prowlarr(query, movie) if plain != query else [])
 
 
