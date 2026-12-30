@@ -252,6 +252,34 @@ def movie_years(m):
     return ({main} | {y for y in ys | {int(m.get("secondaryYear") or 0)} if 1900 < y < main}) - {0}
 
 
+def _name_words(name):
+    """The words of a release's name, group and all, without its extension and what an indexer adds in brackets at the end"""
+    n = parser.basename(str(name or "").strip())
+    n = re.sub(r"\.(?:mkv|mp4|avi|nzb|ts)\b.*$", "", n, flags=re.I)
+    return set(re.sub(r"[^a-z0-9]+", " ", n.lower()).split())
+
+
+def _removed_before(rel, title, eps, rows=None):
+    """This very release was in this very episode and was removed because it is something else: a blocklist only knows the
+    one indexer's copy, and 'Saint Seiya - S03E04 - NanDesuKa' came back from the next one in the same minute, again and
+    again. -> the reason of then or ''"""
+    if len(eps or []) != 1 or eps[0].get("season") is None or eps[0].get("episode") is None:
+        return ""
+    slot, words = f"S{int(eps[0]['season']):02d}E{int(eps[0]['episode']):02d}", _name_words(rel)
+    if len(words) < 4:
+        return ""
+    if rows is None:
+        with db.db_conn() as c:
+            rows = [tuple(r) for r in c.execute("SELECT target_label, actual_label, reason FROM arr_audits WHERE arr_type='sonarr' AND stage='post_hash' AND status='deleted' "
+                                                "AND title=? AND target_label LIKE ?", (title or "", slot + "%"))]
+    for lbl, was, why in rows:
+        was = re.search(r"Pre-import:\s*(.+)$", was or "")[1] if "Pre-import:" in (was or "") else was
+        w = _name_words(was)
+        if len(w) >= 4 and len(w & words) >= 0.85 * len(w | words):
+            return (why or "wrong file")[:160]
+    return ""
+
+
 def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None, target_ids=None, episodes=None, movie_meta=None, already_out=False):
     """Evaluate a pre-rename grab or queue item. Returns (severity, reason_str): '', 'warn', or 'blatant'."""
     rel = (release_title or "").strip()
@@ -266,6 +294,14 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
     title_ctx = (target_title or "") + " " + " ".join((target_ids or {}).get("alt_titles") or [])
     # the episodes' own titles too: 'Lady Tsunade's Marriage Interview' (Rock Lee S01E50) is an episode, not a promo
     title_ctx += " " + " ".join(str(e.get("title") or "") for e in (episodes or [])[:6])
+
+    if arr_type == "sonarr":
+        try:
+            was = _removed_before(rel, target_title, eps)
+            if was:
+                blatant.append(f"This release was removed from this episode before: {was}")
+        except Exception as rx:
+            print(f"[WARN] Removed-before check failed: {rx}")
 
     # 1. Explicit ID tag contradiction
     src_ids = parser.extract_path_ids(rel)
