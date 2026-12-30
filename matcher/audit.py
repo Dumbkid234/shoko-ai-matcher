@@ -1053,23 +1053,40 @@ def another_program(inside, names, media, runtime):
     return f"it is another programme: the file inside is '{(inside or '')[:80]}', {got:.0f} minutes long, audio {'/'.join(sorted(langs))}"
 
 
+def _names_another_anime(rel, s, ep):
+    """The guard's rule for releases named for another anime, asked again after the import: '[Erai-raws].Diamond.no.Ace-Act.II.
+    Second.Season.Part.2-07' came in as S01E07 an hour before the guard could read dots. -> why or ''"""
+    if not ep.get("seasonNumber"):
+        return ""
+    try:
+        sev, why = evaluate_grab_rules("sonarr", rel, s.get("title") or "", target_year=s.get("year"), already_out=True,
+                                       target_ids={"tvdb_id": s.get("tvdbId"), "alt_titles": [a.get("title") for a in s.get("alternateTitles") or []]},
+                                       episodes=[{"season": ep.get("seasonNumber"), "episode": ep.get("episodeNumber"), "absolute": ep.get("absoluteEpisodeNumber"),
+                                                  "title": ep.get("title"), "air_date": ep.get("airDate")}])
+    except Exception:
+        return ""
+    return why if sev == "blatant" and str(why).startswith("Release is named for another anime") else ""
+
+
 def remove_other_programs(days=4):
-    """Imports of the last days that another_program names. Downloads only; the episode is searched again. -> removed"""
+    """Imports of the last days that another_program names, or that the guard would refuse today as another anime. Downloads
+    only, and never against AniDB's hash; the episode is searched again. -> removed"""
     since, done = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400)), 0
     shows = {int(s["id"]): s for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []}
-    for h in http_pool.arr_req("sonarr", "GET", f"/api/v3/history/since?date={since}&eventType=downloadFolderImported", timeout=90) or []:
+    for h in http_pool.arr_req("sonarr", "GET", f"/api/v3/history/since?date={since}&eventType=downloadFolderImported&includeEpisode=true", timeout=90) or []:
         d, s = h.get("data") or {}, shows.get(int(h.get("seriesId") or 0))
         inside = os.path.splitext(os.path.basename(str(d.get("droppedPath") or "").replace("\\", "/")))[0]
         if h.get("eventType") != "downloadFolderImported" or not s or not str(d.get("fileId") or "").isdigit() or not inside:
             continue
         names = [s.get("title")] + [a.get("title") for a in s.get("alternateTitles") or []]
         probe = {"audioLanguages": "eng", "runTime": "9:59:00"}
-        if not another_program(inside, names, probe, 24):
+        other = _names_another_anime(h.get("sourceTitle") or "", s, h.get("episode") or {})
+        if not other and not another_program(inside, names, probe, 24):
             continue        # the name alone clears it: nearly all of them
         fid = int(d["fileId"])
         try:
             f = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{fid}", timeout=30) or {}
-            why = another_program(inside, names + list(_anidb_titles(s.get("tvdbId")) or []), f.get("mediaInfo"), s.get("runtime") or 24)
+            why = other or another_program(inside, names + list(_anidb_titles(s.get("tvdbId")) or []), f.get("mediaInfo"), s.get("runtime") or 24)
             if not why or users_own_file("sonarr", fid) or _hash_says(f):
                 continue
             m = re.search(r"S(\d+)E(\d+)", f.get("relativePath") or "")

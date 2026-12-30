@@ -963,6 +963,10 @@ _en.clients.shoko_list_episodes = lambda sid, cache=None: [{"episode_id": 1, "ti
 _ot = lambda t, d=46.5: (_en._entry_in_the_title({"title": "Genshiken", "episodes": [{"title": t, "season": 0}]}, [{"anidb_id": 130, "title": "Otaku no Video"}, {"anidb_id": 9, "title": "Eiken"}], {"duration_min": d}) or [0, {"episode_id": None}])[1]["episode_id"]
 check("a special of another entry", [_ot("More Otaku no Video 1985"), _ot("More Otaku no Video 1985", 5), _ot("Otaku Talk")], [2, None, None])
 _en.clients.shoko_ensure_anidb_series, _en.clients.shoko_list_episodes = _oc
+_oe = audit.evaluate_grab_rules
+audit.evaluate_grab_rules = lambda *a, **k: ("blatant", "Release is named for another anime: 'X'") if "Part" in a[1] else ("blatant", "Release says S00E01")
+check("asked again after the import", [bool(audit._names_another_anime(r, {"title": "Ace"}, e)) for r, e in (("Ace Part 2 - 07", {"seasonNumber": 1}), ("Ace - 07", {"seasonNumber": 1}), ("Ace Part 2 - 07", {"seasonNumber": 0}))], [True, False, False])
+audit.evaluate_grab_rules = _oe
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
