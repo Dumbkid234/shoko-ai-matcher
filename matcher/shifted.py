@@ -176,7 +176,7 @@ def run():
         note(s, moves)
         auto = db.get_setting("guard_auto", "false").lower() == "true"
         ok, msg = audit.execute_sonarr_remap(s["title"]) if auto else (False, "Arr Guard is off")
-        if ok:      # an episode that seemed to be there and isn't is wanted, like any other gap
+        if ok and "still rescanning" not in msg:      # an episode that seemed to be there and isn't is wanted, like any other gap
             now = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}", timeout=90) or []
             was = {e["id"] for _, e, _, _ in moves if int(e.get("seasonNumber") or 0) > 0}
             gaps = [int(e["id"]) for e in now if e["id"] in was and not e.get("hasFile") and not e.get("monitored")]

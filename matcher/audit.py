@@ -2641,6 +2641,25 @@ def _wait_sonarr_cmd(cmd_id, timeout_s=180):
     return "timeout"
 
 
+def _rescan_after_moves(sid, moved, monitored_before=None):
+    """Sonarr takes each moved file in again on its own, and a notification script can hold it up 10 s per file:
+    71 Pokemon files needed over 3 minutes, and everything after it worked with 'missing' episodes that were there.
+    Waits as long as the number of files needs, then gives the episodes their monitoring back (Sonarr turns it
+    off when a file leaves its slot). -> True when Sonarr is done"""
+    limit = 180 + 30 * int(moved)
+    c = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RescanSeries", "seriesId": sid}, timeout=20)
+    if _wait_sonarr_cmd(c["id"], limit) != "completed":
+        print(f"[WARN] Sonarr had not finished rescanning series {sid} after {limit // 60} minutes")
+        return False
+    if monitored_before:
+        now = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or []
+        for state in (True, False):
+            ids = [int(e["id"]) for e in now if e.get("hasFile") and monitored_before.get(int(e["id"])) is state and bool(e.get("monitored")) is not state]
+            if ids:
+                http_pool.arr_req("sonarr", "PUT", "/api/v3/episode/monitor", payload={"episodeIds": ids, "monitored": state}, timeout=30)
+    return True
+
+
 def _all_proven_dups(targets):
     keys = [t.get("audit_key") for t in targets]
     if not all(keys):
@@ -2750,6 +2769,11 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
                     origins[m["audit_key"]] = origin.capture(sid, ef, imports)
         except Exception as ox:
             print(f"[WARN] Remap: could not record file origins for {series_title}: {ox}")
+        monitored = {}
+        try:
+            monitored = {int(e["id"]): bool(e.get("monitored")) for e in (http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=60) or [])}
+        except Exception as mx:
+            print(f"[WARN] Remap: could not record what is monitored for {series_title}: {mx}")
         _untrack_finished_downloads(sid, series_title)
         tmp_dir = os.path.join(spath, "_remap_tmp")
         _rprog(2, f"Remapping {series_title}: moving {len(plan)} file(s) atomically...", f"Step 2/4: Atomic move ({len(plan)} files)")
@@ -2775,11 +2799,10 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
             c.execute("UPDATE remap_history SET status='applied' WHERE id=?", (hist_id,))
 
         _rprog(3, f"Remapped {len(staged)} files in {series_title} — running Sonarr RescanSeries...", "Step 3/4: Sonarr RescanSeries")
-        c1 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RescanSeries", "seriesId": sid}, timeout=20)
-        _wait_sonarr_cmd(c1["id"])
+        rescanned = _rescan_after_moves(sid, len(staged), monitored)
         _rprog(4, f"Running Sonarr RenameSeries for {series_title}...", "Step 4/4: Sonarr RenameSeries")
         c2 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RenameSeries", "seriesIds": [sid]}, timeout=20)
-        _wait_sonarr_cmd(c2["id"])
+        _wait_sonarr_cmd(c2["id"], 180 + 5 * len(staged))
         try:
             kept = origin.rebind_by_slot(sid, [(j["origin"], _slot_of(j["dst_slot"])) for j in journal if j.get("origin")])
             print(f"[REMAP] Kept the origin of {kept} moved file(s) for {series_title}")
@@ -2804,7 +2827,7 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
             c.executemany("UPDATE arr_audits SET status='remapped', updated_at=CURRENT_TIMESTAMP WHERE audit_key=?", [(x[3],) for x in staged])
         retry_slots = []
         vac_list = res.get("vacated") or []
-        if vac_list:
+        if vac_list and rescanned:      # an unfinished rescan shows episodes as missing that are there
             try:
                 eps_after = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={sid}", timeout=20) or []
                 after_by_id = {int(e["id"]): e for e in eps_after if e.get("id")}
@@ -2823,7 +2846,7 @@ def execute_sonarr_remap(series_title, batch_ctx=None):
         config.set_state(progress=msg)
         print(f"[REMAP] {msg}")
         config.diag_log("REMAP", msg)
-        return True, msg
+        return True, msg if rescanned else msg + " Sonarr is still rescanning."
     except Exception as e:
         config.diag_log("ERROR", f"Remap failed ({series_title}): {e}")
         config.set_state(progress=f"Remap error ({series_title}): {e}")
@@ -2878,8 +2901,7 @@ def undo_sonarr_remap(history_id):
         staged = resolved
 
         config.set_state(stage="remap", cur=2, total=3, sub="Sonarr RescanSeries...", progress=f"Reverted {len(staged)} files in {title} — rescanning Sonarr...")
-        c1 = http_pool.arr_req("sonarr", "POST", "/api/v3/command", payload={"name": "RescanSeries", "seriesId": sid}, timeout=20)
-        _wait_sonarr_cmd(c1["id"])
+        _rescan_after_moves(sid, len(staged))
         try:
             back = [(m["origin"], m.get("cur") and _slot_of(m["cur"]) or _slot_of(m["src"])) for m in moves if m.get("origin")]
             origin.rebind_by_slot(sid, [(o, sl) for o, sl in back if sl], via="remap-undo")

@@ -1002,6 +1002,17 @@ _en._match_by_lists = lambda h, *a, **k: ({"series_id": 5, "episode_ids": [60 + 
 _sm = lambda d: (_en._several_in_one({"episodes": [{"episode": n} for n in (1, 2, 3)]}, [], "x", None, None, {"duration_min": d}, None) or {}).get("episode_ids")
 check("three specials in one file", [_sm(50.2), _sm(17.5)], [[61, 62, 63], None])
 clients.shoko_list_episodes, _en._match_by_lists = _sl
+_sr = (http_pool.arr_req, audit._wait_sonarr_cmd); _rc, _lim = [], []
+def _rreq(app, method, path, payload=None, timeout=20):
+    _rc.append((method, path, payload))
+    return {"id": 9} if path.endswith("command") else [{"id": 1, "hasFile": True, "monitored": False}, {"id": 2, "hasFile": True, "monitored": True}, {"id": 3, "hasFile": False, "monitored": False}]
+http_pool.arr_req = _rreq
+audit._wait_sonarr_cmd = lambda i, t=180: _lim.append(t) or "completed"
+_r1 = audit._rescan_after_moves(5, 71, {1: True, 2: False, 3: True})
+audit._wait_sonarr_cmd = lambda i, t=180: "timeout"
+_r2 = audit._rescan_after_moves(5, 71, {1: True})
+check("Sonarr gets time for many moved files", [_r1, _r2, _lim[0] > 2000, [c[2] for c in _rc if c[0] == "PUT"]], [True, False, True, [{"episodeIds": [1], "monitored": True}, {"episodeIds": [2], "monitored": False}]])
+http_pool.arr_req, audit._wait_sonarr_cmd = _sr
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
