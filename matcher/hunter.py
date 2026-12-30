@@ -13,6 +13,7 @@ Indexer API limits are respected with a search budget per run and a growing cool
 import calendar
 import difflib
 import contextlib
+import unicodedata
 import json
 import os
 import shutil
@@ -2699,20 +2700,25 @@ def _direct_picks(res, ser, missing, all_eps, tgt, failed, used):
     return {i: r for i, (_, r) in best.items()}
 
 
+def _plain_norm(t):
+    """Normalised without accents: 'Pokémon' and 'Pokemon' are one name. -> str"""
+    return parser.norm_title("".join(c for c in unicodedata.normalize("NFKD", str(t or "")) if not unicodedata.combining(c)))
+
+
 def _telling_title(e, all_eps):
     """The episode's title, normalised, when it can only be this one: two words or more, no 'Episode 12', no other
     episode's. -> str or ''"""
-    t = parser.norm_title(e.get("title") or "")
+    t = _plain_norm(e.get("title"))
     if len(t.split()) < 2 or len(t) < 9 or _re.match(r"(?:episode|part|chapter|tba|movie|special)\b", t):
         return ""
-    return "" if sum(1 for x in all_eps if parser.norm_title(x.get("title") or "") == t) > 1 else t
+    return "" if sum(1 for x in all_eps if _plain_norm(x.get("title")) == t) > 1 else t
 
 
 def _by_episode_title(res, ser, missing, all_eps, tgt, failed, used):
     """Releases that carry the show's name and the missing episode's own title: 'Pokemon S08E09 Vanity affair 1080p' among
     1,400 episodes, where a search for the show's name lists only some. A season and number in the name must be this
     episode's. -> {episode id: release}"""
-    names = [f" {n} " for n in {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [tgt.get("title")] + list(tgt.get("alt_titles") or [])} if len(n) >= 4]
+    names = [f" {n} " for n in {_plain_norm(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [tgt.get("title")] + list(tgt.get("alt_titles") or [])} if len(n) >= 4]
     want = {i: t for i, t in ((i, _telling_title(e, all_eps)) for i, e in missing.items()) if t}
     best = {}
     for r in res:
@@ -2721,7 +2727,7 @@ def _by_episode_title(res, ser, missing, all_eps, tgt, failed, used):
             continue
         if any("crc:" + m.upper() in used for m in _RE_CRC.findall(t)) or _RE_SUBS_ONLY.search(t) or _foreign_only(t) or not _alive(r) or _episode_range(t):
             continue
-        flat = f" {parser.norm_title(_re.sub(r'[._]', ' ', t))} "
+        flat = f" {_plain_norm(_re.sub(r'[._]', ' ', t))} "
         if int(r.get("size") or 0) < 40e6 or not any(n in flat for n in names):
             continue
         hits = [i for i, x in want.items() if f" {x} " in flat]
