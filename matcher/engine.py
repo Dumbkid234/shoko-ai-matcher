@@ -452,7 +452,7 @@ def _entry_in_the_title(arr_hint, unadded, mi=None, cache=None):
     want, show = parser.norm_title(aep.get("title") or ""), parser.norm_title(arr_hint.get("title") or "")
     named = {}
     try:
-        known = clients.shoko_search_series(aep.get("title") or "", local_only=False, cache=cache)[:8] if len(want.split()) >= 3 else []
+        known = [dict(x, title=x.get("title") or x.get("name")) for loc in (False, True) for x in clients.shoko_search_series(aep.get("title") or "", local_only=loc, cache=cache)[:10]] if len(want.split()) >= 3 else []
     except Exception:
         known = []
     for g in list(unadded or []) + known:

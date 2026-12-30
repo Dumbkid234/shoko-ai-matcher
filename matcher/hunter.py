@@ -142,7 +142,9 @@ GONE_AFTER_H = 12
 def _gone(key, r, now):
     """Sent more than GONE_AFTER_H hours ago, no longer in the queue and still no file (the caller checked both): it isn't
     coming. The name is remembered like a failed one, so the next search takes another release. -> bool"""
-    if not r["pushed_title"] or not r["pushed_at"] or now - int(r["pushed_at"]) < GONE_AFTER_H * 3600:
+    # a pack that is done and didn't hold it: '[Unofficial-Batch][HorribleSubs] Ace of Diamond [720p][MKV]' had 12 of its 75 episodes
+    wait = min(GONE_AFTER_H, 2) if _re.match(r"covered by|any version", str(r["result"] or "")) else GONE_AFTER_H
+    if not r["pushed_title"] or not r["pushed_at"] or now - int(r["pushed_at"]) < wait * 3600:
         return False
     if not str(r["result"] or "").startswith("covered by"):   # a pack sent for another episode isn't this one's failure
         with db.db_conn() as c:
@@ -2231,6 +2233,16 @@ _RE_DISC = _re.compile(r"\b(?:BDMV|ISO|full[\s._-]*disc|untouched|COMPLETE[\s._-
 MAX_GB_PER_MIN = 0.4          # a 1080p remux runs ~0.25-0.35 GB a minute
 
 
+def _too_small_for(r, ser, season_size):
+    """A 'season pack' that can't hold the season: 4.9 GB in 720p for 75 episodes is 65 MB each (it held 12). Under 80 MB for 24
+    minutes, 100 MB when it says 720p or more; not for HEVC and AV1, which may be that small. -> bool"""
+    t = r.get("title") or ""
+    if season_size < 6 or _re.search(r"\b(?:hevc|[xh][. ]?265|av1|mini)\b", t, _re.I):
+        return False
+    each = int(r.get("size") or 0) / season_size / ((int(ser.get("runtime") or 0) or 24) / 24)
+    return each < (100e6 if _re.search(r"\b(?:720|1080|2160)p", t, _re.I) else 80e6)
+
+
 def _too_heavy(r, ser, season_size, whole=False):
     """A disc image, or far more data per minute than even a remux: 'Strike.Witches.501st...Take.Off.S01.1080p.JPN.
     Blu-ray.AVC.LPCM' was 108 GB for twelve 4-minute episodes. Sonarr can't import disc folders either."""
@@ -3057,7 +3069,7 @@ def fill_missing(now, report):
             return sev != "blatant"
         # a volume ('Kodocha Vol. 1-4') is no season pack, whatever Sonarr reads
         packs = sorted((r for r in mine if r.get("fullSeason") and not _RE_NOT_SERIES.search(_RE_SEASON_ONLY.sub(" ", r.get("title") or ""))
-                        and not _own_season_numbers(r.get("title") or "", ser)), key=rank, reverse=True)
+                        and not _own_season_numbers(r.get("title") or "", ser) and not _too_small_for(r, ser, size_sn)), key=rank, reverse=True)
         singles_clean = {int(n) for r in mine if not r.get("fullSeason") and id(r) in clean for n in r.get("mappedEpisodeNumbers") or []} & set(missing)
         if len(singles_clean) >= 0.5 * len(missing):
             packs = [r for r in packs if id(r) in clean]   # no poor pack while clean episodes cover most of it

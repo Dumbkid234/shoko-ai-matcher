@@ -968,6 +968,10 @@ _oe = audit.evaluate_grab_rules
 audit.evaluate_grab_rules = lambda *a, **k: ("blatant", "Release is named for another anime: 'X'") if "Part" in a[1] else ("blatant", "Release says S00E01")
 check("asked again after the import", [bool(audit._names_another_anime(r, {"title": "Ace"}, e)) for r, e in (("Ace Part 2 - 07", {"seasonNumber": 1}), ("Ace - 07", {"seasonNumber": 1}), ("Ace Part 2 - 07", {"seasonNumber": 0}))], [True, False, False])
 audit.evaluate_grab_rules = _oe
+check("too small for the season", [hunter._too_small_for({"title": t, "size": z}, {"runtime": 24}, n) for t, z, n in (("[Unofficial-Batch][HorribleSubs] Ace of Diamond [720p][MKV]", 4895254000, 75), ("[HorribleSubs] Ace of Diamond [720p]", 25e9, 75), ("[Judas] Show S01 [1080p][HEVC x265]", 2e9, 25), ("Old Show Complete DVDRip", 4.4e9, 50))], [True, False, False, False])
+_now = 10 ** 9
+_gr = lambda res, h: {"pushed_title": "P", "pushed_at": _now - h * 3600, "result": res}
+check("what a pack didn't hold", [hunter._gone("sonarr:ep:5", _gr(res, h), _now) for res, h in (("covered by any version (season pack)", 3), ("covered by any version (season pack)", 1), ("sent to Sonarr", 3))], [True, False, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
