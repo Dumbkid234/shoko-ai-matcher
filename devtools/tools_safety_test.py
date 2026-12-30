@@ -831,6 +831,10 @@ check("a remake among old episodes", [[f["id"] for f in audit.remake_suspects(x,
     (_old + [_rf(50, "1920x1080", "23:00")], 2010), (_old[:3] + [_rf(50, "1920x1080", "23:00")], 1986), (_old + [_rf(50, "720x480", "23:00")], 1986), (_old + [_rf(50 + k, "1920x1080", "24:03", 7) for k in range(20)], 1986), (_old[:4] + [_rf(20 + k, "960x720", "23:28", 1) for k in range(6)] + [_rf(50 + k, "1920x1080", "23:00") for k in range(9)], 1986))], [[50], [], [], [], [], [], list(range(50, 59))])
 _bar = bytes(0 if c in (0, 1, 2, 3, 28, 29, 30, 31) else 40 + (r * c) % 180 for r in range(18) for c in range(32)); _full = bytes(40 + (r * c) % 180 for r in range(18) for c in range(32))
 check("bars left and right", [audit._fills_the_width("x", 1400, lambda p, t: b) for b in (_bar, _full, bytes(576))], [False, True, None])
+_rb = [("S03E04 - Dangerous Shun!", "Saint Seiya - S03E04 - DUAL 1080p WEB x264 -NanDesuKa (CR)", "a remake"), ("S03E05", "Shoko ED2K: x || Pre-import: a/SAINT.SEIYA.Knights.of.the.Zodiac.S03E05.A.Leap.of.Faith.1080p.CR.WEB-DL-VARYG.mkv", "remake")]
+check("removed once, refused after", [bool(audit._removed_before(r, "Saint Seiya", [{"season": 3, "episode": n}], rows=[x for x in _rb if x[0].startswith(f"S03E{n:02d}")])) for r, n in (
+    ("Saint Seiya - S03E04 - DUAL 1080p WEB x264 -NanDesuKa (CR).mkv (Japanese, English Dubs)", 4), ("[DragsterPS] Saint Seiya S03E04 [720p] [Multi-Audio]", 4), ("SAINT.SEIYA.Knights.of.the.Zodiac.S03E05.A.Leap.of.Faith.1080p.CR.WEB-DL-VARYG", 5),
+    ("Saint Seiya - S03E05 - DUAL 1080p WEB x264 -NanDesuKa (CR)", 5))], [True, False, True, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
