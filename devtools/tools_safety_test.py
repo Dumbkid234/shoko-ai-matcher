@@ -878,6 +878,9 @@ for _f in (lambda *a, **k: {"id": 1}, _raise("HTTP 404 on x"), _raise("timed out
     http_pool.arr_req = _f; _at.append(audit.arr_file_there("sonarr", 1))
 http_pool.arr_req = _ar
 check("the file is still there", _at, [True, False, True])
+check("the part isn't the episode", [bool(audit.release_season_conflict(r, [{"season": sn, "episode": n, "title": t}], [0, 1, 2, 3, 4, 5, 6])) for r, sn, n, t in (
+    ("[Commie] Lupin the Third Part 6 - Volume 2 [BD 1080p AAC]", 1, 6, "Rainy Afternoons Are Dangerous!"), ("Lupin III - Part 6 - 18 - 1080p WEB", 1, 6, "Rainy Afternoons"), ("Lupin III - Part 6 - 18 - 1080p WEB", 6, 18, "X"),
+    ("Show - 06 - The Plan Part 6 [1080p]", 1, 6, "The Plan Part 6"), ("Lupin III Part 1 - EP06", 1, 6, "Rainy"))], [True, True, False, False, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

@@ -1574,6 +1574,13 @@ _RE_REL_SEASON = re.compile(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\s+season\b|\bseason
 def release_season_conflict(rel, eps, series_seasons):
     """The release names its own season ('Souten no Ken - Regenesis 2nd Season - 03') and the show has that season in
     Sonarr, but it was grabbed for another season's episodes (the missing 2006 S01). -> reason or ''"""
+    part = re.search(r"\bPart[ ._]*0*(\d{1,2})\b", rel or "", re.I)
+    if part and eps and len(eps) == 1 and int(part[1]) >= 2 and int(part[1]) in set(series_seasons or []) and not re.search(r"\bS\d{1,2}[ ._]?E\d", rel or "", re.I):
+        # 'Lupin III - Part 6 - 18' was taken for the 1971 S01E06, its 'Part 6' being the only 6 in it: six times in 2023,
+        # and the file stood there for three years
+        n, e = int(part[1]), eps[0]
+        if int(e.get("season") or 0) not in (0, n) and int(e.get("episode") or 0) == n and not re.search(r"\bpart\b", str(e.get("title") or ""), re.I):
+            return f"Release is Part {n}, this show's season {n}, but was grabbed for S{int(e['season']):02d}E{n:02d}: the {n} is the part, not the episode"
     m = _RE_REL_SEASON.search(rel or "")
     if not m or not eps:
         return ""
