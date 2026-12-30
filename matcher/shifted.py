@@ -8,9 +8,10 @@ Proof asked for: AniDB's hash knows the file, and Sonarr has that very episode, 
 is moved there by the remap (renamed only, journalled, can be undone), whole chains at once. Nothing is deleted, nothing overwritten."""
 import collections
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from . import audit, config, db, http_pool, parser
+from . import arrs, audit, config, db, http_pool, parser
 
 EVERY_DAYS = 7
 _GENERIC = re.compile(r"(?:episode|part|volume|vol|ova|oad|movie|special|tba|tbd)? ?s?\d*")
@@ -33,6 +34,10 @@ def right_slot(me, eps, twins=()):
     exact = [e for e, d in pool if d and abs((d - day).days) <= 7 and _norm(e.get("title")) in me["titles"] and not _GENERIC.fullmatch(_norm(e.get("title")))]
     if exact:
         return exact[0] if len(exact) == 1 else None
+    # a long title that only one episode has needs no day: 'The Man from the South / A Hostage with No Compromises' was broadcast late
+    far = [e for e, _ in pool if _norm(e.get("title")) in me["titles"] and len(_norm(e.get("title")).split()) >= 4 and len(_norm(e.get("title"))) >= 16]
+    if far:
+        return far[0] if len(far) == 1 else None
     of_day = [e for e, d in pool if d == day]
     like = [e for e in of_day if any(parser.titles_genuinely_match(e.get("title"), t) for t in me["titles"])]
     if len(like) == 1:
@@ -41,7 +46,8 @@ def right_slot(me, eps, twins=()):
 
 
 def plan_series(eps, files, known):
-    """eps: Sonarr's episodes; files: {file id: file}; known: {file id: AniDB episode the hash proves, with 'all' = the entry's episodes}.
+    """eps: Sonarr's episodes; files: {file id: file}; known: {file id: [AniDB episode the hash proves, with 'all' = the entry's episodes]}:
+    more than one when two entries list the same episode (Haruhi's 2006 and 2009 seasons).
     Seasons where at least one file is provably under another episode's name are looked at whole. -> [(file, from, to, me)]"""
     held = collections.defaultdict(list)
     for e in eps:
@@ -50,29 +56,44 @@ def plan_series(eps, files, known):
     one = {f: es[0] for f, es in held.items() if len(es) == 1 and f in known}
     seasons = set()
     for f, e in one.items():
-        me, t, d = known[f], _norm(e.get("title")), parser.parse_date(e.get("airDate"))
-        if not d or not t or _GENERIC.fullmatch(t) or t in me["titles"] or me["type"] not in _KINDS:
+        t, d = _norm(e.get("title")), parser.parse_date(e.get("airDate"))
+        if not d or not t or _GENERIC.fullmatch(t) or any(t in me["titles"] or me["type"] not in _KINDS for me in known[f]):
             continue
-        mine = parser.parse_date(me["air"])
-        other = [x for x in me["all"] if x["id"] != me["id"] and x["type"] in _KINDS and t in x["titles"]]
-        if len(other) == 1 and mine and abs((mine - d).days) > 3:
-            od = parser.parse_date(other[0]["air"])
-            if od and abs((od - d).days) <= 3:
-                seasons.add(int(e.get("seasonNumber") or 0))
+        for me in known[f]:
+            mine = parser.parse_date(me["air"])
+            other = [x for x in me["all"] if x["id"] != me["id"] and x["type"] in _KINDS and t in x["titles"]]
+            if len(other) == 1 and mine and abs((mine - d).days) > 3:
+                od = parser.parse_date(other[0]["air"])
+                if od and abs((od - d).days) <= 3:
+                    seasons.add(int(e.get("seasonNumber") or 0))
+    # where the chain leads: the seasons its files belong in are looked at too
+    for _ in range(3):
+        more = {int(to.get("seasonNumber") or 0) for f, e in one.items() if int(e.get("seasonNumber") or 0) in seasons
+                for me in known[f][:1] for to in [right_slot(me, eps)] if to} - seasons - {0}
+        if not more:
+            break
+        seasons |= more
     out = []
     for f, e in one.items():
-        if int(e.get("seasonNumber") or 0) not in seasons or known[f]["type"] not in _KINDS:
+        if int(e.get("seasonNumber") or 0) not in seasons:
             continue
-        days = collections.Counter(str(x["air"])[:10] for x in known[f]["all"] if x["type"] == "Episode")
-        to = right_slot(known[f], eps, {d for d, n in days.items() if n > 1})
-        if to and to["id"] != e["id"]:
-            out.append((files[f], e, to, known[f]))
+        found = {}
+        for me in known[f]:
+            if me["type"] in _KINDS:
+                days = collections.Counter(str(x["air"])[:10] for x in me["all"] if x["type"] == "Episode")
+                to = right_slot(me, eps, {d for d, n in days.items() if n > 1})
+                if to:
+                    found[to["id"]] = (to, me)
+        if len(found) == 1 and e["id"] not in found:
+            to, me = next(iter(found.values()))
+            out.append((files[f], e, to, me))
     return out
 
 
 def _hash_known():
-    """Every file AniDB's hash ties to exactly one episode. -> {path below the library, lower case: AniDB episode}"""
+    """Every file AniDB's hash ties to exactly one episode of an entry. -> {path below the library, lower case: [AniDB episode]}"""
     req, out = http_pool.shoko_req, {}
+    lock = threading.Lock()
 
     def one(s):
         sid = int((s.get("IDs") or {}).get("ID") or 0)
@@ -86,10 +107,13 @@ def _hash_known():
             eps[i] = {"id": i, "type": a.get("Type"), "number": a.get("EpisodeNumber"), "title": e.get("Name") or "", "air": str(a.get("AirDate") or ""),
                       "titles": {_norm(t.get("Name")) for t in a.get("Titles") or []} | {_norm(e.get("Name"))} - {""}}
         for f in fs:
-            xs = [e for b in f.get("SeriesIDs") or [] for e in b.get("EpisodeIDs") or []]
-            if len(xs) == 1 and str(xs[0].get("Source") or "").lower() == "anidb" and int(xs[0].get("ID") or 0) in eps:
-                for loc in f.get("Locations") or []:
-                    out[str(loc.get("RelativePath") or "").strip("/").lower()] = dict(eps[int(xs[0]["ID"])], all=list(eps.values()))
+            by_entry = [b.get("EpisodeIDs") or [] for b in f.get("SeriesIDs") or []]
+            if not by_entry or any(len(x) != 1 or str(x[0].get("Source") or "").lower() != "anidb" for x in by_entry):
+                continue
+            me = next((eps[int(x[0].get("ID") or 0)] for x in by_entry if int(x[0].get("ID") or 0) in eps), None)
+            for loc in f.get("Locations") or [] if me else []:
+                with lock:
+                    out.setdefault(str(loc.get("RelativePath") or "").strip("/").lower(), []).append(dict(me, all=list(eps.values()), entries=len(by_entry)))
     with ThreadPoolExecutor(4) as ex:
         list(ex.map(one, (req("GET", "/api/v3/Series?pageSize=0", timeout=120) or {}).get("List") or []))
     return out
@@ -135,6 +159,12 @@ def run():
         note(s, moves)
         auto = db.get_setting("guard_auto", "false").lower() == "true"
         ok, msg = audit.execute_sonarr_remap(s["title"]) if auto else (False, "Arr Guard is off")
+        if ok:      # an episode that seemed to be there and isn't is wanted, like any other gap
+            now = http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(s['id'])}", timeout=90) or []
+            was = {e["id"] for _, e, _, _ in moves if int(e.get("seasonNumber") or 0) > 0}
+            gaps = [int(e["id"]) for e in now if e["id"] in was and not e.get("hasFile") and not e.get("monitored")]
+            if gaps:
+                arrs.monitor(gaps, True)
         with db.db_conn() as c:
             n = c.execute("SELECT COUNT(*) FROM arr_audits WHERE audit_key LIKE 'shift:%' AND title=? AND status='remapped' AND updated_at > datetime('now','-1 hour')", (s["title"],)).fetchone()[0]
             if auto:    # what couldn't move (its place is taken by a right file) is a second copy: no job for the guard, which might delete one

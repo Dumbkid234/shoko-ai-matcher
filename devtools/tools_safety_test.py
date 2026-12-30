@@ -979,10 +979,10 @@ _st = ["Solid as a Solrock", "Vanity Affair", "Where's Armaldo?", "A Cacturne fo
 _sd = ["2004-10-28", "2004-11-04", "2004-11-11", "2004-11-18"]
 _se = [{"id": 100 + k, "seasonNumber": 8, "episodeNumber": 8 + k, "title": t, "airDate": d, "episodeFileId": f} for k, (t, d, f) in enumerate(zip(_st, _sd, (1, 0, 2, 3)))]
 _sa = [{"id": k, "type": "Episode", "number": 101 + k, "title": t, "air": d, "titles": {parser.norm_title(t)}} for k, (t, d) in enumerate(zip(_st, _sd))]
-_sk = {1: dict(_sa[0], all=_sa), 2: dict(_sa[1], all=_sa), 3: dict(_sa[2], all=_sa)}
+_sk = {1: [dict(_sa[0], all=_sa)], 2: [dict(_sa[1], all=_sa)], 3: [dict(_sa[2], all=_sa)]}
 _sf = {k: {"id": k} for k in (1, 2, 3)}
 check("one slot off", [(f["id"], e["episodeNumber"], to["episodeNumber"]) for f, e, to, me in _sh.plan_series(_se, _sf, _sk)], [(2, 10, 9), (3, 11, 10)])
-check("nothing off", _sh.plan_series(_se, _sf, {1: dict(_sa[0], all=_sa), 2: dict(_sa[2], all=_sa), 3: dict(_sa[3], all=_sa)}), [])
+check("nothing off", _sh.plan_series(_se, _sf, {1: [dict(_sa[0], all=_sa)], 2: [dict(_sa[2], all=_sa)], 3: [dict(_sa[3], all=_sa)]}), [])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
