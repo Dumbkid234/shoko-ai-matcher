@@ -259,6 +259,12 @@ def _name_words(name):
     return set(re.sub(r"[^a-z0-9]+", " ", n.lower()).split())
 
 
+def _group_tag(name):
+    """'... x264 -NanDesuKa (CR).mkv (Japanese Dub)' -> 'nandesuka', '[Moozzi2] ...' -> 'moozzi2'"""
+    m = re.match(r"\s*\[([^\]]{2,40})\]", str(name or "")) or re.search(r"-\s?([A-Za-z][A-Za-z0-9]{2,20})(?=\s*(?:\(|\.\w{2,4}\b|$))", str(name or ""))
+    return m.group(1).lower() if m else ""
+
+
 def _removed_before(rel, title, eps, rows=None):
     """This very release was in this very episode and was removed because it is something else: a blocklist only knows the
     one indexer's copy, and 'Saint Seiya - S03E04 - NanDesuKa' came back from the next one in the same minute, again and
@@ -279,7 +285,8 @@ def _removed_before(rel, title, eps, rows=None):
     for lbl, was, why in rows:
         was = re.search(r"Pre-import:\s*(.+)$", was or "")[1] if "Pre-import:" in (was or "") else was
         w = _name_words(was)
-        if len(w) >= 4 and len(w & words) >= 0.85 * len(w | words):
+        both = len(w & words) / (len(w | words) or 1)
+        if len(w) >= 4 and (both >= 0.85 or both >= 0.7 and _group_tag(was) and _group_tag(was) == _group_tag(rel)):   # the same with 'MULTi' for 'DUAL'
             return (why or "wrong file")[:160]
     return ""
 
