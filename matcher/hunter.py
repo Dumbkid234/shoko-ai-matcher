@@ -2234,13 +2234,13 @@ MAX_GB_PER_MIN = 0.4          # a 1080p remux runs ~0.25-0.35 GB a minute
 
 
 def _too_small_for(r, ser, season_size):
-    """A 'season pack' that can't hold the season: 4.9 GB in 720p for 75 episodes is 65 MB each (it held 12). Under 80 MB for 24
-    minutes, 100 MB when it says 720p or more; not for HEVC and AV1, which may be that small. -> bool"""
+    """A 'season pack' that can't hold the season: 4.9 GB in 720p for 75 episodes is 65 MB each (it held 12). Under 60 MB for 24
+    minutes, 75 MB when it says 720p or more; not for HEVC and AV1, which may be that small. -> bool"""
     t = r.get("title") or ""
     if season_size < 6 or _re.search(r"\b(?:hevc|[xh][. ]?265|av1|mini)\b", t, _re.I):
         return False
     each = int(r.get("size") or 0) / season_size / ((int(ser.get("runtime") or 0) or 24) / 24)
-    return each < (100e6 if _re.search(r"\b(?:720|1080|2160)p", t, _re.I) else 80e6)
+    return each < (75e6 if _re.search(r"\b(?:720|1080|2160)p", t, _re.I) else 60e6)
 
 
 def _too_heavy(r, ser, season_size, whole=False):
