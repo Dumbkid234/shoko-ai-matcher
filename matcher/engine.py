@@ -2136,6 +2136,7 @@ def run_scan(force_rescan_pending=False):
                 match = _apply_undo_memory(fid, match)
                 match["_file"] = filename
                 row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)
+                match.pop("_hint", None)
                 if did_auto:
                     auto_linked += 1
                 elapsed = round(time.time() - t0, 2)
