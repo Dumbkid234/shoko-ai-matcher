@@ -333,6 +333,24 @@ def with_spaces(rel):
     return re.sub(r"\s+", " ", out).strip()
 
 
+_RE_A_FILM = re.compile(r"\b(?:the[\s._-]+)?(?:movie|film|gekijou?[\s._-]?ban)\b", re.I)
+
+
+def _film_or_other_part(rel, eps, target_title, title_ctx):
+    """One regular episode was asked for and the release's own name is a film ('Hunter x Hunter -The Movie 1- Phantom Rouge', 12.7 GB,
+    went over episode 1), or another part of the franchise by a numeral of its own ('Lupin III (IV) - Episode 06' for the 1971
+    show). -> reason or ''"""
+    if len(eps) != 1 or int(eps[0].get("season") or 0) < 1:
+        return ""
+    if _RE_A_FILM.search(rel) and not _RE_A_FILM.search(title_ctx) and not re.search(r"\bS\d{1,2}[\s._]?E\d", rel, re.I):
+        return "The release is a film by its own name, not an episode"
+    m = re.match(r"^(?:\[[^\]]*\]\s*)*(.+?)\s*\((II|III|IV|V|VI|VII|VIII)\)", rel)
+    if m and parser.norm_title(m.group(1)) == parser.norm_title(re.sub(r"\s*\(\d{4}\)\s*$", "", target_title or "")) \
+            and {"II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8}[m.group(2)] != int(eps[0]["season"]):
+        return f"The release is part {m.group(2)} of the franchise, not {target_title} season {int(eps[0]['season'])}"
+    return ""
+
+
 def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None, target_ids=None, episodes=None, movie_meta=None, already_out=False):
     """Evaluate a pre-rename grab or queue item. Returns (severity, reason_str): '', 'warn', or 'blatant'."""
     release_title = with_spaces(release_title)
@@ -356,6 +374,10 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                 blatant.append(f"This release was removed from this episode before: {was}")
         except Exception as rx:
             print(f"[WARN] Removed-before check failed: {rx}")
+
+        said = _film_or_other_part(with_spaces(hunter_original_title(rel)), eps, target_title, title_ctx)
+        if said:
+            blatant.append(said)
 
     # 1. Explicit ID tag contradiction
     src_ids = parser.extract_path_ids(rel)
