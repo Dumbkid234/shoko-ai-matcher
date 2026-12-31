@@ -26,9 +26,16 @@ def right_slot(me, eps, twins=(), taken=()):
     """Sonarr's episode that is this AniDB episode: its title (in any language AniDB has) within a week of its day, a similar title on
     the day itself, or the only one of that day. me: {type, number, titles, air}; twins: AniDB days with two episodes. -> episode or None"""
     day = parser.parse_date(me["air"])
+    eps = [e for e in eps if e["id"] not in taken]
+    if me["type"] == "Episode":
+        # AniDB lacks the day, or TVDB has only the month (Legend of the Galactic Heroes, 'To Terra' to 'A Cascade of Blood'): a whole title
+        # that one episode of either has says it alone
+        same = [e for e in eps if int(e.get("seasonNumber") or 0) > 0 and _norm(e.get("title")) in me["titles"] and not _GENERIC.fullmatch(_norm(e.get("title"))) and len(_norm(e.get("title"))) >= 8]
+        if len(same) == 1 and sum(1 for x in me.get("all") or [me] if _norm(same[0].get("title")) in x["titles"]) == 1 \
+                and (not day or not parser.parse_date(same[0].get("airDate")) or abs((parser.parse_date(same[0]["airDate"]) - day).days) <= 45):
+            return same[0]
     if not day:
         return None
-    eps = [e for e in eps if e["id"] not in taken]
     pool = [(e, parser.parse_date(e.get("airDate"))) for e in eps if (int(e.get("seasonNumber") or 0) > 0) == (me["type"] == "Episode")]
     if me["type"] != "Episode":
         pool = [(e, parser.parse_date(e.get("airDate"))) for e in eps]
@@ -68,6 +75,11 @@ def plan_series(eps, files, known):
         for me in known[f]:
             mine = parser.parse_date(me["air"])
             other = [x for x in me["all"] if x["id"] != me["id"] and x["type"] in _KINDS and t in x["titles"]]
+            if len(other) == 1 and me["type"] == other[0]["type"] == "Episode" and int(e.get("seasonNumber") or 0) and len(t) >= 8:
+                to = right_slot(me, eps)
+                if to and to["id"] != e["id"] and _norm(to.get("title")) in me["titles"]:
+                    seasons.add(int(e.get("seasonNumber") or 0))      # its name belongs to another file, and its own to another slot
+                    continue
             if len(other) == 1 and mine and abs((mine - d).days) > 3:
                 od = parser.parse_date(other[0]["air"])
                 if od and abs((od - d).days) <= 3:

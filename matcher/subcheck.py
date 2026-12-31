@@ -229,6 +229,8 @@ def run():
             v, why = "unsure", str(ex)[:120]
         if v == "unsure" and "frames" in why and _raw_set(rel):
             v, why = "no", why + ", and other episodes of this release have no subtitles"
+        if arr == "sonarr" and (_foreign_subs(f) or v == "yes"):
+            hunter.learn_language(f.get("releaseGroup"), v == "yes")
         n += 1
         looked += why.startswith("no subtitle") or "frames" in why or "picture" in why
         if v == "no" and not audit.users_own_file(arr, f["id"]):

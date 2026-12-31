@@ -1992,9 +1992,28 @@ def hunt_sonarr(budget, now, report):
                     _log(key, label, now, None, "a film: " + {"added": "added to Radarr", "in_radarr": "already in Radarr"}.get(routed, "already in your library"))
                     continue
             failed = _sent_and_failed(key)
+            have, poor = {}, ""
+            if kind == "cutoff" and int(ep.get("episodeFileId") or 0):
+                try:
+                    have = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{int(ep['episodeFileId'])}", timeout=30) or {}
+                except Exception:
+                    have = {}
             for r in cands:
                 if r["title"] in failed:
                     continue
+                if not special:
+                    # the grab guard's own rules on the release's own name, before anything goes over your file
+                    poor = _poor_upgrade(r, have, ep.get("runtime") or series.get("runtime")) if kind == "cutoff" else ""
+                    if not poor and _foreign_only(r["title"]):
+                        poor = "made for another language"
+                    if not poor:
+                        sev, said = audit.evaluate_grab_rules("sonarr", r["title"], title, target_year=series.get("year"), target_ids={"tvdb_id": series.get("tvdbId")},
+                                                              episodes=[{"season": ep.get("seasonNumber"), "episode": ep.get("episodeNumber"), "absolute": ep.get("absoluteEpisodeNumber"),
+                                                                         "title": ep.get("title"), "air_date": ep.get("airDate")}])
+                        poor = said if sev == "blatant" else ""
+                    if poor:
+                        why = f"left out: {poor[:120]}" if why.startswith("nothing found") else why
+                        continue
                 # while every refusal is only about the minimum score, look at a few more to find the best of them
                 if tries >= PUSH_TRIES + (4 if fallback and len(fallback) == tries else 0):
                     break
@@ -2275,10 +2294,50 @@ _RE_MULTI_ENGLISH = _re.compile(r"\bmulti\b.*(?:demihuman|nandesuka|toonshub|syl
 _RE_FAKE_DUB = _re.compile(r"\bfan[\s._-]?dub(?:bed)?\b|\bAI[\s._-]?dub(?:bed)?\b|^mermaid[\s._]melody\b.*\b1080p[\s._]web-?dl[\s._]aac[\s._]?2\.0[\s._]x264\b", _re.I)
 
 
+def learn_language(group, good):
+    """What the subtitle check found in a download: a group whose files keep coming without English isn't taken again ('...NF.WEB-DL.
+    DUAL-sh4down' is Portuguese + Japanese and went over two English-dubbed Hunter x Hunter files)."""
+    g = str(group or "").strip().lower()
+    if len(g) < 3:
+        return
+    d = json.loads(db.get_setting("group_languages", "{}") or "{}")
+    row = d.setdefault(g, [0, 0])
+    row[0 if good else 1] += 1
+    db.set_setting("group_languages", json.dumps(d))
+
+
+def _foreign_groups():
+    try:
+        d = config.ttl_cached("group_languages", 300, lambda: json.loads(db.get_setting("group_languages", "{}") or "{}"))
+    except Exception:
+        d = {}
+    return {"sh4down"} | {g for g, (good, bad) in (d.items() if isinstance(d, dict) else ()) if bad >= 2 and not good}
+
+
+def _of_group(t, groups):
+    """'...-sh4down' or '[Group] ...' -> bool"""
+    m = {x.lower() for x in _re.findall(r"-([A-Za-z0-9]+)(?:\.\w{2,4})?\s*$|^\[([^\]]+)\]", t or "") for x in x if x}
+    return bool(m & {g.lower() for g in groups if g})
+
+
+def _poor_upgrade(r, have, minutes):
+    """An upgrade must be worth it. Not the release you already have under another name (26 Bubblegum Crisis episodes were fetched
+    again, byte for byte the same), and not a file far too big for one episode. have: Sonarr's record of your file. -> reason or ''"""
+    t = r.get("title") or ""
+    if int(r.get("size") or 0) / 1e9 > MAX_GB_PER_MIN * max(1, int(minutes or 24)):
+        return "far too big for one episode"
+    g = str((have or {}).get("releaseGroup") or "").strip()
+    q = (((have or {}).get("quality") or {}).get("quality") or {}).get("resolution")
+    res = _re.search(r"(\d{3,4})p", t)
+    if len(g) >= 3 and _re.search(r"(?<![A-Za-z0-9])" + _re.escape(g) + r"(?![A-Za-z0-9])", t, _re.I) and (not res or not q or int(res.group(1)) <= int(q)):
+        return f"the release you already have ({g})"
+    return ""
+
+
 def _foreign_only(t):
     """'Really Is Sakamoto a Pervert? Sera's French Revolution' is an episode title: the word counts only next to the
     technical tags. What slips through is caught after import (subcheck: no English subtitles). -> bool"""
-    if _RE_FAKE_DUB.search(t or ""):
+    if _RE_FAKE_DUB.search(t or "") or _of_group(t, _foreign_groups()):
         return True
     m = _RE_FOREIGN_ONLY.search(t or "")
     if not m or _RE_ENGLISH.search(t or ""):
