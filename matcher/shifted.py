@@ -9,6 +9,7 @@ is moved there by the remap (renamed only, journalled, can be undone), whole cha
 import collections
 import re
 import threading
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 from . import arrs, audit, config, db, http_pool, parser
@@ -19,7 +20,8 @@ _KINDS = ("Episode", "Special", "Other")
 
 
 def _norm(t):
-    return parser.norm_title(t or "")
+    # without accents: TVDB's 'The Kümmel Incident' is AniDB's 'The Kummel Incident'
+    return parser.norm_title("".join(c for c in unicodedata.normalize("NFKD", t or "") if not ("\u0300" <= c <= "\u036f")))
 
 
 def right_slot(me, eps, twins=(), taken=()):

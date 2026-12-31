@@ -1034,7 +1034,7 @@ check("a group of another language", [hunter._foreign_only(t) for t in ("Hunter.
 from matcher import shifted
 _lt = lambda n, t, air="": {"id": n, "type": "Episode", "number": n, "title": t, "titles": {parser.norm_title(t)}, "air": air}
 _la = [_lt(56, "To Terra"), _lt(57, "The Kummel Incident", "1994-08-03"), _lt(59, "The Past, the Present & the Future"), _lt(62, "A Cascade of Blood")]
-_le = [{"id": n, "seasonNumber": 3, "episodeNumber": n, "title": t, "airDate": d, "episodeFileId": f} for n, t, d, f in ((2, "To Terra", "1994-07-01", 12), (3, "The Kummel Incident", "1994-07-01", 0), (5, "The Past, the Present & the Future", "1994-08-01", 15), (8, "A Cascade of Blood", "1994-08-01", 18))]
+_le = [{"id": n, "seasonNumber": 3, "episodeNumber": n, "title": t, "airDate": d, "episodeFileId": f} for n, t, d, f in ((2, "To Terra", "1994-07-01", 12), (3, "The Kümmel Incident", "1994-07-01", 0), (5, "The Past, the Present & the Future", "1994-08-01", 15), (8, "A Cascade of Blood", "1994-08-01", 18))]
 _lk = {12: [dict(_la[2], all=_la)], 15: [dict(_la[3], all=_la)], 18: [dict(_la[1], all=_la)]}
 check("a scramble without days", sorted((a["episodeNumber"], b["episodeNumber"]) for _, a, b, _ in shifted.plan_series(_le, {n: {"id": n} for n in (12, 15, 18)}, _lk)), [(2, 5), (5, 8), (8, 3)])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
