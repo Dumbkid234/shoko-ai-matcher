@@ -312,18 +312,32 @@ def _is_an_ova_series(title):
     return "OVA" in kinds and "TV" not in kinds
 
 
-def _season_years(target_ids, eps):
-    """The years the season of these episodes ran. -> {int}"""
+def _made_for_season(rel_yr, own, others):
+    """'Tenchi Muyo! GXP - Paradise Begins Arc (2023) - S01E01' is TVDB's season 2 of a show from 2002: a year in brackets that is far
+    from this season's and exactly another's. own / others: {years}, {season: {years}}. -> season or None"""
+    if not own or min(abs(rel_yr - y) for y in own) < 3:
+        return None
+    return next((n for n, ys in sorted(others.items()) if rel_yr in ys), None)
+
+
+def _season_years(target_ids, eps, others=False):
+    """The years the season of these episodes ran (others: of every other regular season). -> {int} or {season: {int}}"""
     try:
         ser = next((x for x in clients.sonarr_series_list() if int(x.get("tvdbId") or 0) == int((target_ids or {}).get("tvdb_id") or -1)), None)
         sns = {int(e.get("season") or 0) for e in eps} - {0}
         if not ser or not sns:
             return set()
+        if others:
+            out = {}
+            for e in config.ttl_cached(f"sonarr_eps:{int(ser['id'])}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(ser['id'])}", timeout=60) or []):
+                if int(e.get("seasonNumber") or 0) not in sns | {0} and str(e.get("airDate") or "")[:4].isdigit():
+                    out.setdefault(int(e["seasonNumber"]), set()).add(int(str(e["airDate"])[:4]))
+            return out
         return {int(str(e.get("airDate"))[:4]) for e in config.ttl_cached(
             f"sonarr_eps:{int(ser['id'])}", 600, lambda: http_pool.arr_req("sonarr", "GET", f"/api/v3/episode?seriesId={int(ser['id'])}", timeout=60) or [])
             if int(e.get("seasonNumber") or 0) in sns and str(e.get("airDate") or "")[:4].isdigit()}
     except Exception:
-        return set()
+        return {} if others else set()
 
 
 def with_spaces(rel):
@@ -561,7 +575,12 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                     blatant.append(f"Release year ({rel_yr}) conflicts with future Sonarr air date ({ep_dt.isoformat()})")
                 elif abs(rel_yr - ep_dt.year) > 1 and (not ser_yr or abs(rel_yr - ser_yr) > 1) and str(rel_yr) not in str(eps[0].get("title") or "") \
                         and rel_yr not in _season_years(target_ids, eps):   # 'More Otaku no Video 1985'; 'Pocket Monsters (2023) 160' of 2026
-                    warns.append(f"Release year ({rel_yr}) conflicts with Sonarr air year ({ep_dt.year})")
+                    meant = _made_for_season(rel_yr, _season_years(target_ids, eps), _season_years(target_ids, eps, others=True)) \
+                        if int(eps[0].get("season") or 0) and re.search(rf"\({rel_yr}\)", rel) else None
+                    if meant:
+                        blatant.append(f"The release is made for season {meant} ({rel_yr}), not season {int(eps[0]['season'])}")
+                    else:
+                        warns.append(f"Release year ({rel_yr}) conflicts with Sonarr air year ({ep_dt.year})")
 
     # 5b. Grabbed for a special, named for a film you have: 'My Hero Academia World Heroes Mission' for S00E01 came back from
     # another indexer the minute the first copy was removed
@@ -1137,7 +1156,7 @@ def _names_another_anime(rel, s, ep):
                                                   "title": ep.get("title"), "air_date": ep.get("airDate")}])
     except Exception:
         return ""
-    return why if sev == "blatant" and any(x in str(why) for x in ("Release is named for another anime", "The release is a film by its own name", "The release is part ")) else ""
+    return why if sev == "blatant" and any(x in str(why) for x in ("Release is named for another anime", "The release is a film by its own name", "The release is part ", "The release is made for season ")) else ""
 
 
 def remove_other_programs(days=4):

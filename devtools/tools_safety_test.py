@@ -1076,6 +1076,9 @@ check("SeaDex's second choice over a dub you have", [_sx._has_dub_already(t, _lb
 _pw = [{"episode_id": n, "type": "Episode", "number": n, "title": t, "air_date": "2000-12-22", "duration_min": 19.5} for n, t in ((1, "Delibird's Dilemma"), (2, "Snorlax Snowman"), (3, "Trouble in Big Town (We The Pichu Brothers)"))]
 check("Sonarr names several episodes", [_al(_pw[2], {"season": 0, "title": x, "air_date": "2000-12-22"}, "", 19.5, _pw) for x in ("Pikachu's Winter Vacation (Delibird's Dilemma, Snorlax Snowman, and Trouble in Big Town)", "Trouble in Big Town")], [1, 0])
 check("a scene name in one piece", [audit.release_names_other_show(r, {"title": "Lupin III", "alt_titles": []})[0] for r in ("deranged-lupin3rd.s01e06", "deranged-gintama.s01e06")], ["", "warn"])
+check("made for another season", [audit._made_for_season(y, o, x) for y, o, x in ((2023, {2002}, {2: {2023}}), (2012, {2002}, {2: {2023}}), (2004, {2002}, {2: {2004}}), (2023, set(), {2: {2023}}))], [2, None, None, None])
+_ha = {"releaseGroup": "KG", "quality": {"quality": {"resolution": 480}}, "mediaInfo": {"audioLanguages": "eng/jpn"}}
+check("an upgrade keeps the dub", [bool(hunter._poor_upgrade({"title": t, "size": 1e9}, _ha, 24)) for t in ("[Erai-raws] Show - 01 [1080p]", "Show.S01E01.1080p.CR.WEB-DL.DUAL.H.264-VARYG", "[A] Show - 01 [1080p][Dual-Audio]", "Show - S01E01 [Bluray-1080p][EN+JA]-x")], [True, False, False, False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

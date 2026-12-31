@@ -2331,6 +2331,9 @@ def _poor_upgrade(r, have, minutes):
     res = _re.search(r"(\d{3,4})p", t)
     if len(g) >= 3 and _re.search(r"(?<![A-Za-z0-9])" + _re.escape(g) + r"(?![A-Za-z0-9])", t, _re.I) and (not res or not q or int(res.group(1)) <= int(q)):
         return f"the release you already have ({g})"
+    langs = str(((have or {}).get("mediaInfo") or {}).get("audioLanguages") or "").lower()
+    if "eng" in langs and not says_dubbed(t) and not _re.search(r"\b(?:dual|multi)\b|\beng?\s*\+|\+\s*eng?\b", _re.sub(r"[._-]", " ", t), _re.I):
+        return "your file has English audio, this release doesn't say so"
     return ""
 
 
