@@ -24,15 +24,15 @@ def _norm(t):
     return parser.norm_title("".join(c for c in unicodedata.normalize("NFKD", t or "") if not ("\u0300" <= c <= "\u036f")))
 
 
-def right_slot(me, eps, twins=(), taken=()):
+def right_slot(me, eps, twins=(), taken=(), special=False):
     """Sonarr's episode that is this AniDB episode: its title (in any language AniDB has) within a week of its day, a similar title on
     the day itself, or the only one of that day. me: {type, number, titles, air}; twins: AniDB days with two episodes. -> episode or None"""
     day = parser.parse_date(me["air"])
     eps = [e for e in eps if e["id"] not in taken]
-    if me["type"] == "Episode":
+    if me["type"] in _KINDS:
         # AniDB lacks the day, or TVDB has only the month (Legend of the Galactic Heroes, 'To Terra' to 'A Cascade of Blood'): a whole title
         # that one episode of either has says it alone
-        same = [e for e in eps if int(e.get("seasonNumber") or 0) > 0 and _norm(e.get("title")) in me["titles"] and not _GENERIC.fullmatch(_norm(e.get("title"))) and len(_norm(e.get("title"))) >= 8]
+        same = [e for e in eps if (int(e.get("seasonNumber") or 0) > 0 or special) and _norm(e.get("title")) in me["titles"] and not _GENERIC.fullmatch(_norm(e.get("title"))) and len(_norm(e.get("title"))) >= 8]
         if len(same) == 1 and sum(1 for x in me.get("all") or [me] if _norm(same[0].get("title")) in x["titles"]) == 1 \
                 and (not day or not parser.parse_date(same[0].get("airDate")) or abs((parser.parse_date(same[0]["airDate"]) - day).days) <= 45):
             return same[0]
@@ -77,8 +77,8 @@ def plan_series(eps, files, known):
         for me in known[f]:
             mine = parser.parse_date(me["air"])
             other = [x for x in me["all"] if x["id"] != me["id"] and x["type"] in _KINDS and t in x["titles"]]
-            if len(other) == 1 and me["type"] == other[0]["type"] == "Episode" and int(e.get("seasonNumber") or 0) and len(t) >= 8:
-                to = right_slot(me, eps)
+            if len(other) == 1 and len(t) >= 8 and (int(e.get("seasonNumber") or 0) or other[0]["type"] == me["type"]):
+                to = right_slot(me, eps, special=not int(e.get("seasonNumber") or 0))
                 if to and to["id"] != e["id"] and _norm(to.get("title")) in me["titles"]:
                     seasons.add(int(e.get("seasonNumber") or 0))      # its name belongs to another file, and its own to another slot
                     continue
@@ -101,8 +101,9 @@ def plan_series(eps, files, known):
         for me in known[f]:
             if me["type"] in _KINDS:
                 days = collections.Counter(str(x["air"])[:10] for x in me["all"] if x["type"] == "Episode")
-                to = right_slot(me, eps, {d for d, n in days.items() if n > 1})
-                if to:
+                sp = not int(e.get("seasonNumber") or 0)
+                to = right_slot(me, eps, {d for d, n in days.items() if n > 1}, special=sp)
+                if to and not (sp and _norm(to.get("title")) not in me["titles"]):      # a special moves only to its own title
                     found[to["id"]] = (to, me)
         if len(found) == 1:
             sure[f] = next(iter(found.values()))
@@ -112,9 +113,24 @@ def plan_series(eps, files, known):
     # the other files: one of the two is taken
     taken = {to["id"] for to, _ in sure.values()}
     for f in open_:
-        got = {to["id"]: (to, me) for me in known[f] if me["type"] in _KINDS for to in [right_slot(me, eps, (), taken)] if to}
+        got = {to["id"]: (to, me) for me in known[f] if me["type"] in _KINDS for to in [right_slot(me, eps, (), taken)] if to and int(one[f].get("seasonNumber") or 0)}
         if len(got) == 1:
             sure[f] = next(iter(got.values()))
+    # the other half of a swap: a file sits where a proven one belongs, and one of the slots coming free has much the same title as it
+    # ('My-Hime Special: The Black Dance / The Last Supper' for AniDB's 'The Black Dance / The Last Supper')
+    for _ in range(4):
+        aims = {to["id"] for to, _ in sure.values()}
+        free = [one[f] for f, (to, _) in sure.items() if to["id"] != one[f]["id"] and one[f]["id"] not in aims]
+        more = 0
+        for f, e in one.items():
+            if f in sure or e["id"] not in aims:
+                continue
+            fit = {x["id"]: (x, me) for me in known[f] if me["type"] in _KINDS for x in free if any(parser.titles_genuinely_match(x.get("title"), t) for t in me["titles"])}
+            if len(fit) == 1:
+                sure[f], more = next(iter(fit.values())), 1
+                break
+        if not more:
+            break
     for f, (to, me) in sure.items():
         if to["id"] != one[f]["id"]:
             out.append((files[f], one[f], to, me))
