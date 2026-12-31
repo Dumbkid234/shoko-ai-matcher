@@ -115,6 +115,19 @@ def _library(shoko_id):
     return out
 
 
+def _has_dub_already(title, lib):
+    """Are the files this release would replace dual audio? (SeaDex's 'Alt' for one NieR:Automata episode went over a dual-audio Blu-ray
+    file.) One episode by its slot, a pack by all of them. -> bool"""
+    m = _RE_SLOT.search(title or "")
+    slot = (int(m.group(1)), int(m.group(2))) if m else None
+    hit = []
+    for f in lib["files"]:
+        s = _RE_SLOT.search(f["path"].rsplit("/", 1)[-1])
+        if not slot or (s and (int(s.group(1)), int(s.group(2))) == slot):
+            hit.append(f["dual"])
+    return bool(hit) and all(hit)
+
+
 def _held(lib, rel):
     """Share of the library's files that are exactly this release's files (same byte size)."""
     sizes = set(rel["sizes"])
@@ -338,6 +351,8 @@ def run(dry=None, check=CHECK_PER_RUN, searches=SEARCH_PER_RUN):
                             free = _downloads_free_gb()
                             if not ok_map:
                                 status = "unmapped"
+                            elif arr == "sonarr" and not target.get("best") and _has_dub_already(rel["title"], lib):
+                                status, detail["why"] = "keep", f"{detail['why']} — only SeaDex's second choice, and what it would replace has both languages already"
                             elif gb > MAX_GB_PER_RELEASE:
                                 status, detail["why"] = "too_big", f"{detail['why']} — {gb:.0f} GB is over the {MAX_GB_PER_RELEASE} GB limit, left for you"
                             elif free is not None and free - gb < DOWNLOAD_HEADROOM_GB:

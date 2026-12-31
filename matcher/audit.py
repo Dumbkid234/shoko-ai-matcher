@@ -229,6 +229,9 @@ def release_names_other_show(release_title, target, library=None, episodes=None)
         if any(parser.titles_genuinely_match(bare, str(e.get("title") or "")) or parser.titles_genuinely_match(rel_t, str(e.get("title") or ""))
                for e in episodes or [] if e.get("title")):
             return "", ""
+        glued = re.sub(r"[^a-z0-9]", "", rel_t.lower())
+        if any(len(w) >= 5 and w in glued for t in [target.get("title")] + list(target.get("alt_titles") or []) for w in _title_tokens(t or "")):
+            return "", ""      # a scene file name in one piece ('deranged-lupin3rd')
         return "warn", f"Release title '{rel_t}' shares no words with '{target.get('title')}' or its alternate titles"
     return "", ""
 

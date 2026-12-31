@@ -1070,6 +1070,12 @@ _hk = [{"episode_id": n, "type": "Episode", "number": n, "title": t, "air_date":
 _hw = selfdoubt.alarms(_hk[0], {"season": 0, "title": "Land vs. Air", "air_date": "2019-12-21"}, _hk, "[sam] Haikyuu!! Land vs. Air - 02v3 [BD 1080p FLAC] [0E7AF213]", 23.0)
 _hq = _en._second_opinion(dict(_rq, episode_ids=[1], _alarms=_hw), {"episode_ids": [1], "confidence": 100, "reason": "x"})
 check("the length outweighs the AI", [len(_hw), selfdoubt.HARD in _hw[0], _hq["confidence"], _hq["meta_flag"]], [1, True, 80, "wrong_metadata"])
+from matcher import seadex_upgrade as _sx
+_lb = {"files": [{"path": "/N/N - S01E13 - x.mkv", "dual": True}, {"path": "/N/N - S01E01 - x.mkv", "dual": False}]}
+check("SeaDex's second choice over a dub you have", [_sx._has_dub_already(t, _lb) for t in ("[LostYears] N - S01E13 (WEB 1080p)", "[LostYears] N - S01E01 (WEB 1080p)", "[LostYears] N S01 (WEB)")], [True, False, False])
+_pw = [{"episode_id": n, "type": "Episode", "number": n, "title": t, "air_date": "2000-12-22", "duration_min": 19.5} for n, t in ((1, "Delibird's Dilemma"), (2, "Snorlax Snowman"), (3, "Trouble in Big Town (We The Pichu Brothers)"))]
+check("Sonarr names several episodes", [_al(_pw[2], {"season": 0, "title": x, "air_date": "2000-12-22"}, "", 19.5, _pw) for x in ("Pikachu's Winter Vacation (Delibird's Dilemma, Snorlax Snowman, and Trouble in Big Town)", "Trouble in Big Town")], [1, 0])
+check("a scene name in one piece", [audit.release_names_other_show(r, {"title": "Lupin III", "alt_titles": []})[0] for r in ("deranged-lupin3rd.s01e06", "deranged-gintama.s01e06")], ["", "warn"])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
