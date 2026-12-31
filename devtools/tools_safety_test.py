@@ -1065,7 +1065,11 @@ check("what speaks against a sure match", [
     _al(_ge[1], {}, "Gunbuster The Movie", twins=["Diebuster Movie"])], [1, 0, 0, 1, 1, 1])
 _rq = {"series_name": "S", "episode_label": "Episode 38 - x", "episode_ids": [38], "confidence": 99, "meta_flag": "", "source": "AniBridge+Arr", "reason": "r", "_alarms": ["the release calls itself episode 39"]}
 _sq = lambda e, c, f="": (lambda m: (m["episode_ids"], m["confidence"], m.get("meta_flag") or "", "_alarms" in m))(_en._second_opinion(_rq, {"episode_ids": e, "confidence": c, "meta_flag": f, "reason": "x"}))
-check("a sure match with an alarm", [_sq([38], 100), _sq([39], 100), _sq([38], 60), _sq([], 0)], [([38], 99, "", False), ([39], 100, "", False), ([38], 80, "wrong_metadata", False), ([38], 80, "wrong_metadata", False)])
+check("a sure match with an alarm", [_sq([38], 100), _sq([39], 100), _sq([38], 60), _sq([], 0)], [([38], 99, "", False), ([39], 95, "", False), ([38], 80, "wrong_metadata", False), ([38], 80, "wrong_metadata", False)])
+_hk = [{"episode_id": n, "type": "Episode", "number": n, "title": t, "air_date": "2019-12-21", "duration_min": d} for n, t, d in ((1, "Land vs Air", 25.0), (2, 'The "Path" of the Ball', 23.0))]
+_hw = selfdoubt.alarms(_hk[0], {"season": 0, "title": "Land vs. Air", "air_date": "2019-12-21"}, _hk, "[sam] Haikyuu!! Land vs. Air - 02v3 [BD 1080p FLAC] [0E7AF213]", 23.0)
+_hq = _en._second_opinion(dict(_rq, episode_ids=[1], _alarms=_hw), {"episode_ids": [1], "confidence": 100, "reason": "x"})
+check("the length outweighs the AI", [len(_hw), selfdoubt.HARD in _hw[0], _hq["confidence"], _hq["meta_flag"]], [1, True, 80, "wrong_metadata"])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

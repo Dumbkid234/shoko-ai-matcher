@@ -254,10 +254,12 @@ def _second_opinion(rules, ai):
     if why:
         rules = {k: v for k, v in rules.items() if k != "_alarms"}
         sure = new and int(ai.get("confidence") or 0) >= 95 and ai.get("meta_flag") != "wrong_metadata"
-        if sure and new == sorted(int(x) for x in rules["episode_ids"]):
+        from . import selfdoubt
+        same = new == sorted(int(x) for x in rules["episode_ids"])
+        if sure and same and not any(selfdoubt.HARD in w for w in why):
             return dict(rules, reason=f"{rules.get('reason') or ''} [Checked by the AI too, because {'; '.join(why)}]")
-        if sure:
-            return dict(ai, reason=f"{ai.get('reason') or ''} [WARN: the rules had {rules.get('series_name')} | {rules.get('episode_label')}, but {'; '.join(why)}]")
+        if new and not same and int(ai.get("confidence") or 0) >= 60:      # its answer is the better suggestion, sure or not (13 of 14 in the exam)
+            return dict(ai, confidence=min(95 if sure else 80, int(ai.get("confidence") or 0)), reason=f"{ai.get('reason') or ''} [WARN: the rules had {rules.get('series_name')} | {rules.get('episode_label')}, but {'; '.join(why)}]")
         return dict(rules, confidence=80, meta_flag="wrong_metadata", reason=f"{rules.get('reason') or ''} [WARN: {'; '.join(why)}; the AI didn't confirm it]")
     if not new or new == sorted(int(x) for x in rules["episode_ids"]) or int(ai.get("confidence") or 0) < 95 or ai.get("meta_flag") == "wrong_metadata":
         return rules

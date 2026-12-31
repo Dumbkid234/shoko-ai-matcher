@@ -13,6 +13,9 @@ _GENERIC = re.compile(r"(?:episode|part|volume|vol|ova|oad|movie|special|complet
 _SMALL = {"the", "a", "an", "of", "and", "to", "in", "is", "for", "with", "on", "s"}
 
 
+HARD = "its length says so too"      # with this the AI's agreement isn't enough: three of 25 times it was talked into the wrong episode
+
+
 def _n(t):
     return parser.norm_title(t or "")
 
@@ -31,6 +34,11 @@ def own_name(arr_hint):
             base = v.replace("\\", "/").rstrip("/").split("/")[-1]
             return re.sub(r"\.(?:mkv|mp4|avi|wmv|ogm|m4v|ts)$", "", audit.hunter_original_title(base), flags=re.I)
     return ""
+
+
+def _closer(me, other, minutes):
+    a, b, m = float(me.get("duration_min") or 0), float(other.get("duration_min") or 0), float(minutes or 0)
+    return f", {HARD}" if a and b and m and abs(m - b) + 0.5 <= abs(m - a) else ""
 
 
 def alarms(me, sonarr, entry, name, minutes, folder="", twins=()):
@@ -53,10 +61,11 @@ def alarms(me, sonarr, entry, name, minutes, folder="", twins=()):
 
     if (n and s in (None, 1) and (me.get("type"), me.get("number")) != ("Episode", n) and any(e["number"] == n for e in regular)
             and not has(mine) and not has(title) and (loose or (days or 0) > 3 or (special and s is None))):
-        out.append(f"the release calls itself episode {n}")
+        out.append(f"the release calls itself episode {n}" + _closer(me, next(e for e in regular if e["number"] == n), minutes))
     sp = re.search(r"(?<![A-Za-z])SP[ _.-]?(\d{1,3})(?!\d)", name or "")
     if sp and me.get("type") == "Special" and int(sp.group(1)) != me.get("number") and any(e.get("type") == "Special" and e["number"] == int(sp.group(1)) for e in entry):
-        out.append(f"the release calls itself special {int(sp.group(1))}")
+        out.append(f"the release calls itself special {int(sp.group(1))}"
+                   + _closer(me, next(e for e in entry if e.get("type") == "Special" and e["number"] == int(sp.group(1))), minutes))
     others = [e for e in entry if e.get("episode_id") != me.get("episode_id")]
     ours = shown + " " + _n(folder)
     said = next((e for e in others if has(e.get("title")) and _n(e["title"]) not in ours and _n(e["title"]) not in _n(mine)), None)
@@ -77,7 +86,7 @@ def alarms(me, sonarr, entry, name, minutes, folder="", twins=()):
     if a and not b and years and min(abs(a.year - y) for y in years) > 2:
         out.append(f"the entry is from {min(years)}, Sonarr's episode from {a.year}")
     if special and mine and _GENERIC.fullmatch(_n(mine)) and days is not None and days > 14 and ln and minutes and abs(float(minutes) - ln) > 1.2:
-        out.append(f"a special without a title, {days} days from Sonarr's and of another length")
+        out.append(f"a special without a title, {days} days from Sonarr's and of another length: {HARD}")
     for t in twins:
         out.append(f"'{t}' came out on the same day")
     return out
