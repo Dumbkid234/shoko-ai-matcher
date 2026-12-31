@@ -1124,7 +1124,7 @@ _kf = [{"path": f"/d/[Saiko]Kinnikuman Scramble for The Throne {n:02d}[x265].mkv
 check("own-title whole season", [[i[0], i[-1], len(i)] for _, i in hunter._own_title_picks([dict(_kr[0], title="Kinnikuman Scramble for the Throne  Season 1 [H264]", size=9e9, fullSeason=True, rejections=["Unknown Series"])], 2, {n: 1 for n in range(1, 31)}, _ke, {"id": 1}, set(), lambda r, n: True, 50)], [[201, 230, 30]])
 from matcher import animedb as _adb
 _sv = (_adb.longer_titles, hunter.config.ttl_cached, hunter.http_pool.shoko_req)
-_adb.longer_titles = lambda t, limit=80: [{"type": "TV", "anidb_id": a, "episodes": n, "year": y} for a, n, y in ((1271, 39, 1975), (1910, 50, 1991), (9, 39, 1975))]
+_adb.longer_titles = lambda t, limit=80: [{"type": ty, "anidb_id": a, "episodes": n, "year": y} for a, n, y, ty in ((1271, 39, 1975, "OVA"), (1910, 50, 1991, "TV"), (9, 39, 1975, "TV"))]
 hunter.config.ttl_cached = lambda k, t, f: [{"seasonNumber": 2, "episodeNumber": n, "airDate": "1975-05-15"} for n in range(1, 40)]; hunter.http_pool.shoko_req = lambda m, p, **k: {"AirDate": "1975-05-15" if p.endswith("1271") else "1975-10-05"}
 check("a season AniDB has as its own anime", [hunter._season_entry({"id": 1, "title": "Getter Robo"}, 2, k) for k in ({955}, {955, 1271})], [1271, None])
 _adb.longer_titles, hunter.config.ttl_cached, hunter.http_pool.shoko_req = _sv
