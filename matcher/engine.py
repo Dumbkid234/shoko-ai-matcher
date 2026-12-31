@@ -1160,7 +1160,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         """TVDB's day for a special can be plain wrong (Aquarion's film 'The Wings of Glory' two months late, Gundam-san's shorts two years):
         an answer that fits the file's length closely and is given again after the warning is kept, for you to approve. -> bool"""
         d, ln = float(mi.get("duration_min") or 0), float(ep_len.get((sid_, eid_)) or 0)
-        return bool(arr_is_special and (sid_, eid_) in date_warned and d and ln and abs(d - ln) <= max(0.6, 0.05 * ln))
+        return bool(arr_is_special and (sid_, eid_) in date_warned and d and ln and abs(d - ln) <= max(0.6, 0.08 * ln))
 
     def _known_series(sid_):
         """The AI may name a series a tool told it about without listing its episodes ('episode 6 of series 3648', in its last turn):
@@ -1765,7 +1765,13 @@ def _sure_ai_match(fid, match, cache=None):
     dur = float((clients.shoko_mediainfo(fid, cache=cache) or {}).get("duration_min") or 0)
     e = next((x for x in clients.shoko_list_episodes(match["series_id"], cache=cache) if x["episode_id"] == int(match["episode_ids"][0])), None)
     want = float((e or {}).get("duration_min") or 0)
-    return bool(e and not e.get("has_file") and dur and want and abs(dur - want) <= max(2.0, 0.1 * want))
+    if not (e and not e.get("has_file") and dur and want and abs(dur - want) <= max(2.0, 0.1 * want)):
+        return False
+    from . import selfdoubt
+    why = selfdoubt.look(match, match.get("_hint"), {"duration_min": dur}, cache=cache) if match.get("_hint") else []
+    if why:
+        print(f"[MATCH] #{fid}: the AI is sure, but {'; '.join(why)}: left for you")
+    return not why
 
 
 def _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache):
@@ -2124,11 +2130,13 @@ def run_scan(force_rescan_pending=False):
                             time.sleep(60)
                         match = {"series_id": None, "series_name": None, "episode_ids": [], "anidb_id": None, "range_start": None, "range_end": None, "episode_label": None, "confidence": 0, "source": "AI Agent", "meta_flag": "", "reason": f"Agent error: {ex}"[:1000]}
 
+                match = dict(match, _hint=arr_hint)
                 if fid in doubts and match is not doubts[fid]:
                     match = _second_opinion(doubts[fid], match)
                 match = _apply_undo_memory(fid, match)
                 match["_file"] = filename
                 row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)
+                match.pop("_hint", None)
                 if did_auto:
                     auto_linked += 1
                 elapsed = round(time.time() - t0, 2)

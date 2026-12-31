@@ -71,6 +71,10 @@ def alarms(me, sonarr, entry, name, minutes, folder="", twins=()):
     said = next((e for e in others if has(e.get("title")) and _n(e["title"]) not in ours and _n(e["title"]) not in _n(mine)), None)
     if said and not has(mine) and not has(title):
         out.append(f"the release's name has the title of {said['type']} {said['number']}, '{said['title']}'")
+    parts = [e for e in others if len(_n(e.get("title")).split()) >= 2 and not _GENERIC.fullmatch(_n(e["title"]))
+             and f" {_n(e['title'])} " in f" {_n(title)} " and _n(e["title"]) not in _n(mine) and _n(e["title"]) not in ours]
+    if len(parts) >= 2 or (parts and mine and not _GENERIC.fullmatch(_n(mine)) and f" {_n(mine)} " in f" {_n(title)} "):
+        out.append(f"Sonarr's title names more than one episode ('{parts[0]['title']}' too)")
     if re.search(r"(?:E|\s-\s)\d{1,3}\.5\b", name or "") and me.get("type") == "Episode":
         out.append("the release calls itself an in-between episode (x.5)")
     if named and _n(title) != _n(mine) and len(_n(title)) >= 8 and sum(1 for e in others if _n(e.get("title")) == _n(title)) == 1 and not (days is not None and days <= 1 and not loose):
