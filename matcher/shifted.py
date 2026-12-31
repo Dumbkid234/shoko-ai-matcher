@@ -116,6 +116,21 @@ def plan_series(eps, files, known):
         got = {to["id"]: (to, me) for me in known[f] if me["type"] in _KINDS for to in [right_slot(me, eps, (), taken)] if to and int(one[f].get("seasonNumber") or 0)}
         if len(got) == 1:
             sure[f] = next(iter(got.values()))
+    # the other half of a swap: a file sits where a proven one belongs, and one of the slots coming free has much the same title as it
+    # ('My-Hime Special: The Black Dance / The Last Supper' for AniDB's 'The Black Dance / The Last Supper')
+    for _ in range(4):
+        aims = {to["id"] for to, _ in sure.values()}
+        free = [one[f] for f, (to, _) in sure.items() if to["id"] != one[f]["id"] and one[f]["id"] not in aims]
+        more = 0
+        for f, e in one.items():
+            if f in sure or e["id"] not in aims:
+                continue
+            fit = {x["id"]: (x, me) for me in known[f] if me["type"] in _KINDS for x in free if any(parser.titles_genuinely_match(x.get("title"), t) for t in me["titles"])}
+            if len(fit) == 1:
+                sure[f], more = next(iter(fit.values())), 1
+                break
+        if not more:
+            break
     for f, (to, me) in sure.items():
         if to["id"] != one[f]["id"]:
             out.append((files[f], one[f], to, me))
