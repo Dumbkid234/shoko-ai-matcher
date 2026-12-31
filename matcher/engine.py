@@ -228,6 +228,15 @@ def _pair_hint(sid, eids, valid_eps, ep_len, mi):
     return ""
 
 
+def _self_doubt(match, arr_hint, mi, rel_path, cache=None):
+    """A match that would be linked without anyone looking, though something else speaks against it. -> the match with '_alarms', or None"""
+    if not match or match.get("meta_flag") not in (None, "", "early_release") or int(match.get("confidence") or 0) < 98:
+        return None
+    from . import selfdoubt
+    why = selfdoubt.look(match, arr_hint, mi, rel_path.replace("\\", "/").strip("/").split("/")[0], cache)
+    return dict(match, _alarms=why) if why else None
+
+
 def _doubtful(match, arr_hint):
     """A special or film the rules placed against their own warning (its length doesn't fit): the AI looks at it as well. In the library
     exam it corrected three of the seven such matches that were wrong, and none of the right ones. -> bool"""
@@ -241,6 +250,15 @@ def _second_opinion(rules, ai):
     """rules: the doubtful match, ai: what the AI found alone. Another answer the AI is sure of and has no warning about wins, and waits
     for you with both named; anything else leaves the rules' match as it was. -> match"""
     new = sorted(int(x) for x in ai.get("episode_ids") or [])
+    why = rules.get("_alarms")
+    if why:
+        rules = {k: v for k, v in rules.items() if k != "_alarms"}
+        sure = new and int(ai.get("confidence") or 0) >= 95 and ai.get("meta_flag") != "wrong_metadata"
+        if sure and new == sorted(int(x) for x in rules["episode_ids"]):
+            return dict(rules, reason=f"{rules.get('reason') or ''} [Checked by the AI too, because {'; '.join(why)}]")
+        if sure:
+            return dict(ai, reason=f"{ai.get('reason') or ''} [WARN: the rules had {rules.get('series_name')} | {rules.get('episode_label')}, but {'; '.join(why)}]")
+        return dict(rules, confidence=80, meta_flag="wrong_metadata", reason=f"{rules.get('reason') or ''} [WARN: {'; '.join(why)}; the AI didn't confirm it]")
     if not new or new == sorted(int(x) for x in rules["episode_ids"]) or int(ai.get("confidence") or 0) < 95 or ai.get("meta_flag") == "wrong_metadata":
         return rules
     return dict(ai, reason=f"{ai.get('reason') or ''} [WARN: the rules had {rules.get('series_name')} | {rules.get('episode_label')}, whose length doesn't fit]")
@@ -1266,6 +1284,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         + (f"EPISODE TITLE IN FILE NAME: {file_ep_title} (the right episode's title usually matches it; season/episode numbers may follow TVDB, not AniDB)\n" if file_ep_title else "")
         + f"MEDIAINFO: {json.dumps(mi, ensure_ascii=False)}\n"
         f"ARR/TAG HINT: {json.dumps(arr_hint, ensure_ascii=False) if arr_hint else 'None'}\n"
+        + (f"LOOK CLOSELY: Sonarr's slot and the file don't agree: {'; '.join(arr_hint['look_closely'])}. Sonarr may have the file in the wrong slot, or number differently from AniDB. Work out which episode the FILE is, from the release's own name, the title, the length and the files beside it.\n" if (arr_hint or {}).get("look_closely") else "") +
         f"ANILIST PRELOAD: {json.dumps(anilist_hits[:5], ensure_ascii=False) if anilist_hits else 'None'}\n"
         f"GLOBAL_UNADDED_ANIDB: {json.dumps(global_unadded[:12], ensure_ascii=False)}\n"
         f"SIBLING FILES IN SAME FOLDER: {json.dumps(sib_lines, ensure_ascii=False) if sib_lines else 'None'}\n"
@@ -2010,6 +2029,8 @@ def run_scan(force_rescan_pending=False):
                     pass1_imported = True
                 if _doubtful(match, arr_hint):
                     doubts[fid], match = match, None
+                elif _self_doubt(match, arr_hint, mi, rel_path, cache):
+                    doubts[fid], match = _self_doubt(match, arr_hint, mi, rel_path, cache), None
                 if match is not None:
                     det_count += 1
                     match = _apply_undo_memory(fid, match)
@@ -2032,6 +2053,8 @@ def run_scan(force_rescan_pending=False):
                     match, _ = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
                     if _doubtful(match, arr_hint):
                         doubts[fid], match = match, None
+                    elif _self_doubt(match, arr_hint, mi, rel_path, cache):
+                        doubts[fid], match = _self_doubt(match, arr_hint, mi, rel_path, cache), None
                     if match is not None:
                         det_count += 1
                         match = _apply_undo_memory(fid, match)
@@ -2066,11 +2089,15 @@ def run_scan(force_rescan_pending=False):
                 if folder_key and folder_key in imported_folders:
                     candidates, id_verified, global_unadded, anilist_hits = gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache=cache)
                     match, _ = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
+                    if _self_doubt(match, arr_hint, mi, rel_path, cache):
+                        doubts[fid], match = _self_doubt(match, arr_hint, mi, rel_path, cache), None
                     if match is not None:
                         det_count += 1
                 if match is None and _refresh_stale_anidb(arr_hint, id_verified, cache):
                     candidates, id_verified, global_unadded, anilist_hits = gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache=cache)
                     match, _ = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
+                    if _self_doubt(match, arr_hint, mi, rel_path, cache):
+                        doubts[fid], match = _self_doubt(match, arr_hint, mi, rel_path, cache), None
                     if match is not None:
                         det_count += 1
                 known_bad = re.search(r"was removed from this episode before[^\]]*", str((arr_hint or {}).get("arr_warning") or ""))
@@ -2084,6 +2111,8 @@ def run_scan(force_rescan_pending=False):
                     ai_count += 1
                     config.set_state(stage="scan_ai", cur=idx, total=ai_total, sub=filename[:70], progress=f"[Pass 2/2 AI {idx}/{ai_total}] {filename[:55]}")
                     try:
+                        if (doubts.get(fid) or {}).get("_alarms"):
+                            arr_hint = dict(arr_hint, look_closely=doubts[fid]["_alarms"])
                         match, did_import = run_agent_match(fid, rel_path, filename, arr_hint, candidates, global_unadded, anilist_hits, mapping_idx, cache=cache, trace_turns=trace_turns)
                         if did_import and folder_key:
                             imported_folders.add(folder_key)

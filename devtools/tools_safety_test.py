@@ -1053,6 +1053,19 @@ check("specials under each other's names", sorted((a["episodeNumber"], b["episod
 _mh = [dict(_lt(21, "Fuuka's Secret", "2005-08-26"), type="Special"), dict(_lt(22, '"At the Obsidian Shrine" Kanzaki Reito', "2005-08-26"), type="Special"), dict(_lt(23, "Natsuki Tells of Shizuru", "2005-08-26"), type="Special")]
 _me = [{"id": n, "seasonNumber": 0, "episodeNumber": n, "title": t, "airDate": "2005-08-26", "episodeFileId": n} for n, t in ((21, "The Obsidian Palace: Kanzaki Reito"), (22, "Natsuki Tells of Shizuru"), (23, "Fuuka's Secret"))]
 check("the last file of a round of swaps", sorted((a["episodeNumber"], b["episodeNumber"]) for _, a, b, _ in shifted.plan_series(_me, {21: {}, 22: {}, 23: {}}, {n: [dict(_mh[n - 21], all=_mh)] for n in (21, 22, 23)})), [(21, 23), (22, 21), (23, 22)])
+from matcher import selfdoubt
+_ge = [{"episode_id": n, "type": "Episode", "number": n, "title": t, "air_date": d, "duration_min": 25.5} for n, t, d in ((37, "Bet Everything on the Wings of Life!", "1976-06-13"), (38, "A Tearful Connection with Hikaru!", "1976-06-20"), (39, "A Surprise Assault Triggered by Vega", "1976-06-27"))]
+_al = lambda me, so, name, m=25.5, ent=_ge, **k: len(selfdoubt.alarms(me, so, ent, name, m, **k))
+check("what speaks against a sure match", [
+    _al(_ge[1], {"season": 1, "title": "Darkness Makers", "air_date": "1976-06-20"}, "UFO Robo Grendizer 39"),
+    _al(_ge[1], {"season": 1, "title": "A Tearful Connection with Hikaru", "air_date": "1976-06-20"}, "UFO Robo Grendizer - 38"),
+    _al(_ge[1], {"season": 1, "title": "A Tearful Connection with Hikaru", "air_date": "1976-06-20"}, "UFO Robo Grendizer - 138"),
+    _al(_ge[1], {"season": 1, "title": "A Tearful Connection with Hikaru", "air_date": "1976-06-20"}, "Show 1x37 - Bet Everything on the Wings of Life!"),
+    _al(dict(_ge[1], air_date=""), {"season": 2, "title": "A Tearful Connection with Hikaru", "air_date": "2019-06-20"}, "Episode 9"),
+    _al(_ge[1], {}, "Gunbuster The Movie", twins=["Diebuster Movie"])], [1, 0, 0, 1, 1, 1])
+_rq = {"series_name": "S", "episode_label": "Episode 38 - x", "episode_ids": [38], "confidence": 99, "meta_flag": "", "source": "AniBridge+Arr", "reason": "r", "_alarms": ["the release calls itself episode 39"]}
+_sq = lambda e, c, f="": (lambda m: (m["episode_ids"], m["confidence"], m.get("meta_flag") or "", "_alarms" in m))(_en._second_opinion(_rq, {"episode_ids": e, "confidence": c, "meta_flag": f, "reason": "x"}))
+check("a sure match with an alarm", [_sq([38], 100), _sq([39], 100), _sq([38], 60), _sq([], 0)], [([38], 99, "", False), ([39], 100, "", False), ([38], 80, "wrong_metadata", False), ([38], 80, "wrong_metadata", False)])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
