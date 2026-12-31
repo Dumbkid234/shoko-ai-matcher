@@ -213,6 +213,39 @@ def _check_runtime_flag(mi, ep_dur_min):
     return ""
 
 
+def _pair_hint(sid, eids, valid_eps, ep_len, mi):
+    """The file is as long as the chosen episode and its neighbour together (TenPuru's two specials, one 24-minute file). -> text"""
+    d = float((mi or {}).get("duration_min") or 0)
+    lab = lambda k: re.match(r"(\w+) (\d+)\b", str(valid_eps[k][1] or ""))
+    if len(eids) != 1 or not d or (sid, eids[0]) not in valid_eps or not lab((sid, eids[0])):
+        return ""
+    kind, n = lab((sid, eids[0])).groups()
+    mine = float(ep_len.get((sid, eids[0])) or 0)
+    for k in valid_eps:
+        m = lab(k) if k[0] == sid else None
+        if m and mine and m.group(1) == kind and abs(int(m.group(2)) - int(n)) == 1 and ep_len.get(k) and abs(mine + float(ep_len[k]) - d) <= max(1.0, 0.08 * d):
+            return f" The file is as long as episode_ids {sorted([eids[0], k[1]])} together ({valid_eps[(sid, eids[0])][1]} and {valid_eps[k][1]}): if it holds both, submit both."
+    return ""
+
+
+def _doubtful(match, arr_hint):
+    """A special or film the rules placed against their own warning (its length doesn't fit): the AI looks at it as well. In the library
+    exam it corrected three of the seven such matches that were wrong, and none of the right ones. -> bool"""
+    if not match or match.get("meta_flag") != "wrong_metadata" or not match.get("episode_ids") or int(match.get("confidence") or 0) > 90 or not arr_hint:
+        return False
+    eps = arr_hint.get("episodes") or []
+    return arr_hint.get("arr") == "radarr" or bool(eps and int(eps[0].get("season") or 0) == 0)
+
+
+def _second_opinion(rules, ai):
+    """rules: the doubtful match, ai: what the AI found alone. Another answer the AI is sure of and has no warning about wins, and waits
+    for you with both named; anything else leaves the rules' match as it was. -> match"""
+    new = sorted(int(x) for x in ai.get("episode_ids") or [])
+    if not new or new == sorted(int(x) for x in rules["episode_ids"]) or int(ai.get("confidence") or 0) < 95 or ai.get("meta_flag") == "wrong_metadata":
+        return rules
+    return dict(ai, reason=f"{ai.get('reason') or ''} [WARN: the rules had {rules.get('series_name')} | {rules.get('episode_label')}, whose length doesn't fit]")
+
+
 def _ep_line(e):
     """An episode as the AI reads it. The length is what tells a special from its 2-minute promos."""
     d = e.get("duration_min")
@@ -1101,6 +1134,13 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         return max(title_overlap(want, sname) or 0, title_overlap(want, ep_t) or 0, title_overlap(want, valid_series.get(sid_) or "") or 0) >= 0.6
     file_ep_title = file_episode_title(filename)
     title_warned = set()
+    date_warned = set()
+
+    def _day_is_off(sid_, eid_):
+        """TVDB's day for a special can be plain wrong (Aquarion's film 'The Wings of Glory' two months late, Gundam-san's shorts two years):
+        an answer that fits the file's length closely and is given again after the warning is kept, for you to approve. -> bool"""
+        d, ln = float(mi.get("duration_min") or 0), float(ep_len.get((sid_, eid_)) or 0)
+        return bool(arr_is_special and (sid_, eid_) in date_warned and d and ln and abs(d - ln) <= max(0.6, 0.05 * ln))
 
     def _known_series(sid_):
         """The AI may name a series a tool told it about without listing its episodes ('episode 6 of series 3648', in its last turn):
@@ -1316,7 +1356,8 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                     elif p_sid is not None and p_eids and (int(p_sid), p_eids[0]) in valid_eps and arr_dt_guard:
                         cand_ep_dt = parser.parse_date(valid_eps[(int(p_sid), p_eids[0])][2])
                         if (cand_ep_dt and cand_ep_dt <= today and abs((cand_ep_dt - arr_dt_guard).days) > 60
-                                and not _titled_special(int(p_sid), p_eids[0])):
+                                and not _titled_special(int(p_sid), p_eids[0]) and not _day_is_off(int(p_sid), p_eids[0])):
+                            date_warned.add((int(p_sid), p_eids[0]))
                             reject_msg = f"REJECTED: That past episode aired {cand_ep_dt}, >60 days from Arr air_date {arr_dt_guard}."
                     elif (file_ep_title and p_sid is not None and p_eids and (int(p_sid), p_eids[0]) in valid_eps
                           and (int(p_sid), p_eids[0]) not in title_warned
@@ -1338,7 +1379,8 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
                         reject_msg = (f"REJECTED (length check): {_wrong_length(int(p_sid), p_eids)}. "
                                       + ("Known episodes of this file's length: " + "; ".join(f"series {k[0]} episode_id {k[1]} ({valid_eps[k][0]}: {valid_eps[k][1]}, {float(ep_len[k]):.0f}min)" for k in fits[:5]) + "."
                                          if fits else "None of the episodes seen so far has this file's length: look at the related series or the specials (list_series_episodes with ep_type='Special').")
-                                      + " A file that holds several episodes needs all their episode_ids. If you have verified it anyway, submit again.")
+                                      + " A file that holds several episodes needs all their episode_ids."
+                                      + _pair_hint(int(p_sid), p_eids, valid_eps, ep_len, mi) + " If you have verified it anyway, submit again.")
                     elif p_aid is not None and int(p_aid) in valid_anidb and parser.title_year_conflicts(valid_anidb[int(p_aid)], arr_dt_guard):
                         reject_msg = f"REJECTED: '{valid_anidb[int(p_aid)]}' has a year conflicting with Arr air_date {arr_dt_guard}!"
                     if reject_msg:
@@ -1471,7 +1513,11 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
     if proposal.get("matched") and sid is not None and eids and all((int(sid), eid) in valid_eps for eid in eids):
         sid = int(sid)
         ep_dt = parser.parse_date(valid_eps[(sid, eids[0])][2])
-        if arr_dt_guard and ep_dt and ep_dt <= today and abs((ep_dt - arr_dt_guard).days) > 60 and not _titled_special(sid, eids[0]):
+        if arr_dt_guard and ep_dt and ep_dt <= today and abs((ep_dt - arr_dt_guard).days) > 60 and not _titled_special(sid, eids[0]) and _day_is_off(sid, eids[0]):
+            mflag_out = "wrong_metadata"
+            proposal["confidence"] = min(80, int(proposal.get("confidence") or 0))
+            proposal["reason"] = str(proposal.get("reason") or "") + f" [WARN: Sonarr's day {arr_dt_guard}, AniDB's {ep_dt}; the length fits]"
+        elif arr_dt_guard and ep_dt and ep_dt <= today and abs((ep_dt - arr_dt_guard).days) > 60 and not _titled_special(sid, eids[0]):
             return {**empty, "meta_flag": "wrong_metadata", "confidence": 10, "reason": f"Blocked wrong-season hallucination: proposed local ep aired {ep_dt} vs Arr air_date {arr_dt_guard}"}, imported_any
         if not mflag_out and ((ep_dt and (ep_dt - today).days > 1) or (arr_dt_chk and (arr_dt_chk - today).days > 1) or (ep_dt and arr_dt_chk and (ep_dt - arr_dt_chk).days > 7)):
             mflag_out = "early_release"
@@ -1945,7 +1991,7 @@ def run_scan(force_rescan_pending=False):
         total = len(to_process)
         det_count, ai_count, auto_linked = 0, 0, 0
         if total > 0:
-            unmatched, used_eids_batch, pass1_imported = [], set(), False
+            unmatched, used_eids_batch, pass1_imported, doubts = [], set(), False, {}
             for idx, (fid, rel_path, filename) in enumerate(to_process, 1):
                 config.set_state(stage="scan_det", cur=idx, total=total, sub=filename[:70], progress=f"[Pass 1/2 Deterministic {idx}/{total}] {filename[:55]}")
                 t0 = time.time()
@@ -1962,6 +2008,8 @@ def run_scan(force_rescan_pending=False):
                     match = try_path_match(rel_path, filename, path_ids, mapping_idx, cache=cache)
                 if did_import:
                     pass1_imported = True
+                if _doubtful(match, arr_hint):
+                    doubts[fid], match = match, None
                 if match is not None:
                     det_count += 1
                     match = _apply_undo_memory(fid, match)
@@ -1982,6 +2030,8 @@ def run_scan(force_rescan_pending=False):
                     t0 = time.time()
                     candidates, id_verified, global_unadded, anilist_hits = gather_candidates(rel_path, filename, arr_hint, path_ids, mapping_idx, cache=cache)
                     match, _ = try_deterministic_match(arr_hint, id_verified, filename, mapping_idx, global_unadded, mi=mi, cache=cache)
+                    if _doubtful(match, arr_hint):
+                        doubts[fid], match = match, None
                     if match is not None:
                         det_count += 1
                         match = _apply_undo_memory(fid, match)
@@ -2043,6 +2093,8 @@ def run_scan(force_rescan_pending=False):
                             time.sleep(60)
                         match = {"series_id": None, "series_name": None, "episode_ids": [], "anidb_id": None, "range_start": None, "range_end": None, "episode_label": None, "confidence": 0, "source": "AI Agent", "meta_flag": "", "reason": f"Agent error: {ex}"[:1000]}
 
+                if fid in doubts and match is not doubts[fid]:
+                    match = _second_opinion(doubts[fid], match)
                 match = _apply_undo_memory(fid, match)
                 match["_file"] = filename
                 row_status, row_source, did_auto = _maybe_auto_approve(fid, match, auto_tier1, used_eids_batch, cache)

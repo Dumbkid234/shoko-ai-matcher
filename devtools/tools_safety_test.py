@@ -1039,6 +1039,17 @@ _lk = {12: [dict(_la[2], all=_la)], 15: [dict(_la[3], all=_la)], 18: [dict(_la[1
 check("a scramble without days", sorted((a["episodeNumber"], b["episodeNumber"]) for _, a, b, _ in shifted.plan_series(_le, {n: {"id": n} for n in (12, 15, 18)}, _lk)), [(2, 5), (5, 8), (8, 3)])
 check("asked again after the import", [bool(audit._names_another_anime(r, {"title": "Hunter x Hunter", "year": 1999}, {"seasonNumber": 1, "episodeNumber": 1, "absoluteEpisodeNumber": 1, "title": "A Boy", "airDate": "1999-10-16"}))
       for r in ("[Koten_Gars] Hunter x Hunter -The Movie 1- Phantom Rouge [1080p]", "[Judas] Hunter x Hunter (1999) - S01E01 [DVD]")], [True, False])
+_ru = {"series_name": "Squid Girl", "episode_label": "Episode 1 - Music Video", "episode_ids": [1], "confidence": 80, "meta_flag": "wrong_metadata"}
+_sp0 = {"arr": "sonarr", "episodes": [{"season": 0, "episode": 6}]}
+check("a doubtful special gets a second look", [_en._doubtful(_ru, _sp0), _en._doubtful(_ru, {"arr": "sonarr", "episodes": [{"season": 1, "episode": 6}]}), _en._doubtful(dict(_ru, meta_flag="", confidence=99), _sp0), _en._doubtful(_ru, {"arr": "radarr"})], [True, False, False, True])
+_so = lambda e, c, f="": _en._second_opinion(_ru, {"episode_ids": e, "confidence": c, "meta_flag": f, "reason": "x"})["episode_ids"]
+check("who wins the second look", [_so([2], 100), _so([2], 60), _so([2], 100, "wrong_metadata"), _so([], 0), _so([1], 100)], [[2], [1], [1], [1], [1]])
+check("and it waits for you", _en._sure_ai_match(0, dict(_en._second_opinion(_ru, {"episode_ids": [2], "confidence": 100, "reason": "x", "source": "AI Agent"}), _file="a - S00E06.mkv")), False)
+_pv = {(5, 1): ("T", "Special 1 - No Way", "", "No Way", False), (5, 2): ("T", "Special 2 - You Mustn't", "", "You Mustn't", False), (5, 3): ("T", "Episode 2 - x", "", "x", False)}
+check("two shorts in one file", [bool(_en._pair_hint(5, [1], _pv, {(5, 1): 12.0, (5, 2): 12.0, (5, 3): 12.0}, {"duration_min": d})) for d in (23.9, 12.1, 40)], [True, False, False])
+_mh = [dict(_lt(27, "The Black Dance / The Last Supper", "2010-01-27"), type="Special"), dict(_lt(28, "Mai Hime vs. Mai Otome", "2010-01-27"), type="Special")]
+_me = [{"id": n, "seasonNumber": 0, "episodeNumber": n, "title": t, "airDate": "2010-01-27", "episodeFileId": n} for n, t in ((27, "The Black Dance / The Last Supper"), (28, "Mai Hime vs. Mai Otome"))]
+check("specials under each other's names", sorted((a["episodeNumber"], b["episodeNumber"]) for _, a, b, _ in shifted.plan_series(_me, {27: {}, 28: {}}, {27: [dict(_mh[1], all=_mh)], 28: [dict(_mh[0], all=_mh)]})), [(27, 28), (28, 27)])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
