@@ -1150,6 +1150,7 @@ def _names_another_anime(rel, s, ep):
     if not ep.get("seasonNumber"):
         return ""
     try:
+        rel = hunter_original_title(rel)     # the Hunter files a push under the show's name; the release's own name tells
         sev, why = evaluate_grab_rules("sonarr", rel, s.get("title") or "", target_year=s.get("year"), already_out=True,
                                        target_ids={"tvdb_id": s.get("tvdbId"), "alt_titles": [a.get("title") for a in s.get("alternateTitles") or []]},
                                        episodes=[{"season": ep.get("seasonNumber"), "episode": ep.get("episodeNumber"), "absolute": ep.get("absoluteEpisodeNumber"),
