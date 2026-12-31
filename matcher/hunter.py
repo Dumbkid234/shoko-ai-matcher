@@ -1514,7 +1514,7 @@ def _title_of_its_own(n):
 
 def _season_entry(ser, sn, known):
     """No mapping list knows Getter Robo's seasons 2 to 4: AniDB has 'Getter Robo G' (39 episodes from May 15, 1975) as an
-    anime of its own. The one TV entry with the show's name, as many episodes as the season and the same first day (a week
+    anime of its own (and 'Tenchi Muyou! GXP: Paradise Shidou-hen', an OVA of 6, is GXP's season 2). The one entry with the show's name, as many episodes as the season and the same first day (a week
     either way). -> AniDB id or None"""
     eps = [e for e in config.ttl_cached(f"sonarr_eps:{int(ser['id'])}", 600, lambda: http_pool.arr_req(
         "sonarr", "GET", f"/api/v3/episode?seriesId={int(ser['id'])}", timeout=60) or []) if int(e.get("seasonNumber") or 0) == sn]
@@ -1524,7 +1524,7 @@ def _season_entry(ser, sn, known):
     from . import animedb
     day, out = lambda d: calendar.timegm(time.strptime(d[:10], "%Y-%m-%d")) / _DAY, set()
     for x in animedb.longer_titles(_re.sub(r"\s*\(\d{4}\)\s*$", "", ser.get("title") or "")):
-        if x.get("type") == "TV" and x.get("anidb_id") and int(x["anidb_id"]) not in known and int(x.get("episodes") or 0) == len(eps) and abs(int(x.get("year") or 0) - int(first[:4])) <= 1:
+        if x.get("type") in ("TV", "OVA", "ONA") and x.get("anidb_id") and int(x["anidb_id"]) not in known and int(x.get("episodes") or 0) == len(eps) and abs(int(x.get("year") or 0) - int(first[:4])) <= 1:
             air = (http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{int(x['anidb_id'])}", timeout=15) or {}).get("AirDate")
             if air and abs(day(air) - day(first)) <= 7:
                 out.add(int(x["anidb_id"]))
