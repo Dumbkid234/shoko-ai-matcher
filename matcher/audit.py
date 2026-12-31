@@ -1134,7 +1134,7 @@ def _names_another_anime(rel, s, ep):
                                                   "title": ep.get("title"), "air_date": ep.get("airDate")}])
     except Exception:
         return ""
-    return why if sev == "blatant" and str(why).startswith("Release is named for another anime") else ""
+    return why if sev == "blatant" and any(x in str(why) for x in ("Release is named for another anime", "The release is a film by its own name", "The release is part ")) else ""
 
 
 def remove_other_programs(days=4):
