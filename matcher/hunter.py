@@ -4272,6 +4272,14 @@ def _file_numbers(name):
     return jp or {int(m.group(1)) for m in _RE_FILE_EPNUM.finditer(name)}
 
 
+def _without_bonus(vids, eps):
+    """'Tenchi in Tokyo' had all 26 episodes and ten small extras Sonarr couldn't read ('SP4', '[CM]', '[ON AIR Materials]'), and
+    for those nothing went in. When the files that were read hold every episode it was grabbed for, once each, the unread ones hold
+    none of them. -> [file]"""
+    read = [int(e["id"]) for v in vids for e in v.get("episodes") or [] if e.get("id")]
+    return [v for v in vids if v.get("episodes")] if eps and set(eps) <= set(read) and len(read) == len(set(read)) else vids
+
+
 def _number_unread_files(vids, eps):
     """A sequel's pack named by its own title ('Space Battleship Yamato 2205 E05') was grabbed for one season of the
     show TVDB files it under (Star Blazers 2199 S3), and Sonarr can't read the files ('Invalid season or episode').
@@ -4637,7 +4645,7 @@ def import_blocked_regular():
             vids = _number_by_title(vids, int(r0["seriesId"]), eps)
             _number_unread_files(vids, eps)
             _number_some_unread(vids, eps)
-        vids = _drop_extra_copies(vids)
+        vids = _without_bonus(_drop_extra_copies(vids), eps)
         plan, used, ok = [], set(), bool(vids)
         for v in vids:
             ids = {int(e["id"]) for e in v.get("episodes") or [] if e.get("id")}
