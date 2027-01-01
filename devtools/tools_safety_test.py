@@ -1116,6 +1116,8 @@ _nl = [{"tvdbId": 1, "title": "Magical Girl Lyrical Nanoha", "year": 2004, "alte
        {"tvdbId": 2, "title": "Magical Girl Lyrical NANOHA EXCEEDS Gun Blaze Vengeance", "year": 2026, "seasons": []}]
 check("short for another show", [bool(audit._other_by_its_name(t, [{"season": 1, "episode": 10, "title": "Oaths"}], {"tvdb_id": 1}, _nl, [])) for t in ("[Lazyleido].Mahou.Shoujo.Lyrical.Nanoha.EXGV.-.10.[S01E10].-.[WEB.1080p.HEVC.E-AC3]",
       "[Kirika].Mahou.Shoujo.Lyrical.Nanoha.As.2005-S02E05.[BD.1080p.AV1]", "[X] Mahou Shoujo Lyrical Nanoha - 10 [BD]")], [True, False, False])
+check("a season tag and a number in the title", [hunter._covers(t, {"seasonNumber": sn, "episodeNumber": 2, "absoluteEpisodeNumber": 2}) for t, sn in (("[B00BA] My Little Sister Can't Be This Cute S2 (BD Remux 1080p x264 8-bit PCM) | Oreimo 2 | Ore no Imouto", 1),
+      ("[X] Show S1 (BD 1080p)", 1), ("[X] Show S01E02 (BD 1080p)", 1))], [False, True, True])
 check("an indexer's own S01", [hunter._own_title_season(t, {}) for t in ("[Henshin-Man] Star Blazers S01  - The Bolar Wars 1-25 (Complete)(Eng Dub)", "Star Blazers S01 1-26 (Eng Dub)", "Star.Blazers.S01E05.The.Bolar.Wars")], [3, None, None])
 hunter._season_titles = _st
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
