@@ -42,6 +42,12 @@ _RE_RES = re.compile(r"\b(2160p|1080p|720p|480p|4K)\b", re.I)
 _STOP_WORDS = {"the", "a", "an", "of", "to", "in", "on", "at", "for", "and", "or", "is", "are", "part", "ep"}
 
 
+def bracket_group(t):
+    """A group an indexer wrote without its brackets: 'AsukaRaws Seihantai na Kimi to Boku - 24' -> '[AsukaRaws] Seihantai ...'.
+    Read as part of the title, no list knew the show, and it was taken for 'Kimi to Boku'. -> name"""
+    return re.sub(r"^\s*([A-Za-z0-9]*[a-z0-9]-?(?:Raws|Subs|Fansubs?))[ ._-]+(?=[A-Za-z])", r"[\1] ", str(t or ""))
+
+
 def norm_title(s):
     return _RE_NON_ALNUM.sub(" ", (s or "").lower()).strip()
 

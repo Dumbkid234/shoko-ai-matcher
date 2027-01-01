@@ -375,7 +375,7 @@ def _season_years(target_ids, eps, others=False):
 def with_spaces(rel):
     """A fansub name an indexer wrote with dots, as it was: '[Erai-raws].Diamond.no.Ace-Act.II.Second.Season.Part.2-07.[1080p...'
     read as 'Diamond no Ace-Act II Second Season Part', so the guard let through what it refused with spaces. -> name"""
-    t = str(rel or "")
+    t = parser.bracket_group(rel)
     if not re.match(r"\[[^\]]+\]\.\S+$", t.split("  (released as")[0]) or t.count(".") < 3:
         return t
     out = "".join(x if x.startswith("[") else re.sub(r"-(\d{1,4}(?:v\d)?)(?=[\s.]|$)", r" - \1", x).replace(".", " ") for x in re.split(r"(\[[^\]]*\])", t))
