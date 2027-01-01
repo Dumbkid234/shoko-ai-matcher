@@ -1148,6 +1148,8 @@ def _special_wanted(e, today, show=None):
         # an OVA of its own counts at any length (Railgun's 6-minute 'All the Important Things I Learned in a
         # Bathhouse' is AniDB's OVA 'Daiji na Koto wa Zenbu Sentou ni Osowatta'); otherwise the specials judge's
         # verdict decides, at any length: Soul Eater's 51 'Late Show' rebroadcasts run 25 minutes
+        if kind == "maybe" and _judged(e) == "skip":
+            return False   # 'Sword Art Offline: Extra Edition', whatever AniDB files it under
         if _real_short_ova(e, show):
             return True
         if _RE_BUNDLED.search(str(e.get("overview") or "")) and rt >= 5 and not _overview_hint(e):
@@ -1165,9 +1167,9 @@ def _special_wanted(e, today, show=None):
 
 def _never_wanted(e, show):
     """Live action, or an extra by its description (cast interviews, staff talks, promotion). -> bool"""
-    if _judged(e) == "skip" and (_overview_hint(e) or _judged_by_now(e)):
+    if _judged(e) == "skip" and (_overview_hint(e) or (_judged_by_now(e) and int(e.get("runtime") or 0) < 20)):
         return True
-    if _extra_kind(e, show) == "sure" or (0 < int(e.get("runtime") or 0) < 5 and not _real_short_ova(e, show)):
+    if _extra_kind(e, show) == "sure" or (0 < int(e.get("runtime") or 0) < min(5, 0.6 * float(show.get("runtime") or 25)) and not _real_short_ova(e, show)):
         return True   # 'Clean Opening', 'Promo 1', 'Mini Anime #9': on since the show was added with everything monitored
     return (int(e.get("runtime") or 0) >= 40 or bool(_re.match(r"\W*live[- ]action", str(e.get("overview") or ""), _re.I))) and _live_action(e, show)
 
@@ -1297,7 +1299,7 @@ def judge_short_specials(show, cands):  # any length
               "animated), cast or voice-actor shows, staff talks, production diaries, making-of or storyboard comparisons, "
               "rebroadcast or 'late show' versions of TV episodes, live-action films or dramas, promotional introductions "
               "('What's <series>', pre-broadcast specials with the cast), concerts and stage events (filmed people), voice dramas, character "
-              "introductions, and gag shorts (a numbered run of short comedy/chibi bonus clips named alike, or a chibi spin-off in short parts).\n"
+              "introductions, mock talk shows by the characters ('Sword Art Offline'), demonstration films (an 'Air Show' of the series' machines), and gag shorts (a numbered run of short comedy/chibi bonus clips named alike, or a chibi spin-off in short parts).\n"
               "KEEP everything else: OVAs, OADs, ONAs, story specials, extra episodes, bonus episodes with a story, "
               "crossovers, prologues, epilogues, and also recaps, digests, compilation films and re-edits (they count as "
               "part of the series) - even when short.\n"
