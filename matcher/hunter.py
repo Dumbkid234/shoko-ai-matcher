@@ -1675,6 +1675,9 @@ def _own_title_season(t, ser):
     # the longest title counts, and a word that makes it the next anime ends it: 'Greed Island Final' (season 4) was
     # taken for 'Greed Island' (season 3)
     fits = [name for name in names if n == name or (n.startswith(name + " ") and n[len(name) + 1:].split()[0] not in _SEQUEL_WORDS)]
+    if not fits and not str(t or "").lstrip().startswith("[") and " " in n:   # a group without brackets: 'Lulu My Teen Romantic Comedy SNAFU TOO! - 01'
+        n = n.split(" ", 1)[1]
+        fits = [name for name in names if len(name.split()) >= 3 and n.startswith(name + " ") and n[len(name) + 1:].split()[0] not in _SEQUEL_WORDS]
     top = max(map(len, fits), default=0)
     hit = {names[x] for x in fits if len(x) == top}
     own, num = next(iter(hit)) if len(hit) == 1 else None, _own_title_number(t)

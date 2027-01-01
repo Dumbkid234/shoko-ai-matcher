@@ -1104,6 +1104,14 @@ _rl = [{"tvdbId": 1, "title": "Ranma ½", "year": 1989, "lastAired": "1992-09-25
        {"tvdbId": 3, "title": "Those Obnoxious Aliens", "year": 1981, "lastAired": "1986-03-19", "alternateTitles": [{"title": "Urusei Yatsura"}]}, {"tvdbId": 4, "title": "Urusei Yatsura (2022)", "year": 2022, "lastAired": "2024-06-20"}]
 check("the remake is meant", [audit._remake_meant(t, y, i, _rl) for t, y, i in (("[REMUX AV1 (WD)] [HE-AAC] Ranma ½ S02 (2025) NF [1080p]", 2025, 1), ("[EMBER] Urusei Yatsura (2024) S02E17 [1080p]", 2024, 3), ("Urusei.Yatsura.1981.S03E31.BluRay", 1981, 3),
       ("[EMBER] Urusei Yatsura (2024) S02E17 [1080p]", 2024, 4), ("meow - Ranma ½ (1989) - S07E07 Kiss", 1989, 1), ("Other Show (2025) S02", 2025, 1))], [2024, 2022, None, None, None, None])
+_ul = [{"tvdbId": 1, "title": "Those Obnoxious Aliens", "year": 1981, "alternateTitles": [{"title": "Urusei Yatsura"}], "seasons": [{"seasonNumber": 2, "statistics": {"totalEpisodeCount": 52}}]},
+       {"tvdbId": 2, "title": "Urusei Yatsura (2022)", "year": 2022, "seasons": [{"seasonNumber": 2, "statistics": {"totalEpisodeCount": 23}}]}]
+_ue = [{"seasonNumber": 1, "episodeNumber": 10, "title": "Pitter-Patter Christmas Eve"}, {"seasonNumber": 1, "episodeNumber": 20, "title": "Sleeping in Class on a Wonderful Spring Day / Peach Blossom Poetry Contest"}]
+_ob = lambda t, sn, n, title: audit._other_by_its_name(t, [{"season": sn, "episode": n, "title": title}], {"tvdb_id": 1}, _ul, _ue)[:34]
+check("a name that gives it away", [_ob("[New-raws] Urusei Yatsura S2E01-23 [1080p] [ENG].mkv", 2, 15, "Bottled Letter"), _ob("[X] Urusei Yatsura S2 (01-52) [1080p]", 2, 15, "Bottled Letter"),
+      _ob("Urusei.Yatsura.S01E20.Pitter-Patter.Christmas.Eve.Part.2.EAC3.2.0.1080p.BluRay.x265-IVY", 1, 20, _ue[1]["title"]), _ob("Urusei.Yatsura.S01E10.Pitter-Patter.Christmas.Eve.1080p.BluRay.x265-IVY", 1, 10, _ue[0]["title"]),
+      _ob("Urusei.Yatsura.S01E20.Peach.Blossom.Poetry.Contest.1080p", 1, 20, _ue[1]["title"])],  
+      ["The release is the show of the sam", "", "The release's name has the title o", "", ""])
 check("an indexer's own S01", [hunter._own_title_season(t, {}) for t in ("[Henshin-Man] Star Blazers S01  - The Bolar Wars 1-25 (Complete)(Eng Dub)", "Star Blazers S01 1-26 (Eng Dub)", "Star.Blazers.S01E05.The.Bolar.Wars")], [3, None, None])
 hunter._season_titles = _st
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])

@@ -337,6 +337,79 @@ def _season_it_says(rel, eps, parsed, target_ids):
     return ""
 
 
+def _regular_episodes(target_ids):
+    """Every regular episode of the show, as Sonarr has them. -> [episode]"""
+    ser = next((x for x in clients.sonarr_series_list() if int(x.get("tvdbId") or 0) == int((target_ids or {}).get("tvdb_id") or -1)), None)
+    if not ser or not ser.get("id"):
+        return []
+    return [e for e in config.ttl_cached(f"sonarr_eps:{int(ser['id'])}", 600, lambda: http_pool.arr_req(
+        "sonarr", "GET", f"/api/v3/episode?seriesId={int(ser['id'])}", timeout=60) or []) if int(e.get("seasonNumber") or 0) > 0]
+
+
+def _names_of(s):
+    """Every name of a Sonarr series, without a year. -> {normalised}"""
+    out = {parser.norm_title(re.sub(r"\s*\(\d{4}\).*$", "", t or "")) for t in [s.get("title")] + [a.get("title") for a in s.get("alternateTitles") or []]}
+    return {n for n in out if len(n) >= 4 and re.search("[a-z]{3}", n)}
+
+
+def _other_by_its_name(rel, eps, target_ids, library, all_eps):
+    """Three ways a name gives away that it isn't this episode, when number and show seem right:
+    - a pack as long as the remake's season: '[New-raws] Urusei Yatsura S2E01-23' (1981's season 2 has 52, the remake's 23);
+    - it goes on into another anime's title: 'Hokuto.no.Ken-Legends.of.the.Dark.King-S01E12';
+    - it carries the title of another episode: 'Urusei.Yatsura.S01E20.Pitter-Patter.Christmas.Eve.Part.2' is S01E10.
+    -> reason or ''"""
+    mine = next((s for s in library if int(s.get("tvdbId") or 0) == int((target_ids or {}).get("tvdb_id") or -1)), None)
+    sns = {int(e.get("season") or 0) for e in eps}
+    if not mine or len(sns) != 1 or 0 in sns:
+        return ""
+    sn = sns.pop()
+    flat = re.sub(r"^\s*\[[^\]]*\][\s.]*", "", parser.bracket_group(rel))
+    if " " not in flat.strip() or flat.count(".") > 4:
+        flat = re.sub(r"(?<=\w)-(?=\w)", " - ", re.sub(r"[._]", " ", flat))
+    size = lambda s: next((int((x.get("statistics") or {}).get("totalEpisodeCount") or 0) for x in s.get("seasons") or [] if int(x.get("seasonNumber") or 0) == sn), 0)
+    names = _names_of(mine)
+    m = re.search(r"\bS0*(\d{1,2})\s?E?\(?0*1\s?[-~]\s?E?0*(\d{1,3})\b", flat, re.I)
+    if m and int(m[1]) == sn and size(mine) and int(m[2]) < size(mine):
+        for s in library:
+            if s is not mine and names & _names_of(s) and size(s) == int(m[2]):
+                return f"The release is the show of the same name from {s.get('year')}: its season {sn} has {m[2]} episodes, this one's {size(mine)}"
+    m = re.search(r"\s-?\s*S\d{1,2}(?:\s?E(\d{1,4}))?\b", flat, re.I)
+    if not m:
+        return ""
+    head = parser.norm_title(flat[:m.start()])
+    own = max((n for n in names if head.startswith(n + " ")), key=len, default="")
+    rest = head[len(own):].strip() if own and head not in names else ""
+    if len(rest.split()) >= 3 and len(rest) >= 12:
+        from . import animedb
+        ours = {int(x["anidb_id"]) for n in [mine.get("title")] + [a.get("title") for a in mine.get("alternateTitles") or []] for x in animedb.lookup_title(n or "") if x.get("anidb_id")}
+        seasons = set(hunter_entries(mine))
+        for x in animedb.lookup_title(rest) + animedb.longer_titles(rest):
+            if x.get("anidb_id") and int(x["anidb_id"]) not in ours | seasons:
+                return f"Release is named for another anime: '{x['title']}' ({x.get('year')}), not {mine.get('title')}"
+    if m[1] and len(eps) == 1 and int(m[1]) == int(eps[0].get("episode") or 0):
+        tail = parser.norm_title(re.split(r"\b(?:\d{3,4}p|WEB|BluRay|BD|DVD|HDTV|REPACK)\b|[\[(]", flat[m.end():])[0])
+        parts = lambda t: {p for p in (parser.norm_title(x) for x in [t or ""] + re.split(r"\s/\s", t or "")) if len(p) >= 12 and len(p.split()) >= 2}
+        here = parts(eps[0].get("title"))
+        if len(tail) >= 12 and here and not any(w in tail for w in {y for p in here for y in p.split() if len(y) >= 5}):
+            hit = [e for e in all_eps if any(tail == p or tail.startswith(p + " ") for p in parts(e.get("title")))]
+            if len(hit) == 1 and (int(hit[0]["seasonNumber"]), int(hit[0]["episodeNumber"])) != (sn, int(m[1])):
+                return f"The release's name has the title of S{int(hit[0]['seasonNumber']):02d}E{int(hit[0]['episodeNumber']):02d}, '{hit[0]['title']}'"
+    return ""
+
+
+def hunter_entries(ser):
+    """The AniDB ids this show's seasons are. -> {anidb id}"""
+    out = set()
+    try:
+        mappings.MAPPINGS.refresh_if_needed()
+        for x in ser.get("seasons") or []:
+            for h in mappings.MAPPINGS.resolve_episode(tvdb_id=ser.get("tvdbId"), season=int(x.get("seasonNumber") or 0), episode=1, media_type="show") or []:
+                out.add(int(h[0]))
+    except Exception:
+        pass
+    return out
+
+
 def _named_just_so(name, shows):
     """The release carries the show's name and nothing else: 'Jormungand Perfect Order - 03' counts from its own 1, and that
     name is among the show's other titles. -> bool"""
@@ -566,7 +639,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
 
     if arr_type == "sonarr" and eps:
         try:
-            says = _season_it_says(rel, eps, parsed, target_ids)
+            says = _season_it_says(rel, eps, parsed, target_ids) or _other_by_its_name(rel, eps, target_ids, clients.sonarr_series_list(), _regular_episodes(target_ids))
             if says:
                 blatant.append(says)
         except Exception as sx:
@@ -1069,9 +1142,6 @@ def _remake_meant(rel, rel_yr, tvdb, library):
     mine = next((s for s in library if tvdb and int(s.get("tvdbId") or 0) == int(tvdb)), None)
     if not mine or not rel_yr:
         return None
-    def names(s):
-        out = {parser.norm_title(re.sub(r"\s*\(\d{4}\).*$", "", t or "")) for t in [s.get("title")] + [a.get("title") for a in s.get("alternateTitles") or []]}
-        return {n for n in out if len(n) >= 4 and re.search("[a-z]{3}", n)}
     def ran(s):
         first = int(s.get("year") or 0)
         return first, max([first] + [int(str(s.get(k))[:4]) for k in ("lastAired", "previousAiring") if str(s.get(k) or "")[:4].isdigit()])
@@ -1079,10 +1149,10 @@ def _remake_meant(rel, rel_yr, tvdb, library):
     if not a or a - 1 <= int(rel_yr) <= b + 1:
         return None
     before = re.sub(r"\s+s\d{1,2}(?:\s?e\d+)?$", "", parser.norm_title(re.sub(r"[._]", " ", rel)).split(str(rel_yr))[0].strip())
-    own = {n for n in names(mine) if before == n or before.endswith(" " + n)}
+    own = {n for n in _names_of(mine) if before == n or before.endswith(" " + n)}
     for s in library:
         y, z = ran(s)
-        if s is not mine and own & names(s) and y and y <= int(rel_yr) <= z:
+        if s is not mine and own & _names_of(s) and y and y <= int(rel_yr) <= z:
             return y
     return None
 
