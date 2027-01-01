@@ -375,7 +375,7 @@ def _season_years(target_ids, eps, others=False):
 def with_spaces(rel):
     """A fansub name an indexer wrote with dots, as it was: '[Erai-raws].Diamond.no.Ace-Act.II.Second.Season.Part.2-07.[1080p...'
     read as 'Diamond no Ace-Act II Second Season Part', so the guard let through what it refused with spaces. -> name"""
-    t = str(rel or "")
+    t = parser.bracket_group(rel)
     if not re.match(r"\[[^\]]+\]\.\S+$", t.split("  (released as")[0]) or t.count(".") < 3:
         return t
     out = "".join(x if x.startswith("[") else re.sub(r"-(\d{1,4}(?:v\d)?)(?=[\s.]|$)", r" - \1", x).replace(".", " ") for x in re.split(r"(\[[^\]]*\])", t))
@@ -473,7 +473,8 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                         if int(e.get("seasonNumber") or 0) in sns and str(e.get("airDate") or "")[:4].isdigit()}
             n_rel = parsed.get("episode") if parsed.get("season") is None else None
             if hits and n_rel:
-                hits = [h for h in hits if not h.get("episodes") or int(h["episodes"]) >= int(n_rel)]   # 'Grappler Baki - Episode 25' is not the OVA of 1994
+                hits = [h for h in hits if not h.get("episodes") or int(h["episodes"]) >= int(n_rel) or (h.get("type") == "TV" and int(n_rel) <= 3 * int(h["episodes"]))]
+                # 'Grappler Baki - Episode 25' is not the OVA of 1994; a TV show counts on into its next season
             if hits and len(nt) >= 8 and any(abs(len(a) - len(b)) <= 1 and (a.startswith(b) or b.startswith(a)) for a in [nt.replace(" ", "")]
                                              for b in [re.sub(r"\W", "", parser.norm_title(target_title or ""))]):
                 hits = []       # 'Anime-Gatari' for Anime-Gataris

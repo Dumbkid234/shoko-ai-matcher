@@ -2570,7 +2570,7 @@ def _other_anime(rel_title, ser, season=None):
         return False
     def ids(name):
         return {int(x["anidb_id"]) for x in animedb.lookup_title(name) if x.get("anidb_id")}
-    t = _re.sub(r"^\s*\[[^\]]*\]\s*", "", rel_title or "")
+    t = _re.sub(r"^\s*\[[^\]]*\]\s*", "", parser.bracket_group(rel_title))
     t = _re.split(r"\s+(?:S\d{1,2}\b|\(|\[|-\s*\d)", t)[0]
     rel_ids = set()
     for seg in t.split(" / "):
