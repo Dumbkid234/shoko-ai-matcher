@@ -16,6 +16,7 @@ _RE_SE_ABS = re.compile(r"S\d{1,2}E\d{1,4}\s+[-–]\s+(\d{1,4})\b", re.I)
 _RE_EP_WORD = re.compile(r"(?:^|[\s._-])(?:ep(?:isode)?\.?|#)\s*(\d{1,4})(?:v(\d))?(?:[\s._\-\[\(]|$)", re.I)
 _RE_DASH_EP = re.compile(r"[\s._]+[-–][\s._]+(\d{1,4})(?:\.5)?(?:v(\d))?(?:[\s._\-\[\(]|$)", re.I)
 _RE_EP_RANGE = re.compile(r"S(\d{1,2})E(\d{1,4})\s*[-–]\s*E?(\d{1,4})|(?:^|[\s._\-\(\[])(\d{1,3})\s*[-–~]\s*(\d{1,3})(?:[\s._\-\)\]]|$)", re.I)
+_RE_SEASON_DASH = re.compile(r"(?<=[a-z!?][ ._])([2-9])-(0\d)(?:v(\d))?(?=[\s._\[(]|$)", re.I)   # 'Birdy.Decode.2-01': season 2, episode 1, never a range
 _RE_NOISE_NUM = re.compile(r"\b(19|20)\d{2}\b|1080p|720p|480p|2160p|4k|x264|x265|h\.?264|h\.?265|hevc|av1|(?:8|10|12)[ ._-]?bits?|ac3|eac3|aac|flac|opus|dts|truehd|(?<!\d)(?:5\.1|2\.0|7\.1)(?!\d)|\b\d{3,4}x\d{3,4}\b", re.I)
 _RE_BARE_EP = re.compile(r"(?:^|[\s._-])(\d{1,4})(?:v\d)?(?:[\s._\-\[\(]|$)")
 _RE_EP_TITLE = re.compile(r"S\d{1,2}E\d{1,4}(?:\s+[-–]\s+\d{1,4})?\s*[-–]\s*([^\[\(]+)", re.I)
@@ -174,11 +175,16 @@ def parse_anime_filename(filename):
             abs_ep = int(m_abs.group(1))
     else:
         m_alt = _RE_SE_ALT.search(stripped)
+        m_sd = None if m_alt or re.search(r"(?:\b(?:ep|eps|episodes?|vol|volumes?|parts?)|_ep)[ ._]*[2-9]-0\d", stripped, re.I) else _RE_SEASON_DASH.search(stripped)
         if m_alt:
             season = int(m_alt.group(1) or m_alt.group(2))
             ep = int(m_alt.group(3))
             ver = int(m_alt.group(4)) if m_alt.group(4) else None
             title_cut = stripped[:m_alt.start()]
+        elif m_sd:
+            season, ep = int(m_sd.group(1)), int(m_sd.group(2))
+            ver = int(m_sd.group(3)) if m_sd.group(3) else None
+            title_cut = stripped[:m_sd.start()]
         else:
             m_epw = _RE_EP_WORD.search(stripped)
             if m_epw:

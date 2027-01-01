@@ -762,7 +762,7 @@ _pae = [{"seasonNumber": s_, "episodeNumber": n} for s_ in (1, 2) for n in range
 _dp = lambda sn, *ts: [r["title"] for r in hunter._direct_packs([_pr(t) for t in ts], {"id": 0, "title": "Cute Executive Officer", "year": 2021}, sn, 13, _pae, _pt, set(), set(), 100)]
 check("packs by the Japanese name", [_dp(1, "[A] Youjo Shachou S01 [1080p]", "[A] Youjo Shachou - 05 [1080p]", "[A] Youjo Shachou 01-13 [1080p]", "[A] Youjo Shachou 01-06 [1080p]", "[A] Youjo Shachou R S01 [1080p]", "[Moozzi2] Youjo Shachou S01", "[A] Youjo Senki S01 [1080p]"),
       _dp(2, "[A] Youjo Shachou S01 [1080p]", "[A] Youjo Shachou R S01 [1080p]", "[A] Youjo Shachou R Season 1 [1080p]", "[A] Youjo Shachou [Batch]")],
-      [["[A] Youjo Shachou S01 [1080p]", "[A] Youjo Shachou 01-13 [1080p]"], ["[A] Youjo Shachou R Season 1 [1080p]"]])
+      [["[A] Youjo Shachou S01 [1080p]", "[A] Youjo Shachou 01-13 [1080p]"], ["[A] Youjo Shachou R S01 [1080p]", "[A] Youjo Shachou R Season 1 [1080p]"]])
 hunter._season_titles = _sst
 check("a film with a year before BRRip", hunter._names_other_work("46.00 2013-11-12 Much Ado About Nothing 2012 BRRip XvidHD 720p-NPW", _ado, "Brynhildr in the Darkness", {"much", "ado", "nothing"}), True)
 check("raws and Erai-raws", [bool(hunter._RE_RAWS.search(t)) for t in ("[Erai-raws] Youjo Shachou - 01", "[Lilith-Raws] X - 01", "[NanakoRaws].X.R.-.02", "[X] Luck of the Draw - 02", "X (raw) 03")], [False, True, True, False, True])
@@ -1084,6 +1084,13 @@ check("unread extras of a complete pack", [len(hunter._without_bonus(v, {1: {}, 
 check("a bigger second copy", [audit._better_copy(*x) for x in ((9, True, [(4, True)]), (9, False, [(4, True)]), (9, False, [(4, False)]), (4, True, [(4, False)]))], [True, False, True, False])
 _nf = lambda rel, show, e: audit.evaluate_grab_rules("sonarr", rel, show, target_year=1995, episodes=[{"season": 1, "episode": e, "absolute": e, "title": "Reunion", "air_date": "1995-11-24"}])[0]
 check("a number far from the episode", [_nf("[Exiled-Destiny]_El_Hazard_The_Wanderers_Ep15v2_(08B51631).mkv", "El Hazard: The Wanderers", 8), _nf("[X] El Hazard The Wanderers - 15 [480p].mkv", "El Hazard: The Wanderers", 15), _nf("[Lulu] Jormungand Perfect Order - 03 [BD Remux 1080p].mkv", "Jormungand", 15) == "blatant"], ["blatant", "", False])
+_sd = lambda t: (lambda p: (p["title"], p["season"], p["episode"]))(parser.parse_anime_filename(t))
+check("a season number glued to the episode", [_sd("Tetsuwan.Birdy.Decode.2-01.[DVDHD][Dual]")[1:], _sd("Tetsuwan.Birdy.Decode-12.[DVDHD][Dual]")[1:], _sd("[X] Show Episodes 2-05 [1080p]")[1] is None, _sd("[DB] Uchuu Kyoudai - 024 (x265)")[1:],
+      hunter._covers("Tetsuwan.Birdy.Decode.2-12.[DVDHD][Dual]", {"seasonNumber": 1, "episodeNumber": 5, "absoluteEpisodeNumber": 5}), hunter._covers("[X] Show 1-12 [1080p]", {"seasonNumber": 1, "episodeNumber": 5, "absoluteEpisodeNumber": 5})],
+      [(2, 1), (None, 12), True, (None, 24), False, True])
+_st = hunter._season_titles; hunter._season_titles = lambda ser: {"star blazers the bolar wars": 3}
+check("an indexer's own S01", [hunter._own_title_season(t, {}) for t in ("[Henshin-Man] Star Blazers S01  - The Bolar Wars 1-25 (Complete)(Eng Dub)", "Star Blazers S01 1-26 (Eng Dub)", "Star.Blazers.S01E05.The.Bolar.Wars")], [3, None, None])
+hunter._season_titles = _st
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])

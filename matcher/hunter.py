@@ -558,6 +558,8 @@ def _covers(rel_title, ep):
     s, e, a = ep.get("seasonNumber"), ep.get("episodeNumber"), ep.get("absoluteEpisodeNumber")
     if _RE_MULTI_SEASON.search(rel_title):
         return False   # multi-season batches: never guessed at
+    if _re.search(r"(?<!ep)(?<!eps)(?<!vol)(?<!episode)(?<!episodes)[ ._][2-9]-[1-9]\d(?=[\s._\[(]|$)", rel_title, _re.I) and not _re.search(r"\bS\d", rel_title):
+        return False   # 'Birdy.Decode.2-12': episode 12 of season 2 or episodes 2 to 12, nobody can tell
     rng = _episode_range(rel_title)
     if p["season"] is not None and p["episode"] is not None:
         end = p.get("ep_end") or p["episode"]
@@ -1626,8 +1628,10 @@ def _own_title_season(t, ser):
     if not names:
         return None
     flat = _re.sub(r"\[[^\]]*\]", " ", str(t or "")).replace("_", " ")
-    if _re.search(r"\bS\d{1,2}(?:E\d+)?\b", flat, _re.I):
+    if _re.search(r"\bS\d{1,2}E\d+\b", flat, _re.I):
         return None   # it gives a season number itself
+    # an indexer writes its own 'S01' into the name: 'Star Blazers S01  - The Bolar Wars 1-25' is season 3
+    flat = _re.sub(r"\bS\d{1,2}\b\s*(?:-\s)?", " ", flat, flags=_re.I)
     if _re.search(r"\bOVA\s+\d(?:\s+-\s+\d{2}\b|\s*$)", flat, _re.I):
         return None   # 'Hunter X Hunter OVA 2 - 08': the second OVA series, not the one called 'OVA'
     n = parser.norm_title(_re.sub(r"\([^)]*\)", " ", flat.replace(".", " ")))
