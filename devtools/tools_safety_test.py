@@ -1112,6 +1112,10 @@ check("a name that gives it away", [_ob("[New-raws] Urusei Yatsura S2E01-23 [108
       _ob("Urusei.Yatsura.S01E20.Pitter-Patter.Christmas.Eve.Part.2.EAC3.2.0.1080p.BluRay.x265-IVY", 1, 20, _ue[1]["title"]), _ob("Urusei.Yatsura.S01E10.Pitter-Patter.Christmas.Eve.1080p.BluRay.x265-IVY", 1, 10, _ue[0]["title"]),
       _ob("Urusei.Yatsura.S01E20.Peach.Blossom.Poetry.Contest.1080p", 1, 20, _ue[1]["title"])],  
       ["The release is the show of the sam", "", "The release's name has the title o", "", ""])
+_nl = [{"tvdbId": 1, "title": "Magical Girl Lyrical Nanoha", "year": 2004, "alternateTitles": [{"title": "Mahou Shoujo Lyrical Nanoha"}], "seasons": []},
+       {"tvdbId": 2, "title": "Magical Girl Lyrical NANOHA EXCEEDS Gun Blaze Vengeance", "year": 2026, "seasons": []}]
+check("short for another show", [bool(audit._other_by_its_name(t, [{"season": 1, "episode": 10, "title": "Oaths"}], {"tvdb_id": 1}, _nl, [])) for t in ("[Lazyleido].Mahou.Shoujo.Lyrical.Nanoha.EXGV.-.10.[S01E10].-.[WEB.1080p.HEVC.E-AC3]",
+      "[Kirika].Mahou.Shoujo.Lyrical.Nanoha.As.2005-S02E05.[BD.1080p.AV1]", "[X] Mahou Shoujo Lyrical Nanoha - 10 [BD]")], [True, False, False])
 check("an indexer's own S01", [hunter._own_title_season(t, {}) for t in ("[Henshin-Man] Star Blazers S01  - The Bolar Wars 1-25 (Complete)(Eng Dub)", "Star Blazers S01 1-26 (Eng Dub)", "Star.Blazers.S01E05.The.Bolar.Wars")], [3, None, None])
 hunter._season_titles = _st
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])

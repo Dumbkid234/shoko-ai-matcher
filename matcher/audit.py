@@ -373,6 +373,25 @@ def _other_by_its_name(rel, eps, target_ids, library, all_eps):
         for s in library:
             if s is not mine and names & _names_of(s) and size(s) == int(m[2]):
                 return f"The release is the show of the same name from {s.get('year')}: its season {sn} has {m[2]} episodes, this one's {size(mine)}"
+    # 'Nanoha EXGV - 10': short for another show of yours that carries the same name, 'Nanoha EXCEEDS Gun Blaze Vengeance'
+    first = parser.norm_title(re.split(r"\s-\s*\d|[\[(]|\sS\d", flat)[0])
+    near = max((n for n in names if first.startswith(n + " ")), key=len, default="")
+    short = first[len(near):].strip() if near and first not in names else ""
+    if 3 <= len(short) <= 6 and " " not in short and short.isalpha() and not re.fullmatch(r"[ivx]+", short):
+        for s in library:
+            for n in (_names_of(s) if s is not mine else ()):
+                more = next((n[len(o):].strip() for o in names if n.startswith(o + " ")), "")
+                it = iter(more.replace(" ", ""))
+                if len(more.split()) >= 2 and more[0] == short[0] and all(c in it for c in short) and short not in more.split():
+                    return f"Release is named for another anime: '{s.get('title')}' ({s.get('year')}), not {mine.get('title')}"
+    # an indexer's own 'S01' in a film's name: 'Dragon Ball Z S01  - Battle of Gods (Theatrical Cut)'
+    m = re.search(r"\sS\d{1,2}\s+-\s+(?=[A-Za-z])", flat)
+    if m:
+        whole = parser.norm_title(flat[:m.start()] + " " + re.split(r"[\[(]", flat[m.end():])[0])
+        if whole not in names and any(whole.startswith(n + " ") for n in names):
+            hits = [x for x in animedb.lookup_title(whole) if x.get("anidb_id")]
+            if hits and not {int(x["anidb_id"]) for x in hits} & hunter_entries(mine):
+                return f"Release is named for another anime: '{hits[0]['title']}' ({hits[0].get('year')}), not {mine.get('title')}"
     m = re.search(r"\s-?\s*S\d{1,2}(?:\s?E(\d{1,4}))?\b", flat, re.I)
     if not m:
         return ""
@@ -380,7 +399,6 @@ def _other_by_its_name(rel, eps, target_ids, library, all_eps):
     own = max((n for n in names if head.startswith(n + " ")), key=len, default="")
     rest = head[len(own):].strip() if own and head not in names else ""
     if len(rest.split()) >= 3 and len(rest) >= 12:
-        from . import animedb
         ours = {int(x["anidb_id"]) for n in [mine.get("title")] + [a.get("title") for a in mine.get("alternateTitles") or []] for x in animedb.lookup_title(n or "") if x.get("anidb_id")}
         seasons = set(hunter_entries(mine))
         for x in animedb.lookup_title(rest) + animedb.longer_titles(rest):
