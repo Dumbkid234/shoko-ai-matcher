@@ -312,6 +312,28 @@ def _is_an_ova_series(title):
     return "OVA" in kinds and "TV" not in kinds
 
 
+def _season_it_says(rel, eps, parsed, target_ids):
+    """The season a release's own name says, when that can't be the one it was grabbed for: '[Cleo] Gundam 00 Second Season - 08' for
+    S01E08, 'Hidamari Sketch X 365 Ep 07' for S01E07, 'Star Blazers S01 - The Bolar Wars'. -> reason or ''"""
+    sns = {int(e.get("season") or 0) for e in eps}
+    if len(sns) != 1 or 0 in sns:
+        return ""
+    sn = sns.pop()
+    from . import hunter
+    ser = next((x for x in clients.sonarr_series_list() if int(x.get("tvdbId") or 0) == int((target_ids or {}).get("tvdb_id") or -1)), None)
+    if not ser:
+        return ""
+    have = {int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []}
+    own = hunter._own_title_season(rel, ser)
+    if own and own != sn:
+        return f"The release is made for season {own}, by its own title, not season {sn}"
+    # TVDB may count two AniDB seasons as one, so the words alone prove it only for the same number in season 1
+    word = hunter._named_season(rel) or (parsed.get("season") if re.search(r"[a-z!?][ ._][2-9]-0\d", rel, re.I) else None)
+    if word and word > 1 and sn == 1 and word in have and len(eps) == 1 and parsed.get("episode") == eps[0].get("episode"):
+        return f"The release is made for season {word}, not season 1"
+    return ""
+
+
 def _named_just_so(name, shows):
     """The release carries the show's name and nothing else: 'Jormungand Perfect Order - 03' counts from its own 1, and that
     name is among the show's other titles. -> bool"""
@@ -537,6 +559,14 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                     # recap someone counted, so that stays a question
                     far = _named_just_so(parsed["title"], [target_title]) and s_arr == 1 and e_arr == abs_arr and abs(e_rel - e_arr) >= 3 and re.search(rf"(?i)(?:\bep(?:isode)?\.?\s*|_ep|\s-\s)0*{e_rel}(?:v\d)?(?![0-9.])", rel)
                     (blatant if far else warns).append(f"Release ep #{e_rel} disagrees with Sonarr S{s_arr:02d}E{e_arr:02d} (abs={abs_arr})")
+
+    if arr_type == "sonarr" and eps:
+        try:
+            says = _season_it_says(rel, eps, parsed, target_ids)
+            if says:
+                blatant.append(says)
+        except Exception as sx:
+            print(f"[WARN] Season by name check failed: {sx}")
 
     # 4b. The release names another show (Sonarr grabbed or imported the wrong series and renamed it)
     if arr_type == "sonarr":
