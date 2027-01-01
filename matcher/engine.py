@@ -1908,6 +1908,17 @@ def _stale_duplicate_proposals():
     return out
 
 
+REDO_PER_SCAN = 2
+
+
+def _share_out(unmatched, old, limit=REDO_PER_SCAN):
+    """New files all go to the AI; of those it has judged before and a new version asks again, a few per scan: eight of them took an
+    hour and the hunt waited behind them. -> (for this scan, [file ids for the next ones])"""
+    again = [u for u in unmatched if u[0] in old]
+    later = {u[0] for u in again[limit:]}
+    return [u for u in unmatched if u[0] not in later], sorted(later)
+
+
 def run_scan(force_rescan_pending=False):
     if not config.scan_lock.acquire(blocking=False):
         return False
@@ -1991,6 +2002,10 @@ def run_scan(force_rescan_pending=False):
         # so decide them again once (v10.37 found 8 files still waiting on v10.34 proposals the new rules settle).
         logic_ver = db.get_setting("pending_logic_version", "")
         redo_pending = logic_ver != config.MATCH_LOGIC_VERSION
+        try:
+            redo_left = {int(x) for x in json.loads(db.get_setting("pending_redo_left", "[]") or "[]")}
+        except Exception:
+            redo_left = set()
         active_ids, to_process = set(), []
         for f in files:
             fid = int(f["ID"])
@@ -1998,7 +2013,7 @@ def run_scan(force_rescan_pending=False):
             st = existing.get(fid)
             if st in ("approved", "ignored", "anidb_upgraded"):
                 continue
-            if st == "pending" and not force_rescan_pending and not redo_pending and fid not in stale_dups:
+            if st == "pending" and not force_rescan_pending and not redo_pending and fid not in stale_dups and fid not in redo_left:
                 continue
             locs = f.get("Locations") or []
             rel_path = (locs[0].get("RelativePath") or locs[0].get("AbsolutePath") or f"File#{fid}") if locs else f"File#{fid}"
@@ -2015,6 +2030,8 @@ def run_scan(force_rescan_pending=False):
             if stale_pending:
                 c.executemany("DELETE FROM proposals WHERE file_id=?", stale_pending)
 
+        if redo_left and not to_process:
+            db.set_setting("pending_redo_left", "[]")
         total = len(to_process)
         det_count, ai_count, auto_linked = 0, 0, 0
         if total > 0:
@@ -2089,6 +2106,10 @@ def run_scan(force_rescan_pending=False):
                     if not gone:
                         still.append(u)
                 unmatched = still
+            if not force_rescan_pending:
+                unmatched, later = _share_out(unmatched, {i for i, st in existing.items() if st == "pending" and i not in stale_dups})
+                if later or redo_left:
+                    db.set_setting("pending_redo_left", json.dumps(later))
             imported_folders, ai_total = set(), len(unmatched)
             for idx, (fid, rel_path, filename, path_ids, arr_hint, mi, candidates, id_verified, global_unadded, anilist_hits) in enumerate(unmatched, 1):
                 t0 = time.time()

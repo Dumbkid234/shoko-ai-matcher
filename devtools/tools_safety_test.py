@@ -1090,6 +1090,8 @@ check("a season number glued to the episode", [_sd("Tetsuwan.Birdy.Decode.2-01.[
       [(2, 1), (None, 12), True, (None, 24), False, True])
 _st = hunter._season_titles; hunter._season_titles = lambda ser: {"star blazers the bolar wars": 3}
 check("a part glued to the episode", _sd("[Erai-raws].Diamond.no.Ace-Act.II.Second.Season.Part.2-07.[1080p.CR.WEB-DL]")[1:], (None, 7))
+from matcher import engine as _eng
+check("old questions are shared out", _eng._share_out([(n,) for n in (5, 1, 2, 3, 4)], {1, 2, 3, 4}), ([(5,), (1,), (2,)], [3, 4]))
 check("an indexer's own S01", [hunter._own_title_season(t, {}) for t in ("[Henshin-Man] Star Blazers S01  - The Bolar Wars 1-25 (Complete)(Eng Dub)", "Star Blazers S01 1-26 (Eng Dub)", "Star.Blazers.S01E05.The.Bolar.Wars")], [3, None, None])
 hunter._season_titles = _st
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
