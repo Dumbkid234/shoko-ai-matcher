@@ -1573,6 +1573,18 @@ def own_entries(tvdb):
         return {}
 
 
+def _scene_titles(ser):
+    """Sonarr's own list says which season a title is used for: 'Re Hamatora' is season 2's, 'Hidamari Sketch x 365' too. A title
+    used for two seasons, or for the first, says nothing. -> {normalised title: season}"""
+    have, out = {int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []}, {}
+    for a in [{"title": ser.get("title"), "sceneSeasonNumber": 1}] + list(ser.get("alternateTitles") or []):
+        n = parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", a.get("title") or ""))
+        sn = a.get("sceneSeasonNumber") if a.get("sceneSeasonNumber") not in (None, -1) else a.get("seasonNumber")
+        if n:
+            out.setdefault(n, set()).add(int(sn) if sn not in (None, -1) else 0)
+    return {n: next(iter(v)) for n, v in out.items() if len(v) == 1 and next(iter(v)) > 1 and next(iter(v)) in have}
+
+
 def _season_titles(ser):
     """Titles that belong to one season only: AniDB has 'Kinnikuman: Scramble for the Throne' (1991) as an anime of its
     own, TheTVDB as Kinnikuman's season 2. A season counts when its first episode is an AniDB entry's episode 1 and that
@@ -1593,7 +1605,8 @@ def _season_titles(ser):
                     aid = _season_entry(ser, sn, {e[0] for e in entry.values()})
                     if aid:
                         entry[sn] = (aid, 1)
-            base = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]}
+            scene = _scene_titles(ser)
+            base = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]} - set(scene)
             names = {}
             for sn, (aid, first) in entry.items():
                 from . import animedb
@@ -1606,12 +1619,13 @@ def _season_titles(ser):
                     pass   # Shoko only knows anime you have or had
                 for t in own:
                     n = parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", t))
-                    if n:
+                    if n and not _re.search("[☆★♡♥]", t):   # 'Hidamari Sketch x ☆☆☆' would be 'Hidamari Sketch x'
                         names.setdefault(n, set()).add((sn, first))
             many = len({e[0] for e in entry.values()}) == len(entry)   # two seasons of one entry: its name says neither
             mine = {n: next(iter(v))[0] for n, v in names.items()
                     if many and len(v) == 1 and next(iter(v))[1] == 1 and next(iter(v))[0] != min(entry) and n not in base}
-            return _short_ova(_clear_titles(mine), base)
+            mine = {n: sn for n, sn in mine.items() if scene.get(n, sn) == sn}
+            return _short_ova(_clear_titles(dict(scene, **mine)), base)
         except Exception as ex:
             print(f"[WARN] Season titles of '{ser.get('title')}': {str(ex)[:100]}")
             return {}
