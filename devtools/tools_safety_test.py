@@ -1118,6 +1118,8 @@ check("short for another show", [bool(audit._other_by_its_name(t, [{"season": 1,
       "[Kirika].Mahou.Shoujo.Lyrical.Nanoha.As.2005-S02E05.[BD.1080p.AV1]", "[X] Mahou Shoujo Lyrical Nanoha - 10 [BD]")], [True, False, False])
 check("a season tag and a number in the title", [hunter._covers(t, {"seasonNumber": sn, "episodeNumber": 2, "absoluteEpisodeNumber": 2}) for t, sn in (("[B00BA] My Little Sister Can't Be This Cute S2 (BD Remux 1080p x264 8-bit PCM) | Oreimo 2 | Ore no Imouto", 1),
       ("[X] Show S1 (BD 1080p)", 1), ("[X] Show S01E02 (BD 1080p)", 1))], [False, True, True])
+check("a special's title as the show's name", [hunter._title_only_in_front(t, {"title": ti}) for t, ti in (("Star.Blazers.2199.Space.Battleship.Yamato.2202.Warriors.of.Love.S02E13.2017.1080p", "Space Battleship Yamato 2202: Warriors of Love"),
+      ("Scissor.Seven.S01E12.King.of.Chicken.Part.I.1080p", "King of Chicken (Part I)"), ("Show.S00E03.Warriors.of.Love", "Warriors of Love"))], [True, False, False])
 check("an indexer's own S01", [hunter._own_title_season(t, {}) for t in ("[Henshin-Man] Star Blazers S01  - The Bolar Wars 1-25 (Complete)(Eng Dub)", "Star Blazers S01 1-26 (Eng Dub)", "Star.Blazers.S01E05.The.Bolar.Wars")], [3, None, None])
 hunter._season_titles = _st
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])

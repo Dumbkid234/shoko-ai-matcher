@@ -1080,6 +1080,27 @@ def partly_monitored(series):
     return any(x.get("monitored") for x in regular) and any(not x.get("monitored") for x in regular)
 
 
+def _numbered_clip(e, show):
+    """One of a numbered run of clips of a minute or two ('Hensuki ▽ 01' to '12'), by the length AniDB gives: TVDB gives them the
+    show's own 25 minutes, and twelve came in. -> bool"""
+    n = parser.norm_title(e.get("title") or "")
+    if not _re.search(r"[a-z].*\b\d{1,2}$", n) or not show.get("tvdbId"):
+        return False
+    def clips():
+        mappings.MAPPINGS.refresh_if_needed()
+        out = []
+        for aid in {int(h[0]) for x in show.get("seasons") or [] if int(x.get("seasonNumber") or 0) > 0
+                    for h in mappings.MAPPINGS.resolve_episode(tvdb_id=show["tvdbId"], season=int(x["seasonNumber"]), episode=1, media_type="show") or []}:
+            try:
+                sid = ((http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{aid}/Series", timeout=15) or {}).get("IDs") or {}).get("ID")
+                out += [parser.norm_title(x.get("title") or "") for x in clients.shoko_list_episodes(sid) or []
+                        if x.get("type") == "Special" and 0 < float(x.get("duration_min") or 0) <= 3] if sid else []
+            except Exception:
+                continue   # not in Shoko yet
+        return out
+    return any(c == n or c.startswith(n + " ") for c in config.ttl_cached(f"clips:{show['tvdbId']}", 21600, clips))
+
+
 def _special_wanted(e, today, show=None):
     """Real content worth keeping: aired, full length (20+ min) or untimed but called an OVA/movie, not a recap,
     preview, picture drama or other extra, and not 'TBA'. A 10-19 minute special counts when it is a real OVA:
@@ -1093,6 +1114,8 @@ def _special_wanted(e, today, show=None):
     if show is not None:
         if _overview_hint(e) and _judged(e) == "skip":
             return False   # judged by its description: a cast show is one even when AniDB gives it its own entry
+        if _numbered_clip(e, show):
+            return False
         # an OVA of its own counts at any length (Railgun's 6-minute 'All the Important Things I Learned in a
         # Bathhouse' is AniDB's OVA 'Daiji na Koto wa Zenbu Sentou ni Osowatta'); otherwise the specials judge's
         # verdict decides, at any length: Soul Eater's 51 'Late Show' rebroadcasts run 25 minutes
@@ -1843,11 +1866,25 @@ def _no_recap(t, special_title):
     return bool(_RE_RECAP.search(special_title or "")) and not _RE_RECAP.search(_re.sub(r"[._]", " ", t or "")) and not _RE_S00.search(t or "")
 
 
+def _title_only_in_front(t, ep):
+    """'Star.Blazers.2199.Space.Battleship.Yamato.2202.Warriors.of.Love.S02E13' carries the special's title only as the show's
+    name, in front of a regular number: it is season 2's episode 13. Behind the number it would name the special
+    ('Scissor.Seven.S01E12.King.of.Chicken.Part.I'). -> bool"""
+    m = _re.search(r"\bS(\d{1,2})\s?E\d{1,4}\b", t or "", _re.I)
+    want = [w for w in parser.norm_title(ep.get("title") or "").split() if len(w) >= 4]
+    if not m or int(m[1]) == 0 or not want:
+        return False
+    front, back = parser.norm_title(t[:m.start()].replace(".", " ")).split(), parser.norm_title(t[m.end():].replace(".", " ")).split()
+    return sum(w in front for w in want) >= 0.7 * len(want) and not any(w in back for w in want)
+
+
 def _special_release_ok(t, ep, specials, show_title):
     """Sonarr's mapping of a release onto a special (S00) is trusted only when the release says it is one (S00E10,
     'OVA', 'Special', 'Movie') or names this special by its title: '[Exiled-Destiny].Hell.Girl.Three.Vessels.Ep10'
     is season 3's episode 10, not Hell Girl S00E10. -> bool"""
     if _RE_REGULAR_EP.search(t or "") and not _RE_S00.search(t or "") and not _titled_despite_number(t, ep, show_title):
+        return False
+    if not _RE_S00.search(t or "") and _title_only_in_front(t, ep):
         return False
     named = parser.norm_title(show_title) and parser.norm_title(show_title) in parser.norm_title(t)
     return bool(_RE_S00.search(t or "")) or (_special_match(t, ep, bool(named), show_title)
@@ -2955,6 +2992,22 @@ def _by_episode_title(res, ser, missing, all_eps, tgt, failed, used):
     return {i: r for i, (_, r) in best.items()}
 
 
+def _a_film_by_name(t, ser, sn):
+    """The release's whole name is a film's and nothing else's: 'Hello World S01 (2019)' was taken for season 1 of 'Another World',
+    the three shorts made beside that film. An indexer writes the 'S01' itself. -> the film's title or ''"""
+    from . import animedb
+    head = _re.split(r"\s(?:S\d{1,2}|Season\s?\d{1,2})\b|\s?[\[(]|\s-\s*\d", _re.sub(r"^\s*\[[^\]]*\]\s*", "", parser.bracket_group(t)))[0]
+    hits = [x for x in animedb.lookup_title(head) if x.get("anidb_id")] if len(parser.norm_title(head)) >= 4 else []
+    if not hits or any(str(x.get("type") or "").upper() != "MOVIE" for x in hits):
+        return ""
+    try:
+        mappings.MAPPINGS.refresh_if_needed()
+        here = {int(h[0]) for ep in (1, 2) for h in mappings.MAPPINGS.resolve_episode(tvdb_id=ser.get("tvdbId"), season=int(sn), episode=ep, media_type="show") or []}
+    except Exception:
+        here = set()
+    return hits[0]["title"] if here and not here & {int(x["anidb_id"]) for x in hits} else ""
+
+
 def _direct_packs(res, ser, sn, size_sn, all_eps, tgt, failed, used, gb):
     """Packs of this season out of Prowlarr's own results, best first: '[Tsundere] Asu no Yoichi! S01 [DVDRip ...]' for Samurai
     Harem. The name is exactly the show's (or the season's own) and the numbers, if any, are the whole season. -> [release]"""
@@ -2969,6 +3022,8 @@ def _direct_packs(res, ser, sn, size_sn, all_eps, tgt, failed, used, gb):
             continue
         own = _own_title_season(t, ser)
         if own not in (None, sn) or (own is None and not _names_exactly(t, tgt)) or _other_year(t, ser.get("year")):
+            continue
+        if _a_film_by_name(t, ser, sn):
             continue
         rng = _episode_range(t)
         says = {int(x) for x in _re.findall(r"\b(?:S|Season\s*)0*(\d{1,2})\b(?!\s*E\d)", t, _re.I)}
