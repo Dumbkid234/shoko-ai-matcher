@@ -1677,7 +1677,10 @@ def _own_title_season(t, ser):
     fits = [name for name in names if n == name or (n.startswith(name + " ") and n[len(name) + 1:].split()[0] not in _SEQUEL_WORDS)]
     top = max(map(len, fits), default=0)
     hit = {names[x] for x in fits if len(x) == top}
-    return next(iter(hit)) if len(hit) == 1 else None
+    own, num = next(iter(hit)) if len(hit) == 1 else None, _own_title_number(t)
+    if own and num and ser.get("id") and num[0] > (_season_size(ser["id"], own) or 999):
+        return None   # 'Ghost in the Shell SAC_2045 - 14' counts on into the next season
+    return own
 
 
 _SEQUEL_WORDS = {"final", "finale", "kanketsuhen", "zoku", "ii", "iii", "iv", "2nd", "3rd", "second", "third", "after", "next", "encore", "movie", "gekijouban"}
