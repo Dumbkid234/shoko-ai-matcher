@@ -608,7 +608,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             ep_dt = parser.parse_date(eps[0].get("air_date")) if len(eps) == 1 else None
             ser_yr = int(target_year) if target_year else None
             try:
-                other = _year_of_other_show(rel, target_title, rel_yr, ser_yr)
+                other = _year_of_other_show(rel, target_title, rel_yr, ser_yr) or _remake_meant(rel, rel_yr, (target_ids or {}).get("tvdb_id"), clients.sonarr_series_list())
             except Exception as yx:
                 print(f"[WARN] Same-name check failed: {yx}")
                 other = None
@@ -1063,6 +1063,30 @@ def _year_of_other_show(rel, title, rel_yr, ser_yr, library=None):
     return next((y for t, y in library if y == int(rel_yr) and base(t) == want), None)
 
 
+def _remake_meant(rel, rel_yr, tvdb, library):
+    """The year is one the remake ran in, under any name the two share: 'Ranma ½ S02 (2025)' for the show of 1989, '[EMBER] Urusei
+    Yatsura (2024) S02E17' for Those Obnoxious Aliens (1981). library: Sonarr's series. -> the other show's year or None"""
+    mine = next((s for s in library if tvdb and int(s.get("tvdbId") or 0) == int(tvdb)), None)
+    if not mine or not rel_yr:
+        return None
+    def names(s):
+        out = {parser.norm_title(re.sub(r"\s*\(\d{4}\).*$", "", t or "")) for t in [s.get("title")] + [a.get("title") for a in s.get("alternateTitles") or []]}
+        return {n for n in out if len(n) >= 4 and re.search("[a-z]{3}", n)}
+    def ran(s):
+        first = int(s.get("year") or 0)
+        return first, max([first] + [int(str(s.get(k))[:4]) for k in ("lastAired", "previousAiring") if str(s.get(k) or "")[:4].isdigit()])
+    a, b = ran(mine)
+    if not a or a - 1 <= int(rel_yr) <= b + 1:
+        return None
+    before = re.sub(r"\s+s\d{1,2}(?:\s?e\d+)?$", "", parser.norm_title(re.sub(r"[._]", " ", rel)).split(str(rel_yr))[0].strip())
+    own = {n for n in names(mine) if before == n or before.endswith(" " + n)}
+    for s in library:
+        y, z = ran(s)
+        if s is not mine and own & names(s) and y and y <= int(rel_yr) <= z:
+            return y
+    return None
+
+
 def _same_named(title, library):
     """The other shows in the library with this name, year aside: 'Berserk' for 'Berserk (2016)'. -> [(title, id)]"""
     base = lambda t: parser.norm_title(re.sub(r"\s*\(\d{4}\)\s*$", "", t or ""))
@@ -1216,7 +1240,7 @@ def _names_another_anime(rel, s, ep):
                                                   "title": ep.get("title"), "air_date": ep.get("airDate")}])
     except Exception:
         return ""
-    return why if sev == "blatant" and any(x in str(why) for x in ("Release is named for another anime", "The release is a film by its own name", "The release is part ", "The release is made for season ")) else ""
+    return why if sev == "blatant" and any(x in str(why) for x in ("Release is named for another anime", "The release is a film by its own name", "The release is part ", "The release is made for season ", "Release is the show of the same name")) else ""
 
 
 def remove_other_programs(days=14):
