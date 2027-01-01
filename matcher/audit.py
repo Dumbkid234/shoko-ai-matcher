@@ -331,7 +331,7 @@ def _season_it_says(rel, eps, parsed, target_ids):
     if own and own != sn:
         return f"The release is made for season {own}, by its own title, not season {sn}"
     # TVDB may count two AniDB seasons as one, so the words alone prove it only for the same number in season 1
-    word = hunter._named_season(rel) or (parsed.get("season") if re.search(r"[a-z!?][ ._][2-9]-0\d", rel, re.I) else None)
+    word = hunter._named_season(rel) or (hunter._season_tag(rel) if parsed.get("season") is None else None) or (parsed.get("season") if re.search(r"[a-z!?][ ._][2-9]-0\d", rel, re.I) else None)
     if word and word > 1 and sn == 1 and word in have and len(eps) == 1 and parsed.get("episode") == eps[0].get("episode"):
         return f"The release is made for season {word}, not season 1"
     return ""

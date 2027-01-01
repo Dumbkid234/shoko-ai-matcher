@@ -561,6 +561,12 @@ def _named_season(rel_title):
     return _ORDINALS[m.group(1).lower()] if m else None
 
 
+def _season_tag(rel_title):
+    """The one season a name is tagged with, without an episode: 'My Little Sister ... S2 (BD Remux) | Oreimo 2' -> 2, else None"""
+    tags = {int(x) for x in _re.findall(r"\bS(\d{1,2})\b(?!\s*E?\d)", rel_title or "")}
+    return next(iter(tags)) if len(tags) == 1 else None
+
+
 def _covers(rel_title, ep):
     """Does a release name (by its own numbering) contain this Sonarr episode?"""
     p = parser.parse_anime_filename(rel_title)
@@ -570,6 +576,11 @@ def _covers(rel_title, ep):
     if len({int(x) for x in _re.findall(r"\b(?:S|Season\s?)(\d{1,2})\b(?!\s*E?\d)", rel_title, _re.I)}) > 1:
         return False   # 'K-On! [S1 [Dual Audio] + S2 [Triple Audio] + OVAs]' too
     word = _named_season(rel_title)
+    tag = _season_tag(rel_title)
+    if tag and s and tag != s and p["season"] is None and p["episode"] is not None and p["episode"] != ep.get("absoluteEpisodeNumber"):
+        return False
+    if tag and s == 1 and tag > 1 and p["season"] is None:
+        return False   # '... S2 (BD Remux) | Oreimo 2' is not S01E02
     if word and s and word != s and not (p["season"] == s) and word in {int(x.get("seasonNumber") or 0) for x in (ep.get("series") or {}).get("seasons") or []}:
         return False   # 'Gundam 00 Second Season - 08' is not S01E08
     if _re.search(r"(?<!ep)(?<!eps)(?<!vol)(?<!episode)(?<!episodes)[ ._][2-9]-[1-9]\d(?=[\s._\[(]|$)", rel_title, _re.I) and not _re.search(r"\bS\d", rel_title):
