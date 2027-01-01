@@ -1091,6 +1091,11 @@ check("a season number glued to the episode", [_sd("Tetsuwan.Birdy.Decode.2-01.[
 _st = hunter._season_titles; hunter._season_titles = lambda ser: {"star blazers the bolar wars": 3}
 check("a part glued to the episode", _sd("[Erai-raws].Diamond.no.Ace-Act.II.Second.Season.Part.2-07.[1080p.CR.WEB-DL]")[1:], (None, 7))
 from matcher import engine as _eng
+_gs = [{"episode_id": i, "type": "Special", "number": i, "title": f"Amuro Can't Go Home ({i})", "duration_min": 0.7} for i in (1, 2, 3, 4)] + [{"episode_id": 9, "type": "Special", "number": 9, "title": "Solomon Holiday (Part 1)", "duration_min": 4.0}]
+check("parts in one file", [[e["episode_id"] for e in r] for r in _eng._part_runs(_gs, 2.6)], [[1, 2, 3, 4]])
+check("closest entries", [(s_, [e["episode_id"] for e in es]) for s_, es, _w in _eng._close_to_file([(7, _gs)], "Solomons Holiday Prequel", 3.6)][:1] + [(s_, [e["episode_id"] for e in es]) for s_, es, _w in _eng._close_to_file([(7, _gs)], "Amuro cant go back", 2.6)][:1],
+      [(7, [9]), (7, [1, 2, 3, 4])])
+check("lengths as AniDB rounds them", [_eng._length_fits(*x) for x in ((23.7, 25), (3.6, 4), (20, 25), (1.2, 4), (24, None))], [True, True, False, False, False])
 check("old questions are shared out", _eng._share_out([(n,) for n in (5, 1, 2, 3, 4)], {1, 2, 3, 4}), ([(5,), (1,), (2,)], [3, 4]))
 _g0 = {"seasonNumber": 1, "episodeNumber": 8, "absoluteEpisodeNumber": 8, "series": {"seasons": [{"seasonNumber": n} for n in (0, 1, 2)]}}
 check("a season said in words", [hunter._covers(t, e) for t, e in (("[Cleo]Mobile.Suit.Gundam.00.Second.Season.-.08.Dual.Audio.10bit.BD1080p.x265", _g0), ("[Cleo] Mobile Suit Gundam 00 - 08 [BD]", _g0),
