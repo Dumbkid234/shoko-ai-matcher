@@ -312,6 +312,38 @@ def _is_an_ova_series(title):
     return "OVA" in kinds and "TV" not in kinds
 
 
+def _season_it_says(rel, eps, parsed, target_ids):
+    """The season a release's own name says, when that can't be the one it was grabbed for: '[Cleo] Gundam 00 Second Season - 08' for
+    S01E08, 'Hidamari Sketch X 365 Ep 07' for S01E07, 'Star Blazers S01 - The Bolar Wars'. -> reason or ''"""
+    sns = {int(e.get("season") or 0) for e in eps}
+    if len(sns) != 1 or 0 in sns:
+        return ""
+    sn = sns.pop()
+    from . import hunter
+    ser = next((x for x in clients.sonarr_series_list() if int(x.get("tvdbId") or 0) == int((target_ids or {}).get("tvdb_id") or -1)), None)
+    if not ser:
+        return ""
+    have = {int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []}
+    own = hunter._own_title_season(rel, ser)
+    num = parsed.get("episode")
+    if len(eps) == 1 and num and num == eps[0].get("absolute") != eps[0].get("episode"):
+        return ""   # counted through all seasons: 'Tenchi Muyo! Ryo-Ohki OVA - 22' is S04E02
+    if own and own != sn:
+        return f"The release is made for season {own}, by its own title, not season {sn}"
+    # TVDB may count two AniDB seasons as one, so the words alone prove it only for the same number in season 1
+    word = hunter._named_season(rel) or (parsed.get("season") if re.search(r"[a-z!?][ ._][2-9]-0\d", rel, re.I) else None)
+    if word and word > 1 and sn == 1 and word in have and len(eps) == 1 and parsed.get("episode") == eps[0].get("episode"):
+        return f"The release is made for season {word}, not season 1"
+    return ""
+
+
+def _named_just_so(name, shows):
+    """The release carries the show's name and nothing else: 'Jormungand Perfect Order - 03' counts from its own 1, and that
+    name is among the show's other titles. -> bool"""
+    flat = lambda t: parser.norm_title(re.sub(r"\s*\(\d{4}\)\s*$", "", str(t or "")))
+    return bool(flat(name)) and flat(name) in {flat(x) for x in shows}
+
+
 def _made_for_season(rel_yr, own, others):
     """'Tenchi Muyo! GXP - Paradise Begins Arc (2023) - S01E01' is TVDB's season 2 of a show from 2002: a year in brackets that is far
     from this season's and exactly another's. own / others: {years}, {season: {years}}. -> season or None"""
@@ -526,7 +558,18 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             elif s_rel is None and s_arr is not None and s_arr > 0:
                 cour_reset = bool(re.search(r"\b(part|cour|season|s)\s*[2-9]\b|2nd|3rd|4th", rel, re.I))
                 if e_rel not in (e_arr, abs_arr) and not cour_reset and (abs_arr is None or e_arr == abs_arr or e_rel > abs_arr):
-                    warns.append(f"Release ep #{e_rel} disagrees with Sonarr S{s_arr:02d}E{e_arr:02d} (abs={abs_arr})")
+                    # a show counted from 1 has one numbering: 'El Hazard The Wanderers Ep15' is not its episode 8. One off can be a
+                    # recap someone counted, so that stays a question
+                    far = _named_just_so(parsed["title"], [target_title]) and s_arr == 1 and e_arr == abs_arr and abs(e_rel - e_arr) >= 3 and re.search(rf"(?i)(?:\bep(?:isode)?\.?\s*|_ep|\s-\s)0*{e_rel}(?:v\d)?(?![0-9.])", rel)
+                    (blatant if far else warns).append(f"Release ep #{e_rel} disagrees with Sonarr S{s_arr:02d}E{e_arr:02d} (abs={abs_arr})")
+
+    if arr_type == "sonarr" and eps:
+        try:
+            says = _season_it_says(rel, eps, parsed, target_ids)
+            if says:
+                blatant.append(says)
+        except Exception as sx:
+            print(f"[WARN] Season by name check failed: {sx}")
 
     # 4b. The release names another show (Sonarr grabbed or imported the wrong series and renamed it)
     if arr_type == "sonarr":
@@ -568,7 +611,11 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             except Exception as yx:
                 print(f"[WARN] Same-name check failed: {yx}")
                 other = None
-            if other:
+            own_yrs = _season_years(target_ids, eps) if re.search(rf"[a-z!?)]\s{rel_yr}\s+-\s+\d{{1,3}}(?:v\d)?\s", rel, re.I) and int(eps[0].get("season") or 0) else None
+            later = next((n for n, ys in sorted(_season_years(target_ids, eps, others=True).items()) if rel_yr in ys), None) if own_yrs and rel_yr not in own_yrs else None
+            if later and not other:   # 'Berserk 2017 - 02' is season 2 of the 2016 show
+                blatant.append(f"The release is made for season {later} ({rel_yr}), not season {int(eps[0]['season'])}")
+            elif other:
                 blatant.append(f"Release is the show of the same name from {other}, which you have too, not the {ser_yr} one")
             elif ep_dt:
                 if ep_dt > today + datetime.timedelta(days=14) and rel_yr <= today.year:
@@ -1171,7 +1218,7 @@ def _names_another_anime(rel, s, ep):
     return why if sev == "blatant" and any(x in str(why) for x in ("Release is named for another anime", "The release is a film by its own name", "The release is part ", "The release is made for season ")) else ""
 
 
-def remove_other_programs(days=4):
+def remove_other_programs(days=14):
     """Imports of the last days that another_program names, or that the guard would refuse today as another anime. Downloads
     only, and never against AniDB's hash; the episode is searched again. -> removed"""
     since, done = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400)), 0

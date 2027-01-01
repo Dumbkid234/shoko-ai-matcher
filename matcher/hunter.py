@@ -552,12 +552,28 @@ def _explicit_single(rel_title, ep):
     return p["episode"] is not None and a is not None and p["episode"] == a
 
 
+_ORDINALS = {"second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5, "sixth": 6, "6th": 6}
+
+
+def _named_season(rel_title):
+    """The season a name says in words: '[Cleo]Mobile.Suit.Gundam.00.Second.Season.-.08' -> 2, else None"""
+    m = _re.search(r"\b(second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|6th)[ ._-]+season\b", rel_title or "", _re.I)
+    return _ORDINALS[m.group(1).lower()] if m else None
+
+
 def _covers(rel_title, ep):
     """Does a release name (by its own numbering) contain this Sonarr episode?"""
     p = parser.parse_anime_filename(rel_title)
     s, e, a = ep.get("seasonNumber"), ep.get("episodeNumber"), ep.get("absoluteEpisodeNumber")
     if _RE_MULTI_SEASON.search(rel_title):
         return False   # multi-season batches: never guessed at
+    if len({int(x) for x in _re.findall(r"\b(?:S|Season\s?)(\d{1,2})\b(?!\s*E?\d)", rel_title, _re.I)}) > 1:
+        return False   # 'K-On! [S1 [Dual Audio] + S2 [Triple Audio] + OVAs]' too
+    word = _named_season(rel_title)
+    if word and s and word != s and not (p["season"] == s) and word in {int(x.get("seasonNumber") or 0) for x in (ep.get("series") or {}).get("seasons") or []}:
+        return False   # 'Gundam 00 Second Season - 08' is not S01E08
+    if _re.search(r"(?<!ep)(?<!eps)(?<!vol)(?<!episode)(?<!episodes)[ ._][2-9]-[1-9]\d(?=[\s._\[(]|$)", rel_title, _re.I) and not _re.search(r"\bS\d", rel_title):
+        return False   # 'Birdy.Decode.2-12': episode 12 of season 2 or episodes 2 to 12, nobody can tell
     rng = _episode_range(rel_title)
     if p["season"] is not None and p["episode"] is not None:
         end = p.get("ep_end") or p["episode"]
@@ -1503,7 +1519,15 @@ MISNUMBERED_MIN = 3
 # without subtitles: 'Lilith-Raws', 'NanakoRaws'. Erai-raws has them, for all its name
 _RE_RAWS = _re.compile(r"(?i:(?<!erai-)(?<!erai )\braws?\b)|[a-z]Raws\b")
 _RE_NUMBERED_TITLE = _re.compile(r"\b(?:season|staffel|saison|sezon|temporada|series|part|cour|stage|ova|ovas|oad|ona|movie|specials?|final|second|third|fourth|ii|iii|iv|"
-                                 r"s\d+|\d+(?:st|nd|rd|th)|\d+(?:ki|wei))\b|\b\d+$")
+                                 r"s\d+|\d+(?:st|nd|rd|th)|\d+(?:ki|wei))\b|\b\d{1,2}$")   # 'Hidamari Sketch x 365' is a title
+
+
+def _single_as_pack(r, size_sn):
+    """'Souten No Ken S2 Death Sentence! The Fallen Palm' names a season and no number, but it is one episode: too small to hold
+    the season in any codec. -> bool"""
+    t = r.get("title") or ""
+    return bool(size_sn >= 6 and int(r.get("size") or 0) and _RE_SEASON_ONLY.search(t) and parser.parse_anime_filename(t)["episode"] is None
+                and not _episode_range(t) and int(r["size"]) / size_sn < 30e6)
 
 
 def _title_of_its_own(n):
@@ -1549,6 +1573,18 @@ def own_entries(tvdb):
         return {}
 
 
+def _scene_titles(ser):
+    """Sonarr's own list says which season a title is used for: 'Re Hamatora' is season 2's, 'Hidamari Sketch x 365' too. A title
+    used for two seasons, or for the first, says nothing. -> {normalised title: season}"""
+    have, out = {int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []}, {}
+    for a in [{"title": ser.get("title"), "sceneSeasonNumber": 1}] + list(ser.get("alternateTitles") or []):
+        n = parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", a.get("title") or ""))
+        sn = a.get("sceneSeasonNumber") if a.get("sceneSeasonNumber") not in (None, -1) else a.get("seasonNumber")
+        if n:
+            out.setdefault(n, set()).add(int(sn) if sn not in (None, -1) else 0)
+    return {n: next(iter(v)) for n, v in out.items() if len(v) == 1 and next(iter(v)) > 1 and next(iter(v)) in have}
+
+
 def _season_titles(ser):
     """Titles that belong to one season only: AniDB has 'Kinnikuman: Scramble for the Throne' (1991) as an anime of its
     own, TheTVDB as Kinnikuman's season 2. A season counts when its first episode is an AniDB entry's episode 1 and that
@@ -1569,24 +1605,27 @@ def _season_titles(ser):
                     aid = _season_entry(ser, sn, {e[0] for e in entry.values()})
                     if aid:
                         entry[sn] = (aid, 1)
-            base = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]}
+            scene = _scene_titles(ser)
+            base = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]} - set(scene)
             names = {}
             for sn, (aid, first) in entry.items():
+                from . import animedb
+                a = animedb.by_id(anidb_id=aid) or {}   # 'Hidamari Sketch x 365' is a synonym there, AniDB says 'x San Roku Go'
+                own = {a.get("title") or ""} | set(a.get("synonyms") or [])
                 try:
                     a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{aid}", timeout=15) or {}
-                    own = {x.get("Name") or "" for x in a.get("Titles") or []} | {a.get("Title") or ""}
-                except Exception:   # Shoko only knows anime you have or had: the offline database knows the others
-                    from . import animedb
-                    a = animedb.by_id(anidb_id=aid) or {}
-                    own = {a.get("title") or ""} | set(a.get("synonyms") or [])
+                    own |= {x.get("Name") or "" for x in a.get("Titles") or []} | {a.get("Title") or ""}
+                except Exception:
+                    pass   # Shoko only knows anime you have or had
                 for t in own:
                     n = parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", t))
-                    if n:
+                    if n and not _re.search("[☆★♡♥]", t):   # 'Hidamari Sketch x ☆☆☆' would be 'Hidamari Sketch x'
                         names.setdefault(n, set()).add((sn, first))
             many = len({e[0] for e in entry.values()}) == len(entry)   # two seasons of one entry: its name says neither
             mine = {n: next(iter(v))[0] for n, v in names.items()
                     if many and len(v) == 1 and next(iter(v))[1] == 1 and next(iter(v))[0] != min(entry) and n not in base}
-            return _short_ova(_clear_titles(mine), base)
+            mine = {n: sn for n, sn in mine.items() if scene.get(n, sn) == sn}
+            return _short_ova(_clear_titles(dict(scene, **mine)), base)
         except Exception as ex:
             print(f"[WARN] Season titles of '{ser.get('title')}': {str(ex)[:100]}")
             return {}
@@ -1626,8 +1665,10 @@ def _own_title_season(t, ser):
     if not names:
         return None
     flat = _re.sub(r"\[[^\]]*\]", " ", str(t or "")).replace("_", " ")
-    if _re.search(r"\bS\d{1,2}(?:E\d+)?\b", flat, _re.I):
+    if _re.search(r"\bS\d{1,2}E\d+\b", flat, _re.I):
         return None   # it gives a season number itself
+    # an indexer writes its own 'S01' into the name: 'Star Blazers S01  - The Bolar Wars 1-25' is season 3
+    flat = _re.sub(r"\bS\d{1,2}\b\s*(?:-\s)?", " ", flat, flags=_re.I)
     if _re.search(r"\bOVA\s+\d(?:\s+-\s+\d{2}\b|\s*$)", flat, _re.I):
         return None   # 'Hunter X Hunter OVA 2 - 08': the second OVA series, not the one called 'OVA'
     n = parser.norm_title(_re.sub(r"\([^)]*\)", " ", flat.replace(".", " ")))
@@ -1636,7 +1677,14 @@ def _own_title_season(t, ser):
     fits = [name for name in names if n == name or (n.startswith(name + " ") and n[len(name) + 1:].split()[0] not in _SEQUEL_WORDS)]
     top = max(map(len, fits), default=0)
     hit = {names[x] for x in fits if len(x) == top}
-    return next(iter(hit)) if len(hit) == 1 else None
+    own, num = next(iter(hit)) if len(hit) == 1 else None, _own_title_number(t)
+    try:
+        size = _season_size(ser["id"], own) if own and num and ser.get("id") else 0
+    except Exception:
+        size = 0
+    if size and num[0] > size:
+        return None   # 'Ghost in the Shell SAC_2045 - 14' counts on into the next season
+    return own
 
 
 _SEQUEL_WORDS = {"final", "finale", "kanketsuhen", "zoku", "ii", "iii", "iv", "2nd", "3rd", "second", "third", "after", "next", "encore", "movie", "gekijouban"}
@@ -1959,6 +2007,8 @@ def hunt_sonarr(budget, now, report):
                 # and not another anime that TVDB files as a later season of this series: '[HorribleSubs] Saki - The
                 # Nationals - 13' is Saki Zenkoku-hen episode 13 (Sonarr's S03), not Saki S01E13
                 pool = [r for r in mine if _covers(r["title"], ep) and id(r) not in other_show
+                        and _own_title_season(r["title"], series) in (None, int(ep.get("seasonNumber") or 0))
+                        and not (_RE_SEASON_ONLY.search(r["title"]) and _single_as_pack(r, _season_size(sid, ep.get("seasonNumber"))))
                         and not _other_season_anime(r["title"], series, ep.get("seasonNumber"), _oa_cache)
                         and not _carries_later_anime(r["title"], series, int(str(ep.get("airDateUtc") or "0")[:4] or 0))]
             if special and pool:
@@ -2010,7 +2060,7 @@ def hunt_sonarr(budget, now, report):
                         sev, said = audit.evaluate_grab_rules("sonarr", r["title"], title, target_year=series.get("year"), target_ids={"tvdb_id": series.get("tvdbId")},
                                                               episodes=[{"season": ep.get("seasonNumber"), "episode": ep.get("episodeNumber"), "absolute": ep.get("absoluteEpisodeNumber"),
                                                                          "title": ep.get("title"), "air_date": ep.get("airDate")}])
-                        poor = said if sev == "blatant" else ""
+                        poor = said if sev == "blatant" or (sev and kind == "cutoff") else ""   # an upgrade is never worth a doubt
                     if poor:
                         why = f"left out: {poor[:120]}" if why.startswith("nothing found") else why
                         continue
