@@ -1169,7 +1169,7 @@ def _never_wanted(e, show):
     """Live action, or an extra by its description (cast interviews, staff talks, promotion). -> bool"""
     if _judged(e) == "skip" and (_overview_hint(e) or (_judged_by_now(e) and int(e.get("runtime") or 0) < 20)):
         return True
-    if _extra_kind(e, show) == "sure" or (0 < int(e.get("runtime") or 0) < min(5, 0.6 * float(show.get("runtime") or 25)) and not _real_short_ova(e, show)):
+    if _extra_kind(e, show) == "sure" or (0 < int(e.get("runtime") or 0) < min(5, 0.45 * float(show.get("runtime") or 25)) and not _real_short_ova(e, show)):
         return True   # 'Clean Opening', 'Promo 1', 'Mini Anime #9': on since the show was added with everything monitored
     return (int(e.get("runtime") or 0) >= 40 or bool(_re.match(r"\W*live[- ]action", str(e.get("overview") or ""), _re.I))) and _live_action(e, show)
 
@@ -1256,7 +1256,7 @@ def _judged_table(c):
         c.execute("ALTER TABLE specials_judged ADD COLUMN rules INTEGER DEFAULT 0")
 
 
-JUDGE_RULES = 2   # raised when the judge's instructions change: the undecided ones of every show are judged again, the old verdict counts until then
+JUDGE_RULES = 3   # raised when the judge's instructions change: the undecided ones of every show are judged again, the old verdict counts until then
 
 
 def _judged_by_now(e):
