@@ -1106,11 +1106,13 @@ def _numbered_clip(e, show):
 def _past_the_name(title, show):
     """A special's title without the show's name in front: 'Love Live! Nijigasaki High School Idol Club OVA - NEXT SKY' was taken for
     a concert, for the 'Live' in the name. A 'Live' after the name still is one. -> text"""
-    have = {w for t in [(show or {}).get("title")] + [x.get("title") for x in (show or {}).get("alternateTitles") or []] for w in _re.findall(r"\w+", str(t or "").lower())}
-    words = list(_re.finditer(r"\w+", str(title or "")))
-    i = 0
-    while i < len(words) and words[i].group().lower() in have:
-        i += 1
+    flat = lambda t: [w.lower() for w in _re.findall(r"\w+", str(t or ""))]
+    words, i = list(_re.finditer(r"\w+", str(title or ""))), 0
+    for name in [(show or {}).get("title")] + [x.get("title") for x in (show or {}).get("alternateTitles") or []]:
+        n, k = flat(name), 0
+        while k < min(len(n), len(words)) and words[k].group().lower() == n[k]:
+            k += 1
+        i = max(i, k)   # 'Love Live! Sunshine!! Live Action Movie' keeps its own 'Live'
     return str(title or "")[words[i].start():] if 0 < i < len(words) else str(title or "")
 
 

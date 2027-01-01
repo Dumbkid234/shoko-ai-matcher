@@ -1101,7 +1101,7 @@ check("a title in pieces", [hunter._special_match(t, {"title": "On That Back"}, 
       + [audit._carries_title(_yo, "On That Back", "Yona of the Dawn")], [False, True, True, False])
 _ll = {"title": "Love Live! Nijigasaki High School Idol Club"}
 check("the show's name is no concert", [bool(hunter._RE_SPECIAL_JUNK.search(hunter._past_the_name(t, _ll))) for t in ("Love Live! Nijigasaki High School Idol Club OVA - NEXT SKY", "Love Live! Nijigasaki High School Idol Club 1st Live",
-      "Love Live! Nijigasaki High School Idol Club Chibi 1", "Chapter 1 - Intro - Uehara Ayumu Version", "Live in Tokyo")], [False, True, True, False, True])
+      "Love Live! Nijigasaki High School Idol Club Chibi 1", "Chapter 1 - Intro - Uehara Ayumu Version", "Live in Tokyo", "Love Live! Live Action Movie")], [False, True, True, False, True, True])
 check("old questions are shared out", _eng._share_out([(n,) for n in (5, 1, 2, 3, 4)], {1, 2, 3, 4}), ([(5,), (1,), (2,)], [3, 4]))
 _g0 = {"seasonNumber": 1, "episodeNumber": 8, "absoluteEpisodeNumber": 8, "series": {"seasons": [{"seasonNumber": n} for n in (0, 1, 2)]}}
 check("a season said in words", [hunter._covers(t, e) for t, e in (("[Cleo]Mobile.Suit.Gundam.00.Second.Season.-.08.Dual.Audio.10bit.BD1080p.x265", _g0), ("[Cleo] Mobile Suit Gundam 00 - 08 [BD]", _g0),
