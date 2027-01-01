@@ -756,10 +756,21 @@ def _is_another_you_have(name, minutes, show, slot_title, others):
     return None
 
 
+def _disc(f):
+    """Sonarr's or Radarr's record of a file says it is from a Blu-ray. -> bool"""
+    return "bluray" in str((((f or {}).get("quality") or {}).get("quality") or {}).get("source") or "").lower()
+
+
+def _better_copy(size, disc, kept):
+    """A second copy of something you have is worth a question only when it may be the better one: clearly bigger, and not a web
+    copy beside a Blu-ray ('Afro Samurai: Resurrection'). kept: [(size, disc)] -> bool"""
+    return max(k[0] for k in kept) < 0.9 * size and (disc or not any(k[1] for k in kept))
+
+
 def _your_films():
-    """Films with a file in Radarr. -> [(title, minutes, size)]"""
+    """Films with a file in Radarr. -> [(title, minutes, size, is it a Blu-ray)]"""
     return config.ttl_cached("radarr_films_owned", 600, lambda: [
-        (m.get("title") or "", _minutes(((m.get("movieFile") or {}).get("mediaInfo") or {}).get("runTime")), int((m.get("movieFile") or {}).get("size") or 0))
+        (m.get("title") or "", _minutes(((m.get("movieFile") or {}).get("mediaInfo") or {}).get("runTime")), int((m.get("movieFile") or {}).get("size") or 0), _disc(m.get("movieFile")))
         for m in http_pool.arr_req("radarr", "GET", "/api/v3/movie", timeout=90) or [] if m.get("hasFile")] if config.ANIME_RADARR_URL else [])
 
 
@@ -969,15 +980,15 @@ def remove_misnamed_specials(days=30):
                 named[fid] = original   # sent under a clean name: 'Afro Samurai - S00E01' was 'Afro.Samurai.Resurrection.2009'
             # another special counts only when its own file was downloaded under its own title
             base = _title_tokens(s.get("title") or "")
-            others = films + [(x.get("title") or "", length(i), int(files[i].get("size") or 0)) for i, x in slots.items() if i != fid and i in files
+            others = films + [(x.get("title") or "", length(i), int(files[i].get("size") or 0), _disc(files[i])) for i, x in slots.items() if i != fid and i in files
                               and _title_tokens(x.get("title") or "") - base <= _title_tokens(re.sub(r"[._]", " ", named.get(i) or ""))]
             t = _is_another_you_have(named[fid], length(fid), s.get("title") or "", e.get("title") or "", others)
             if not t or not downloaded_file("sonarr", fid) or users_own_file("sonarr", fid):
                 continue
-            kept = max(o[2] for o in others if o[0] == t)
+            kept = [(o[2], o[3]) for o in others if o[0] == t]
             key, lbl = f"misnamed:sonarr:{fid}", f"S00E{int(e['episodeNumber']):02d} - {e.get('title')}"
             upsert_arr_audit(key, "post_hash", "sonarr", "blatant", s.get("title") or "", lbl, named[fid], f"It is '{t}', which you already have, not '{e.get('title')}'", arr_file_id=fid)
-            if kept < 0.9 * int(files[fid].get("size") or 0):
+            if _better_copy(int(files[fid].get("size") or 0), _disc(files[fid]), kept):
                 continue   # this copy is the bigger one (a remux beside an encode): you choose, it stays on the list
             try:
                 delete_arr_bad_file("sonarr", fid, audit_key=key)
