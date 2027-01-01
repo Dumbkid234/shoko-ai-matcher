@@ -2010,7 +2010,7 @@ def hunt_sonarr(budget, now, report):
                         sev, said = audit.evaluate_grab_rules("sonarr", r["title"], title, target_year=series.get("year"), target_ids={"tvdb_id": series.get("tvdbId")},
                                                               episodes=[{"season": ep.get("seasonNumber"), "episode": ep.get("episodeNumber"), "absolute": ep.get("absoluteEpisodeNumber"),
                                                                          "title": ep.get("title"), "air_date": ep.get("airDate")}])
-                        poor = said if sev == "blatant" else ""
+                        poor = said if sev == "blatant" or (sev and kind == "cutoff") else ""   # an upgrade is never worth a doubt
                     if poor:
                         why = f"left out: {poor[:120]}" if why.startswith("nothing found") else why
                         continue

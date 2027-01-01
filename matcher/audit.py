@@ -526,7 +526,10 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             elif s_rel is None and s_arr is not None and s_arr > 0:
                 cour_reset = bool(re.search(r"\b(part|cour|season|s)\s*[2-9]\b|2nd|3rd|4th", rel, re.I))
                 if e_rel not in (e_arr, abs_arr) and not cour_reset and (abs_arr is None or e_arr == abs_arr or e_rel > abs_arr):
-                    warns.append(f"Release ep #{e_rel} disagrees with Sonarr S{s_arr:02d}E{e_arr:02d} (abs={abs_arr})")
+                    # a show counted from 1 has one numbering: 'El Hazard The Wanderers Ep15' is not its episode 8. One off can be a
+                    # recap someone counted, so that stays a question
+                    far = s_arr == 1 and e_arr == abs_arr and abs(e_rel - e_arr) >= 3 and re.search(rf"(?i)(?:\bep(?:isode)?\.?\s*|_ep|\s-\s)0*{e_rel}(?:v\d)?(?![0-9.])", rel)
+                    (blatant if far else warns).append(f"Release ep #{e_rel} disagrees with Sonarr S{s_arr:02d}E{e_arr:02d} (abs={abs_arr})")
 
     # 4b. The release names another show (Sonarr grabbed or imported the wrong series and renamed it)
     if arr_type == "sonarr":
@@ -568,7 +571,11 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
             except Exception as yx:
                 print(f"[WARN] Same-name check failed: {yx}")
                 other = None
-            if other:
+            own_yrs = _season_years(target_ids, eps) if re.search(rf"[a-z!?)]\s{rel_yr}\s+-\s+\d{{1,3}}(?:v\d)?\s", rel, re.I) and int(eps[0].get("season") or 0) else None
+            later = next((n for n, ys in sorted(_season_years(target_ids, eps, others=True).items()) if rel_yr in ys), None) if own_yrs and rel_yr not in own_yrs else None
+            if later and not other:   # 'Berserk 2017 - 02' is season 2 of the 2016 show
+                blatant.append(f"The release is made for season {later} ({rel_yr}), not season {int(eps[0]['season'])}")
+            elif other:
                 blatant.append(f"Release is the show of the same name from {other}, which you have too, not the {ser_yr} one")
             elif ep_dt:
                 if ep_dt > today + datetime.timedelta(days=14) and rel_yr <= today.year:
