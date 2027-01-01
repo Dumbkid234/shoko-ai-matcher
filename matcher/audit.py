@@ -312,6 +312,12 @@ def _is_an_ova_series(title):
     return "OVA" in kinds and "TV" not in kinds
 
 
+def _named_just_so(name, shows):
+    """The release carries the show's name and nothing else: 'Jormungand Perfect Order - 03' counts from its own 1. -> bool"""
+    flat = lambda t: parser.norm_title(re.sub(r"\s*\(\d{4}\)\s*$", "", str(t or "")))
+    return bool(flat(name)) and flat(name) in {flat(x) for x in shows}
+
+
 def _made_for_season(rel_yr, own, others):
     """'Tenchi Muyo! GXP - Paradise Begins Arc (2023) - S01E01' is TVDB's season 2 of a show from 2002: a year in brackets that is far
     from this season's and exactly another's. own / others: {years}, {season: {years}}. -> season or None"""
@@ -528,7 +534,7 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                 if e_rel not in (e_arr, abs_arr) and not cour_reset and (abs_arr is None or e_arr == abs_arr or e_rel > abs_arr):
                     # a show counted from 1 has one numbering: 'El Hazard The Wanderers Ep15' is not its episode 8. One off can be a
                     # recap someone counted, so that stays a question
-                    far = s_arr == 1 and e_arr == abs_arr and abs(e_rel - e_arr) >= 3 and re.search(rf"(?i)(?:\bep(?:isode)?\.?\s*|_ep|\s-\s)0*{e_rel}(?:v\d)?(?![0-9.])", rel)
+                    far = _named_just_so(parsed["title"], [target_title] + list((target_ids or {}).get("alt_titles") or [])) and s_arr == 1 and e_arr == abs_arr and abs(e_rel - e_arr) >= 3 and re.search(rf"(?i)(?:\bep(?:isode)?\.?\s*|_ep|\s-\s)0*{e_rel}(?:v\d)?(?![0-9.])", rel)
                     (blatant if far else warns).append(f"Release ep #{e_rel} disagrees with Sonarr S{s_arr:02d}E{e_arr:02d} (abs={abs_arr})")
 
     # 4b. The release names another show (Sonarr grabbed or imported the wrong series and renamed it)

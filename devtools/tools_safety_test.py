@@ -1082,6 +1082,8 @@ check("an upgrade keeps the dub", [bool(hunter._poor_upgrade({"title": t, "size"
 _bf = lambda *ns: [{"path": str(n), "episodes": [{"id": n}] if n else []} for n in ns]
 check("unread extras of a complete pack", [len(hunter._without_bonus(v, {1: {}, 2: {}})) for v in (_bf(1, 2, 0, 0), _bf(1, 0), _bf(1, 1, 2, 0))], [2, 2, 4])
 check("a bigger second copy", [audit._better_copy(*x) for x in ((9, True, [(4, True)]), (9, False, [(4, True)]), (9, False, [(4, False)]), (4, True, [(4, False)]))], [True, False, True, False])
+_nf = lambda rel, show, e: audit.evaluate_grab_rules("sonarr", rel, show, target_year=1995, episodes=[{"season": 1, "episode": e, "absolute": e, "title": "Reunion", "air_date": "1995-11-24"}])[0]
+check("a number far from the episode", [_nf("[Exiled-Destiny]_El_Hazard_The_Wanderers_Ep15v2_(08B51631).mkv", "El Hazard: The Wanderers", 8), _nf("[X] El Hazard The Wanderers - 15 [480p].mkv", "El Hazard: The Wanderers", 15), _nf("[Lulu] Jormungand Perfect Order - 03 [BD Remux 1080p].mkv", "Jormungand", 15) == "blatant"], ["blatant", "", False])
 check("release groups", [hunter._release_group_of(t) for t in ("[Moozzi2] Yawara! - 05", "Yawara - 005 (DVD 480p) (NakamaSub)", "Yawara.S01E05.DVD.x264-GRP.mkv", "Yawara 5")], ["moozzi2", "nakamasub", "grp", "yawara 5"])
 hunter._season_titles = _ost
 check("a group's shorthand", [audit._group_shorthand(n, ["Yowamushi Pedal"]) for n in ("anihls-yow.e18.1080p.webrip.mkv", "anihls-one.e18.mkv", "Yowapeda.S01E18-ANiHLS")], [True, False, False])
