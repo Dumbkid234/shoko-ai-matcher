@@ -379,6 +379,14 @@ def _other_by_its_name(rel, eps, target_ids, library, all_eps):
         for s in library:
             if s is not mine and names & _names_of(s) and size(s) == int(m[2]):
                 return f"The release is the show of the same name from {s.get('year')}: its season {sn} has {m[2]} episodes, this one's {size(mine)}"
+    # '[HorribleSubs] Digimon Adventure - 05' isn't the show of 1999: these groups only ever had what was on at the time
+    last = str(mine.get("lastAired") or mine.get("previousAiring") or mine.get("year") or "")[:4]
+    g = re.match(r"\s*\[?(HorribleSubs|SubsPlease|Erai-raws)\b\]?[\s._]*(.+?)[\s._]+-[\s._]+0*(\d{1,4})(?:v\d)?\b", str(rel or ""), re.I)
+    if g and len(eps) == 1 and last.isdigit() and int(last) < 2009 and not re.search(r"(?<!\d)(?:19[5-9]\d|200\d)(?!\d)|\bS\d{1,2}", g[2]):
+        said = parser.norm_title(re.sub(r"[._]", " ", g[2]))
+        for x in animedb.lookup_title(said) if said in names else []:
+            if int(x.get("year") or 0) >= 2009 and x.get("type") in ("TV", "ONA") and int(x.get("episodes") or 9999) >= int(g[3]) and int(x.get("anidb_id") or 0) not in hunter_entries(mine):
+                return f"Release is named for another anime: '{x['title']}' ({x.get('year')}), not {mine.get('title')}"
     # 'Nanoha EXGV - 10': short for another show of yours that carries the same name, 'Nanoha EXCEEDS Gun Blaze Vengeance'
     first = parser.norm_title(re.split(r"\s-\s*\d|[\[(]|\sS\d", flat)[0])
     near = max((n for n in names if first.startswith(n + " ")), key=len, default="")
@@ -412,7 +420,9 @@ def _other_by_its_name(rel, eps, target_ids, library, all_eps):
     if len(rest.split()) >= 3 and len(rest) >= 12:
         ours = {int(x["anidb_id"]) for n in [mine.get("title")] + [a.get("title") for a in mine.get("alternateTitles") or []] for x in animedb.lookup_title(n or "") if x.get("anidb_id")}
         seasons = set(hunter_entries(mine))
-        for x in animedb.lookup_title(rest) + animedb.longer_titles(rest):
+        # a name of the show itself behind the other one: 'Nijigasaki High School Idol Club Love Live Nijigasaki Gakuen School Idol Doukoukai'
+        same = rest in names or any(x.get("anidb_id") and int(x["anidb_id"]) in ours | seasons for x in animedb.lookup_title(rest))
+        for x in [] if same else animedb.lookup_title(rest) + animedb.longer_titles(rest):
             if x.get("anidb_id") and int(x["anidb_id"]) not in ours | seasons:
                 return f"Release is named for another anime: '{x['title']}' ({x.get('year')}), not {mine.get('title')}"
     if m[1] and len(eps) == 1 and int(m[1]) == int(eps[0].get("episode") or 0):
