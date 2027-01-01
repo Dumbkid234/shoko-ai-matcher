@@ -101,6 +101,7 @@ AniDB/Shoko, TVDB/Sonarr and TMDB/Radarr often disagree on anime seasons, split 
   - v10.78: a pack named by episode titles only ('01 Ryoko Resurrected') no longer counts as 'another show' when the title is the slot's own episode; a downloaded file is no longer doubted because TVDB dates the episode in the future (early streaming drops). Finished downloads Sonarr lost track of (dropped from the queue, never imported or failed) are imported when Sonarr reads every file as still-empty episodes of the grabbed series.
   - v11.5.6: an upgrade is never taken with any doubt about the release; a release whose number is far from the episode's, or whose year is another season's ('Berserk 2017 - 02'), is refused. 'Birdy.Decode.2-01' is read as season 2, and an indexer's own 'S01' no longer hides a later season's title ('Star Blazers S01 - The Bolar Wars').
     'Second Season - 08' and 'Hidamari Sketch x 365 Ep 07' never go over season 1, and one unnumbered episode is no season pack.
+    The download guard checks the same for Sonarr's own grabs, with the season Sonarr lists for each title ('Re Hamatora' is season 2), and removes what came in that way.
     A new version asks the AI again about two waiting files per scan instead of all at once, so the hunt doesn't wait an hour.
   - v11.5.5: a web copy of a film you have on Blu-ray is removed from a special's place without asking, even when it is bigger.
   - v11.5.4: a season that AniDB has as an OVA series of its own (Tenchi Muyo! GXP season 2) is found and matched too.

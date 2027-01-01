@@ -1218,7 +1218,7 @@ def _names_another_anime(rel, s, ep):
     return why if sev == "blatant" and any(x in str(why) for x in ("Release is named for another anime", "The release is a film by its own name", "The release is part ", "The release is made for season ")) else ""
 
 
-def remove_other_programs(days=4):
+def remove_other_programs(days=14):
     """Imports of the last days that another_program names, or that the guard would refuse today as another anime. Downloads
     only, and never against AniDB's hash; the episode is searched again. -> removed"""
     since, done = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400)), 0
