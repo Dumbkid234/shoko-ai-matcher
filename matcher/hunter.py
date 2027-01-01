@@ -720,6 +720,8 @@ def _special_match(rel_title, ep, named, show_title=""):
         return False
     rel = audit._title_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
     hit = len(words & rel) / len(words)
+    if not named and not audit._in_one_piece(rel_title, ep.get("title")):
+        return False   # 'On That Back' was found in pieces in another show's long name: 'on Time ... Back Attacker ... That Rumor'
     return hit >= 0.75 if named else (len(words) >= 3 and hit >= 0.9 and not _names_other_work(rel_title, ep, show_title, words))
 
 

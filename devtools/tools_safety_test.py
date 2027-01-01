@@ -1096,6 +1096,9 @@ check("parts in one file", [[e["episode_id"] for e in r] for r in _eng._part_run
 check("closest entries", [(s_, [e["episode_id"] for e in es]) for s_, es, _w in _eng._close_to_file([(7, _gs)], "Solomons Holiday Prequel", 3.6)][:1] + [(s_, [e["episode_id"] for e in es]) for s_, es, _w in _eng._close_to_file([(7, _gs)], "Amuro cant go back", 2.6)][:1],
       [(7, [9]), (7, [1, 2, 3, 4])])
 check("lengths as AniDB rounds them", [_eng._length_fits(*x) for x in ((23.7, 25), (3.6, 4), (20, 25), (1.2, 4), (24, None))], [True, True, False, False, False])
+_yo = "I.May.Be.a.Guild.Receptionist.but.Ill.Solo.Any.Boss.to.Clock.Out.on.Time.S01E06.I.May.Be.Silver.Swords.Back.Attacker.but.Im.Gonna.Catch.the.Jerk.Who.Started.That.Rumor.1080p"
+check("a title in pieces", [hunter._special_match(t, {"title": "On That Back"}, n, "Yona of the Dawn") for t, n in ((_yo, False), ("Yona.of.the.Dawn.On.That.Back.1080p", True), ("[X] Akatsuki no Yona - On That Back [1080p]", False))]
+      + [audit._carries_title(_yo, "On That Back", "Yona of the Dawn")], [False, True, True, False])
 check("old questions are shared out", _eng._share_out([(n,) for n in (5, 1, 2, 3, 4)], {1, 2, 3, 4}), ([(5,), (1,), (2,)], [3, 4]))
 _g0 = {"seasonNumber": 1, "episodeNumber": 8, "absoluteEpisodeNumber": 8, "series": {"seasons": [{"seasonNumber": n} for n in (0, 1, 2)]}}
 check("a season said in words", [hunter._covers(t, e) for t, e in (("[Cleo]Mobile.Suit.Gundam.00.Second.Season.-.08.Dual.Audio.10bit.BD1080p.x265", _g0), ("[Cleo] Mobile Suit Gundam 00 - 08 [BD]", _g0),
