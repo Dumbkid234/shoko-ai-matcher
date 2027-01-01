@@ -101,6 +101,7 @@ AniDB/Shoko, TVDB/Sonarr and TMDB/Radarr often disagree on anime seasons, split 
   - v10.78: a pack named by episode titles only ('01 Ryoko Resurrected') no longer counts as 'another show' when the title is the slot's own episode; a downloaded file is no longer doubted because TVDB dates the episode in the future (early streaming drops). Finished downloads Sonarr lost track of (dropped from the queue, never imported or failed) are imported when Sonarr reads every file as still-empty episodes of the grabbed series.
   - v11.6.0: the AI sees the closest specials of a show and its relatives by title and length, understands several short parts in one file, and isn't overruled by a disc's date or for naming a right episode it hadn't been shown.
     A short special title has to stand in a release in one piece ('On That Back' was found scattered over another show's long name).
+    Specials: words like 'Stage', 'Extra' or 'Live' only make a special a question for the AI, which now reads every description and knows OADs and recaps; clips and promos that came on with the show go off.
     A show called 'Love Live!' no longer has its OVAs taken for concerts.
   - v11.5.11: a film's name is no season ('Hello World S01' for Another World), a special's title in front of a regular number is only the show's name, and numbered runs of one-minute clips aren't fetched.
   - v11.5.10: '... S2 | Oreimo 2' is season 2, not episode 2 of season 1.
