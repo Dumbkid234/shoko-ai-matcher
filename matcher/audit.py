@@ -30,12 +30,18 @@ def _names_special(rel, title):
     return len(w) >= 4 and sum(len(x) for x in w) >= 16 and set(w) <= set(parser.norm_title(re.sub(r"[\[\]()._]", " ", rel or "")).split())
 
 
+def _in_one_piece(rel, title):
+    """A short title stands in the release word behind word; of a long one the words are enough. -> bool"""
+    flat = lambda t: parser.norm_title(re.sub(r"[\[\]()._]", " ", t or ""))
+    return len(flat(title).split()) > 5 or f" {flat(title)} " in f" {flat(rel)} "
+
+
 def _carries_title(rel, title, show=""):
     """The release says this episode's whole title ('[Anime Time] Pokemon - 1213 - The Road Most Traveled'): whatever show or
     number it goes by, it is this episode. Two words of its own at least, not just the show's name. -> bool"""
     w = set(x for x in parser.norm_title(title or "").split() if not x.isdigit())
     own = w - set(parser.norm_title(show or "").split())
-    return (len(own) >= 2 and sum(len(x) for x in own) >= 10
+    return (len(own) >= 2 and sum(len(x) for x in own) >= 10 and _in_one_piece(rel, title)
             and w <= set(parser.norm_title(re.sub(r"[\[\]()._]", " ", rel or "")).split()))
 
 

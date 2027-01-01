@@ -720,6 +720,8 @@ def _special_match(rel_title, ep, named, show_title=""):
         return False
     rel = audit._title_tokens(_re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", rel_title))
     hit = len(words & rel) / len(words)
+    if not named and not audit._in_one_piece(rel_title, ep.get("title")):
+        return False   # 'On That Back' was found in pieces in another show's long name: 'on Time ... Back Attacker ... That Rumor'
     return hit >= 0.75 if named else (len(words) >= 3 and hit >= 0.9 and not _names_other_work(rel_title, ep, show_title, words))
 
 
@@ -862,12 +864,15 @@ def _special_in_other_series(ep, sid, show_title):
 # extras you don't collect. Recaps, digests and compilations are NOT here: many count as part of the main series
 # (compilation films, recap episodes between cours, re-edits), so they are collected like any special
 _RE_SPECIAL_JUNK = _re.compile(
-    r"\b(preview|trailer|commercial|cm|pv|promo|creditless|nc ?op|nc ?ed|opening|ending|picture drama|making of|"
-    r"behind the scenes|interview|talk|event|live|stage|music video|amv|mv|character song|"
-    r"bonus|extras?|omake|mini|shorts?|chibi|corner|radio|drama cd|audio drama|commentary|commentaries|production diary|"
-    r"outtakes?|discussion|q ?& ?a|voice actors?|seiyuu?|cast plays|setting image|image collection|"
-    r"broadcast commemoration|picture show|staff talk|documentary|late show|"
-    r"sound novel|special program|inside look)\b", _re.I)
+    r"\b(preview|trailer|commercial|cm|pv|promo|promotional|creditless|clean (?:opening|ending|closing)|nc ?op|nc ?ed|picture drama|making of|"
+    r"behind the scenes|interview|live[- ]action|music video|amv|mv|character song|radio|drama cd|audio drama|voice drama|"
+    r"commentary|commentaries|production diary|outtakes?|discussion|q ?& ?a|voice actors?|seiyuu?|cast plays|setting image|image collection|"
+    r"broadcast commemoration|picture show|staff talk|documentary|late show|sound novel|inside look)\b", _re.I)
+# words that are an extra's as often as a story's: 'Live For You!', 'Road to the Top Part 2 - A Glorious Stage', 'NEKOPARA OVA Extra',
+# 'Holy Grail War Opening Act Compilation'. They make a special a question for the judge, not a no
+_RE_SPECIAL_MAYBE = _re.compile(r"\b(opening|ending|talk|event|live|stage|bonus|extras?|omake|mini|shorts?|chibi|corner|special program)\b", _re.I)
+# comes with a volume of the manga: an OAD
+_RE_BUNDLED = _re.compile(r"\b(?:manga|novel|volume|vol\.?)\b[^.]{0,80}\b(?:bundles?d?|limited edition|original anime|OVA|OAD)\b|\b(?:OVA|OAD)\b[^.]{0,60}\b(?:vol\.?|volume|limited edition)\b", _re.I)
 # a description that hints at one: only a hint (stories mention interviews and voice actors too), so the judge reads it
 _RE_OVERVIEW_HINT = _re.compile(
     r"live[- ]action|interview|commentar|behind[- ]the[- ]scenes|making[- ]of|voice (?:cast|act)|main cast|seiyuu?|"
@@ -1101,6 +1106,29 @@ def _numbered_clip(e, show):
     return any(c == n or c.startswith(n + " ") for c in config.ttl_cached(f"clips:{show['tvdbId']}", 21600, clips))
 
 
+def _extra_kind(e, show):
+    """What a special's title says about it: 'sure' an extra (or a few minutes with a word of one), 'maybe', or ''."""
+    t = _past_the_name(e.get("title"), show)
+    if _RE_SPECIAL_JUNK.search(t):
+        return "sure"
+    if _RE_SPECIAL_MAYBE.search(t):
+        return "sure" if 0 < int(e.get("runtime") or 0) < 10 else "maybe"
+    return ""
+
+
+def _past_the_name(title, show):
+    """A special's title without the show's name in front: 'Love Live! Nijigasaki High School Idol Club OVA - NEXT SKY' was taken for
+    a concert, for the 'Live' in the name. A 'Live' after the name still is one. -> text"""
+    flat = lambda t: [w.lower() for w in _re.findall(r"\w+", str(t or ""))]
+    words, i = list(_re.finditer(r"\w+", str(title or ""))), 0
+    for name in [(show or {}).get("title")] + [x.get("title") for x in (show or {}).get("alternateTitles") or []]:
+        n, k = flat(name), 0
+        while k < min(len(n), len(words)) and words[k].group().lower() == n[k]:
+            k += 1
+        i = max(i, k)   # 'Love Live! Sunshine!! Live Action Movie' keeps its own 'Live'
+    return str(title or "")[words[i].start():] if 0 < i < len(words) else str(title or "")
+
+
 def _special_wanted(e, today, show=None):
     """Real content worth keeping: aired, full length (20+ min) or untimed but called an OVA/movie, not a recap,
     preview, picture drama or other extra, and not 'TBA'. A 10-19 minute special counts when it is a real OVA:
@@ -1108,7 +1136,8 @@ def _special_wanted(e, today, show=None):
     t = (e.get("title") or "").strip()
     if not t or t.upper() in ("TBA", "TBD") or not e.get("airDate") or e["airDate"] > today:
         return False
-    if _RE_SPECIAL_JUNK.search(t):
+    kind = _extra_kind(e, show)
+    if kind == "sure":
         return False
     rt = int(e.get("runtime") or 0)
     if show is not None:
@@ -1119,8 +1148,14 @@ def _special_wanted(e, today, show=None):
         # an OVA of its own counts at any length (Railgun's 6-minute 'All the Important Things I Learned in a
         # Bathhouse' is AniDB's OVA 'Daiji na Koto wa Zenbu Sentou ni Osowatta'); otherwise the specials judge's
         # verdict decides, at any length: Soul Eater's 51 'Late Show' rebroadcasts run 25 minutes
+        if kind == "maybe" and _judged(e) == "skip":
+            return False   # 'Sword Art Offline: Extra Edition', whatever AniDB files it under
         if _real_short_ova(e, show):
             return True
+        if _RE_BUNDLED.search(str(e.get("overview") or "")) and rt >= 5 and not _overview_hint(e):
+            return True   # Seitokai Yakuindomo's 'The 17th volume of the manga will bundle an original anime DVD'
+        if kind == "maybe" and _judged(e) != "keep":
+            return False   # waits for the judge
         if rt >= 40 and _live_action(e, show):
             return False   # you collect anime only
         v = _judged(e)
@@ -1132,8 +1167,10 @@ def _special_wanted(e, today, show=None):
 
 def _never_wanted(e, show):
     """Live action, or an extra by its description (cast interviews, staff talks, promotion). -> bool"""
-    if _overview_hint(e) and _judged(e) == "skip":
+    if _judged(e) == "skip" and (_overview_hint(e) or (_judged_by_now(e) and int(e.get("runtime") or 0) < 20)):
         return True
+    if _extra_kind(e, show) == "sure" or (0 < int(e.get("runtime") or 0) < min(5, 0.45 * float(show.get("runtime") or 0)) and not _real_short_ova(e, show)):
+        return True   # 'Clean Opening', 'Promo 1', 'Mini Anime #9': on since the show was added with everything monitored
     return (int(e.get("runtime") or 0) >= 40 or bool(_re.match(r"\W*live[- ]action", str(e.get("overview") or ""), _re.I))) and _live_action(e, show)
 
 
@@ -1200,11 +1237,11 @@ def _judge_candidates(eps, today, show):
     return [e for e in eps if e.get("seasonNumber") == 0 and not e.get("hasFile")
             and (e.get("title") or "").strip().upper() not in ("", "TBA", "TBD") and e.get("airDate") and e["airDate"] <= today
             and (int(e.get("runtime") or 0) == 0 or int(e.get("runtime") or 0) >= 10)
-            and not _RE_SPECIAL_JUNK.search(e.get("title") or "") and _judged(e) is None
+            and _extra_kind(e, show) != "sure" and (_judged(e) is None or not _judged_by_now(e))
             and (_overview_hint(e) or not _real_short_ova(e, show))]
 
 
-SPECIALS_JUDGE_PER_RUN = 15   # shows whose short specials the model sorts per run (each one call)
+SPECIALS_JUDGE_PER_RUN = 40   # shows whose short specials the model sorts per run (each one call)
 
 
 def _overview_hint(e):
@@ -1215,6 +1252,22 @@ def _judged_table(c):
     c.execute("CREATE TABLE IF NOT EXISTS specials_judged (episode_id INTEGER PRIMARY KEY, series_id INTEGER, label TEXT, verdict TEXT, ts INTEGER)")
     if "described" not in {r[1] for r in c.execute("PRAGMA table_info(specials_judged)")}:
         c.execute("ALTER TABLE specials_judged ADD COLUMN described INTEGER DEFAULT 0")   # 1: the judge read the description
+    if "rules" not in {r[1] for r in c.execute("PRAGMA table_info(specials_judged)")}:
+        c.execute("ALTER TABLE specials_judged ADD COLUMN rules INTEGER DEFAULT 0")
+
+
+JUDGE_RULES = 3   # raised when the judge's instructions change: the undecided ones of every show are judged again, the old verdict counts until then
+
+
+def _judged_by_now(e):
+    """The verdict was given under today's instructions. -> bool"""
+    try:
+        with db.db_conn() as c:
+            _judged_table(c)
+            r = c.execute("SELECT rules FROM specials_judged WHERE episode_id=?", (int(e["id"]),)).fetchone()
+        return bool(r and int(r[0] or 0) >= JUDGE_RULES)
+    except Exception:
+        return False
 
 
 def _judged(e):
@@ -1239,17 +1292,22 @@ def judge_short_specials(show, cands):  # any length
     if not cands:
         return {}
     lines = "\n".join(f"{int(e['id'])}: S00E{int(e.get('episodeNumber') or 0):02d} '{e.get('title') or ''}' ({int(e.get('runtime') or 0)} min, {str(e.get('airDate') or '?')[:4]})"
-                       + (f" DESCRIPTION: {' '.join(str(e.get('overview')).split())[:260]}" if _overview_hint(e) else "")
+                       + (f" DESCRIPTION: {' '.join(str(e.get('overview')).split())[:260]}" if str(e.get("overview") or "").strip() else "")
                        for e in cands[:40])
     prompt = ("You sort the SPECIALS of an anime series for a collector.\n"
               "SKIP only these kinds: picture shows / picture dramas (still images with voice), commentaries (audio or "
               "animated), cast or voice-actor shows, staff talks, production diaries, making-of or storyboard comparisons, "
               "rebroadcast or 'late show' versions of TV episodes, live-action films or dramas, promotional introductions "
-              "('What's <series>', pre-broadcast specials), and gag shorts (a "
-              "numbered run of short comedy/chibi bonus clips, or a chibi spin-off of the series in short parts).\n"
+              "('What's <series>', pre-broadcast specials with the cast), concerts and stage events (filmed people), voice dramas, character "
+              "introductions, mock talk shows by the characters ('Sword Art Offline'), demonstration films (an 'Air Show' of the series' machines), and gag shorts (a numbered run of short comedy/chibi bonus clips named alike, or a chibi spin-off in short parts).\n"
               "KEEP everything else: OVAs, OADs, ONAs, story specials, extra episodes, bonus episodes with a story, "
               "crossovers, prologues, epilogues, and also recaps, digests, compilation films and re-edits (they count as "
               "part of the series) - even when short.\n"
+              "These are KEEP too, although they look like extras: an episode that came with a volume of the manga (OAD; its title is often "
+              "two or three chapter titles joined by ' / '); 'Playback', 'Catch-Up', 'Retrospective', 'Compilation', 'Soushuuhen', 'Special "
+              "Edition: Episode 1' (recaps and re-edits of the anime); a story in numbered parts '(1)', '(2)'; an animated omnibus of several short stories in one special ('Compilation Extra', 'EXTRA PART'); an animated special made for a "
+              "festival or a tour; titles with 'Live', 'Stage', 'Extra' or 'Opening' that belong to a story.\n"
+              "The minutes may be the show's usual length, filled in by the database: a short clip can be listed with 25.\n"
               "Where a DESCRIPTION is given it decides, not the title: skip when the special itself IS an interview, cast or "
               "staff appearance, live-action program or promotion; keep when it tells an animated story or is a recap, "
               "even if the text mentions actors, a stage play or an interview.\n"
@@ -1270,7 +1328,7 @@ def judge_short_specials(show, cands):  # any length
     out = {int(k): str(v).lower() for k, v in (j or {}).items() if str(k).isdigit() and int(k) in ids and str(v).lower() in ("keep", "skip")}
     with db.db_conn() as c:
         _judged_table(c)
-        c.executemany("INSERT OR REPLACE INTO specials_judged (episode_id, series_id, label, verdict, ts, described) VALUES (?,?,?,?,?,1)",
+        c.executemany(f"INSERT OR REPLACE INTO specials_judged (episode_id, series_id, label, verdict, ts, described, rules) VALUES (?,?,?,?,?,1,{JUDGE_RULES})",
                       [(i, int(show["id"]), next((str(e.get("title") or "")[:80] for e in cands if int(e["id"]) == i), ""), v, int(time.time()))
                        for i, v in out.items()])
     return out

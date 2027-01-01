@@ -273,6 +273,51 @@ def _ep_line(e):
             + ("HAS_FILE" if e.get("has_file") else "EMPTY"))
 
 
+def _length_fits(minutes, listed):
+    """AniDB's length, rounded to minutes or to five, could be this file's. -> bool"""
+    a, b = float(minutes or 0), float(listed or 0)
+    return bool(a and b and abs(a - b) <= (1.1 if b < 13 else max(2.6, 0.08 * b)))
+
+
+def _likeness(a, b):
+    """How much of the shorter title is in the other, plurals and possessives aside: 'Solomons Holiday Prequel' and 'Solomon Holiday
+    (Part 1)' -> 1.0"""
+    small = {"the", "and", "part", "episode", "special", "for", "with"}
+    words = lambda t: {re.sub(r"s$", "", w) for w in re.findall(r"[a-z0-9]{3,}", re.sub(r"'s\b|'", "", str(t or "").lower().replace("\u2019", "'"))) if w not in small}
+    x, y = words(a), words(b)
+    return len(x & y) / min(len(x), len(y)) if x and y else 0.0
+
+
+def _part_runs(eps, minutes):
+    """Short episodes that are one thing in parts and together as long as the file: 'Amuro Can't Go Home (1)' to '(4)' in one file
+    of 2.6 minutes. -> [[episode]]"""
+    runs = {}
+    for e in eps:
+        m = re.match(r"(.{4,}?)[\s:,-]*(?:\(\s*\d+\s*\)|(?:part|pt\.?|episode)\s*\d+\)?)\s*$", str(e.get("title") or ""), re.I)
+        if m:
+            runs.setdefault((e.get("type"), m[1].lower()), []).append(e)
+    return [r for r in runs.values() if 2 <= len(r) <= 8 and all(x.get("duration_min") for x in r)
+            and (_length_fits(minutes, sum(float(x["duration_min"]) for x in r)) or len({round(float(x["duration_min"]), 1) for x in r}) == 1 and _length_fits(minutes, r[0]["duration_min"]))]
+
+
+def _close_to_file(lists, title, minutes, most=10):
+    """What a special could be, out of every episode, special and trailer of the show and its relatives: like its title or as long as
+    the file. The list the AI got stopped at the first few specials, and it answered that the one it looked for doesn't exist.
+    lists: [(series id, [episode])] -> [(series id, [episodes], why)]"""
+    out = []
+    for sid, eps in lists:
+        for run in _part_runs(eps, minutes):
+            like = _likeness(title, run[0].get("title"))
+            if like >= 0.5:
+                out.append((1.5 + like, sid, run, "parts of one thing, together in this file"))
+        for e in eps:
+            like, fits = _likeness(title, e.get("title")), _length_fits(minutes, e.get("duration_min"))
+            if like >= 0.5 or (fits and e.get("type") in ("Special", "Other")):
+                out.append((like + (0.6 if fits else 0), sid, [e], " and ".join(w for w, ok in (("title", like >= 0.5), ("length", fits)) if ok)))
+    out.sort(key=lambda x: -x[0])
+    return [x[1:] for x in out[:most]]
+
+
 def _short_and_off(mi, listed):
     """A special of a few minutes and a file of another length: My-HiME's 1:25 and 4:16 lay in each other's slots. -> warning or ''"""
     dur, want = float((mi or {}).get("duration_min") or 0), float(listed or 0)
@@ -1160,6 +1205,8 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         """TVDB's day for a special can be plain wrong (Aquarion's film 'The Wings of Glory' two months late, Gundam-san's shorts two years):
         an answer that fits the file's length closely and is given again after the warning is kept, for you to approve. -> bool"""
         d, ln = float(mi.get("duration_min") or 0), float(ep_len.get((sid_, eid_)) or 0)
+        if arr_is_special and _length_fits(d, ln) and _likeness(file_ep_title or arr_title_chk, valid_eps[(sid_, eid_)][3]) >= 0.5:
+            return True   # title and length agree: TVDB has Gundam-san's shorts on the day of the discs
         return bool(arr_is_special and (sid_, eid_) in date_warned and d and ln and abs(d - ln) <= max(0.6, 0.08 * ln))
 
     def _known_series(sid_):
@@ -1211,6 +1258,22 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         lines = [_ep_line(e) for e in eps_show]
         preloaded.append(f"SERIES {sid} (AniDB {s.get('anidb_id')}): {s['name']} (total_eps={len(eps)})\n  " + "\n  ".join(lines))
 
+    close_lines = []
+    if arr_is_special or not arr_eps_chk or (arr_hint or {}).get("look_closely"):
+        try:
+            sids = [(int(s["series_id"]), s.get("anidb_id")) for s in initial_series[:4] if s.get("series_id")]
+            for _sid, aid_ in sids[:2]:
+                for r_ in clients.shoko_related_anidb(aid_, cache=cache):
+                    if r_.get("shoko_id") and int(r_["shoko_id"]) not in [x[0] for x in sids] and len(sids) < 14:
+                        sids.append((int(r_["shoko_id"]), r_.get("anidb_id")))
+                        valid_series.setdefault(int(r_["shoko_id"]), r_.get("title") or "")
+            lists = [(s_, clients.shoko_list_episodes(s_, cache=cache)) for s_, _a in sids]
+            for s_, es_, why_ in _close_to_file(lists, file_ep_title or arr_title_chk, mi.get("duration_min")):
+                record_eps(s_, es_)
+                close_lines.append(f"series {s_} ({valid_series.get(s_) or ''}) fits by {why_}: " + " + ".join(_ep_line(e) for e in es_))
+        except Exception as ex:
+            print(f"[WARN] Close specials: {ex}")
+
     early_note = ""
     if not arr_dt_chk or arr_dt_chk > today or arr_title_chk.upper() in ("TBA", "TBD"):
         early_note = "\nNOTE: Sonarr/Arr says unreleased/future/TBA. Use web_search or search_anilist_mal to verify early streaming drops (AMZN/NF/CR) and set metadata_flag='early_release' or 'wrong_metadata'."
@@ -1222,6 +1285,11 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         "- For S00: Sonarr S00E04 / S00E52 is TVDB's Specials counter; map to Episode 1 / Other 1 of the matching AniDB special/movie series.\n"
         "- NEVER match a 2023-2026 file to a 1970s-2021 series just because episode numbers match.\n"
         "- LENGTH: each episode line gives AniDB's length. Compare it with MEDIAINFO duration_min: the right episode is normally within a minute or two. Between two similar titles the one with the file's length is right.\n"
+        "- DATES OF SPECIALS: Sonarr's day for a special is often a disc's or a streaming day, months or years after AniDB's. Never turn down a special for its day when title and length fit.\n"
+        "- SEVERAL IN ONE FILE: short episodes that are one story in parts ('(1)' to '(4)', '1-1' to '1-4', a numbered run named 'A...F') may sit together in one file. When one alone is too short and together they are as long as the file, submit ALL their ids in episode_ids.\n"
+        "- NOT ONLY EPISODES: specials (S), trailers and promos (T) and others (O) are entries too. When the file is one of them, that is the match.\n"
+        "- The lists above are cut short. Before you say an entry doesn't exist, call list_series_episodes with search=<a word of the title>.\n"
+        "- AN ENTRY WITHOUT A REAL TITLE ('OVA', 'Episode S1', 'Special 1') is matched by its series, its length and its day.\n"
         "- Prefer EMPTY episodes over HAS_FILE (1 file per episode).\n"
         "- A SPECIAL MAY BELONG TO ANOTHER ANIME: TVDB lists some OVAs as specials of a related show. When the file is really an episode of another AniDB entry, that IS the match: import_anidb_series(anidb_id) if needed, then submit that entry's episode. Never answer 'no match' only because it isn't an episode of the show in the folder name.\n"
         "- ORDERING CHECK: Before claiming wrong_metadata on an episode number/date gap, use web_search to check Broadcast vs DVD vs Chronological vs Streaming orderings.\n"
@@ -1291,6 +1359,7 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         f"GLOBAL_UNADDED_ANIDB: {json.dumps(global_unadded[:12], ensure_ascii=False)}\n"
         f"SIBLING FILES IN SAME FOLDER: {json.dumps(sib_lines, ensure_ascii=False) if sib_lines else 'None'}\n"
         + (f"SAME-SHOW ENTRIES WHOSE EPISODE LENGTH FITS THIS {round(float(mi.get('duration_min')))}-MIN FILE (anime-offline-database; a recap/omnibus/film cut is usually one of these, not a TV episode; import it with import_anidb_series if it isn't local): {json.dumps(length_fit, ensure_ascii=False)}\n" if length_fit else "")
+        + ("CLOSEST ENTRIES of this show and its relatives (by title, length or both; check them first, none of them has to be right):\n  " + "\n  ".join(close_lines) + "\n" if close_lines else "")
         + llm_agent.lessons_for("match", f"{filename} {' '.join(str(x.get('name') or '') for x in initial_series[:3] if isinstance(x, dict))}") +
         f"LOCAL SERIES CANDIDATES: {json.dumps(initial_series[:12], ensure_ascii=False)}\n\n"
         f"PRELOADED LOCAL EPISODES:\n" + ("\n\n".join(preloaded) if preloaded else "None")
@@ -1531,6 +1600,8 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         owners = {s for (s, e) in valid_eps if e in eids}
         if len(owners) == 1 and all((next(iter(owners)), eid) in valid_eps for eid in eids):
             sid = next(iter(owners))
+    if proposal.get("matched") and sid is not None and eids and int(sid) in valid_series and not all((int(sid), eid) in valid_eps for eid in eids):
+        record_eps(int(sid), clients.shoko_list_episodes(int(sid), cache=cache))   # right, but it stood in no list it was shown
     if proposal.get("matched") and sid is not None and eids and all((int(sid), eid) in valid_eps for eid in eids):
         sid = int(sid)
         ep_dt = parser.parse_date(valid_eps[(sid, eids[0])][2])
@@ -1572,6 +1643,8 @@ def run_agent_match(file_id, rel_path, filename, arr_hint, initial_series, globa
         }, imported_any
 
     aid = proposal.get("anidb_id")
+    if proposal.get("matched") and aid is not None and sid is None and str(aid).isdigit() and clients.shoko_by_anidb(int(aid), cache=cache):
+        valid_anidb.setdefault(int(aid), clients.shoko_by_anidb(int(aid), cache=cache)["name"])   # it is in Shoko already: no invention
     r_start = parser.normalize_range_val(proposal.get("range_start"))
     r_end = parser.normalize_range_val(proposal.get("range_end")) or r_start
     if proposal.get("matched") and aid is not None and not r_start and sid is None and eids and len(eids) <= 3 \
