@@ -175,7 +175,8 @@ def parse_anime_filename(filename):
             abs_ep = int(m_abs.group(1))
     else:
         m_alt = _RE_SE_ALT.search(stripped)
-        m_sd = None if m_alt or re.search(r"(?:\b(?:ep|eps|episodes?|vol|volumes?|parts?)|_ep)[ ._]*[2-9]-0\d", stripped, re.I) else _RE_SEASON_DASH.search(stripped)
+        m_part = re.search(r"\b(?:part|cour)[ ._][2-9]-0\d", stripped, re.I)
+        m_sd = None if m_alt or re.search(r"(?:\b(?:ep|eps|episodes?|vol|volumes?)|_ep)[ ._]*[2-9]-0\d", stripped, re.I) else _RE_SEASON_DASH.search(stripped)
         if m_alt:
             season = int(m_alt.group(1) or m_alt.group(2))
             ep = int(m_alt.group(3))
@@ -183,8 +184,10 @@ def parse_anime_filename(filename):
             title_cut = stripped[:m_alt.start()]
         elif m_sd:
             season, ep = int(m_sd.group(1)), int(m_sd.group(2))
+            if m_part:   # 'Diamond.no.Ace-Act.II.Second.Season.Part.2-07' is episode 7
+                season = None
             ver = int(m_sd.group(3)) if m_sd.group(3) else None
-            title_cut = stripped[:m_sd.start()]
+            title_cut = stripped[:m_sd.end(1) if m_part else m_sd.start()]
         else:
             m_epw = _RE_EP_WORD.search(stripped)
             if m_epw:
