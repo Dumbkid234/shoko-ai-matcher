@@ -1352,11 +1352,27 @@ def _names_another_anime(rel, s, ep):
     return why if sev == "blatant" and any(x in str(why) for x in ("Release is named for another anime", "The release is a film by its own name", "The release is part ", "The release is made for season ", "Release is the show of the same name", "The release is the show of the same name", "The release's name has the title of ")) else ""
 
 
+def _stop_wrong_pack(h, s, seen):
+    """The pack a wrong file came from leaves the queue first, or Sonarr imports the next copy from it at once: 'Yozakura Quartet
+    - Tsuki ni Naku 01' came back three times. Only when the pack's own name is the other anime. -> bool"""
+    dl = str(h.get("downloadId") or "")
+    if not dl or dl in seen:
+        return False
+    seen.add(dl)
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000", timeout=60) or {}
+    row = next((r for r in q.get("records") or [] if str(r.get("downloadId") or "") == dl), None)
+    if not row or not _names_another_anime(row.get("title") or "", s, h.get("episode") or {}):
+        return False
+    blocklist_arr_queue_item("sonarr", queue_id=int(row["id"]), skip_redownload=True)
+    print(f"[GUARD] {s.get('title')}: '{row.get('title')}' left the queue, it is another anime")
+    return True
+
+
 def remove_other_programs(days=14):
     """Imports of the last days that another_program names, or that the guard would refuse today as another anime. Downloads
     only, and never against AniDB's hash; the episode is searched again. -> removed"""
     since, done = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400)), 0
-    shows = {int(s["id"]): s for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []}
+    shows, packs = {int(s["id"]): s for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []}, set()
     for h in http_pool.arr_req("sonarr", "GET", f"/api/v3/history/since?date={since}&eventType=downloadFolderImported&includeEpisode=true", timeout=90) or []:
         d, s = h.get("data") or {}, shows.get(int(h.get("seriesId") or 0))
         inside = os.path.splitext(os.path.basename(str(d.get("droppedPath") or "").replace("\\", "/")))[0]
@@ -1376,6 +1392,8 @@ def remove_other_programs(days=14):
             m = re.search(r"S(\d+)E(\d+)", f.get("relativePath") or "")
             key, lbl = f"program:sonarr:{fid}", m.group(0) if m else str(fid)
             upsert_arr_audit(key, "post_hash", "sonarr", "blatant", s["title"], lbl, inside, why, arr_file_id=fid)
+            if other:
+                _stop_wrong_pack(h, s, packs)
             delete_arr_bad_file("sonarr", fid, audit_key=key, trigger_search=True)
             done += 1
             print(f"[GUARD] Removed {s['title']} {lbl}: {why}")

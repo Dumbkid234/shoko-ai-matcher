@@ -1128,6 +1128,13 @@ _nl = [{"tvdbId": 1, "title": "Magical Girl Lyrical Nanoha", "year": 2004, "alte
        {"tvdbId": 2, "title": "Magical Girl Lyrical NANOHA EXCEEDS Gun Blaze Vengeance", "year": 2026, "seasons": []}]
 check("short for another show", [bool(audit._other_by_its_name(t, [{"season": 1, "episode": 10, "title": "Oaths"}], {"tvdb_id": 1}, _nl, [])) for t in ("[Lazyleido].Mahou.Shoujo.Lyrical.Nanoha.EXGV.-.10.[S01E10].-.[WEB.1080p.HEVC.E-AC3]",
       "[Kirika].Mahou.Shoujo.Lyrical.Nanoha.As.2005-S02E05.[BD.1080p.AV1]", "[X] Mahou Shoujo Lyrical Nanoha - 10 [BD]")], [True, False, False])
+_kq = (audit.http_pool.arr_req, audit._names_another_anime, audit.blocklist_arr_queue_item); _gone = []
+audit.http_pool.arr_req = lambda *a, **k: {"records": [{"id": 7, "downloadId": "A", "title": "Show - Other Arc"}, {"id": 8, "downloadId": "B", "title": "Show"}]}
+audit._names_another_anime = lambda rel, s, ep: "other" if "Other" in rel else ""
+audit.blocklist_arr_queue_item = lambda t, queue_id=None, **k: _gone.append(queue_id)
+_ks = set()
+check("a wrong pack leaves the queue first", [audit._stop_wrong_pack({"downloadId": d}, {"title": "Show"}, _ks) for d in ("A", "A", "B", "", "C")] + _gone, [True, False, False, False, False, 7])
+audit.http_pool.arr_req, audit._names_another_anime, audit.blocklist_arr_queue_item = _kq
 _dl = [{"tvdbId": 1, "title": "Digimon: Digital Monsters", "year": 1999, "lastAired": "2001-03-25", "alternateTitles": [{"title": "Digimon Adventure"}], "seasons": []}]
 _kl = [{"tvdbId": 1, "title": "Love Idol Club", "year": 2020, "alternateTitles": [{"title": "Love Gakuen School Idol Doukoukai"}], "seasons": []}]
 _lk, _lo = audit.animedb.lookup_title, audit.animedb.longer_titles
