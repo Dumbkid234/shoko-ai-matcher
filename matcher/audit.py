@@ -384,6 +384,11 @@ def _other_by_its_name(rel, eps, target_ids, library, all_eps):
                 it = iter(more.replace(" ", ""))
                 if len(more.split()) >= 2 and more[0] == short[0] and all(c in it for c in short) and short not in more.split():
                     return f"Release is named for another anime: '{s.get('title')}' ({s.get('year')}), not {mine.get('title')}"
+    from . import hunter
+    if len(eps) > 1 or not parser.parse_anime_filename(rel).get("episode"):
+        film = hunter._a_film_by_name(rel, mine, sn)
+        if film:
+            return f"The release is a film by its own name, '{film}', not season {sn}"
     # an indexer's own 'S01' in a film's name: 'Dragon Ball Z S01  - Battle of Gods (Theatrical Cut)'
     m = re.search(r"\sS\d{1,2}\s+-\s+(?=[A-Za-z])", flat)
     if m:
