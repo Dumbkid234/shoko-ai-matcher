@@ -1094,7 +1094,7 @@ from matcher import engine as _eng
 check("old questions are shared out", _eng._share_out([(n,) for n in (5, 1, 2, 3, 4)], {1, 2, 3, 4}), ([(5,), (1,), (2,)], [3, 4]))
 _g0 = {"seasonNumber": 1, "episodeNumber": 8, "absoluteEpisodeNumber": 8, "series": {"seasons": [{"seasonNumber": n} for n in (0, 1, 2)]}}
 check("a season said in words", [hunter._covers(t, e) for t, e in (("[Cleo]Mobile.Suit.Gundam.00.Second.Season.-.08.Dual.Audio.10bit.BD1080p.x265", _g0), ("[Cleo] Mobile Suit Gundam 00 - 08 [BD]", _g0),
-      ("[X] Show 2nd Season - 08 [1080p]", dict(_g0, series={"seasons": [{"seasonNumber": 1}]})), ("K-On! [S1 [Dual Audio] + S2 [Triple Audio] + OVAs][Complete]", _g0), ("[X] Show S1 [BD]", _g0))], [False, True, True, False, True])
+      ("[X] Show 2nd Season - 08 [1080p]", dict(_g0, series={"seasons": [{"seasonNumber": 1}]})), ("K-On! [S1 [Dual Audio] + S2 [Triple Audio] + OVAs][Complete]", _g0), ("[X] Show S1 [BD]", _g0), ("[Anime Time] Show (Season 01 Season 02) [BD]", _g0), ("[X] Show Season 1 (S01) [BD]", _g0))], [False, True, True, False, True, False, True])
 check("a title that ends in a number", [hunter._title_of_its_own(t) for t in ("hidamari sketch x 365", "darker than black 2")], [True, False])
 check("one episode named like a season", [hunter._single_as_pack({"title": t, "size": z}, 24) for t, z in (("Souten No Ken S2 Death Sentence! The Fallen Palm", 3e8), ("Souten No Ken S2 [BD]", 9e9), ("Show S02E05", 3e8))], [True, False, False])
 check("an indexer's own S01", [hunter._own_title_season(t, {}) for t in ("[Henshin-Man] Star Blazers S01  - The Bolar Wars 1-25 (Complete)(Eng Dub)", "Star Blazers S01 1-26 (Eng Dub)", "Star.Blazers.S01E05.The.Bolar.Wars")], [3, None, None])

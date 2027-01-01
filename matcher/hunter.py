@@ -567,7 +567,7 @@ def _covers(rel_title, ep):
     s, e, a = ep.get("seasonNumber"), ep.get("episodeNumber"), ep.get("absoluteEpisodeNumber")
     if _RE_MULTI_SEASON.search(rel_title):
         return False   # multi-season batches: never guessed at
-    if len({int(x) for x in _re.findall(r"\bS(\d{1,2})\b(?!\s*E?\d)", rel_title)}) > 1:
+    if len({int(x) for x in _re.findall(r"\b(?:S|Season\s?)(\d{1,2})\b(?!\s*E?\d)", rel_title, _re.I)}) > 1:
         return False   # 'K-On! [S1 [Dual Audio] + S2 [Triple Audio] + OVAs]' too
     word = _named_season(rel_title)
     if word and s and word != s and not (p["season"] == s) and word in {int(x.get("seasonNumber") or 0) for x in (ep.get("series") or {}).get("seasons") or []}:
