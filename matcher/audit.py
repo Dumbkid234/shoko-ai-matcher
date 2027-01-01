@@ -473,7 +473,8 @@ def evaluate_grab_rules(arr_type, release_title, target_title, target_year=None,
                         if int(e.get("seasonNumber") or 0) in sns and str(e.get("airDate") or "")[:4].isdigit()}
             n_rel = parsed.get("episode") if parsed.get("season") is None else None
             if hits and n_rel:
-                hits = [h for h in hits if not h.get("episodes") or int(h["episodes"]) >= int(n_rel)]   # 'Grappler Baki - Episode 25' is not the OVA of 1994
+                hits = [h for h in hits if not h.get("episodes") or int(h["episodes"]) >= int(n_rel) or (h.get("type") == "TV" and int(n_rel) <= 3 * int(h["episodes"]))]
+                # 'Grappler Baki - Episode 25' is not the OVA of 1994; a TV show counts on into its next season
             if hits and len(nt) >= 8 and any(abs(len(a) - len(b)) <= 1 and (a.startswith(b) or b.startswith(a)) for a in [nt.replace(" ", "")]
                                              for b in [re.sub(r"\W", "", parser.norm_title(target_title or ""))]):
                 hits = []       # 'Anime-Gatari' for Anime-Gataris
