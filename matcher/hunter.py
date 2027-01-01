@@ -1239,7 +1239,7 @@ def _judge_candidates(eps, today, show):
             and (_overview_hint(e) or not _real_short_ova(e, show))]
 
 
-SPECIALS_JUDGE_PER_RUN = 15   # shows whose short specials the model sorts per run (each one call)
+SPECIALS_JUDGE_PER_RUN = 40   # shows whose short specials the model sorts per run (each one call)
 
 
 def _overview_hint(e):
@@ -1303,7 +1303,7 @@ def judge_short_specials(show, cands):  # any length
               "part of the series) - even when short.\n"
               "These are KEEP too, although they look like extras: an episode that came with a volume of the manga (OAD; its title is often "
               "two or three chapter titles joined by ' / '); 'Playback', 'Catch-Up', 'Retrospective', 'Compilation', 'Soushuuhen', 'Special "
-              "Edition: Episode 1' (recaps and re-edits of the anime); a story in numbered parts '(1)', '(2)'; an animated special made for a "
+              "Edition: Episode 1' (recaps and re-edits of the anime); a story in numbered parts '(1)', '(2)'; an animated omnibus of several short stories in one special ('Compilation Extra', 'EXTRA PART'); an animated special made for a "
               "festival or a tour; titles with 'Live', 'Stage', 'Extra' or 'Opening' that belong to a story.\n"
               "The minutes may be the show's usual length, filled in by the database: a short clip can be listed with 25.\n"
               "Where a DESCRIPTION is given it decides, not the title: skip when the special itself IS an interview, cast or "
