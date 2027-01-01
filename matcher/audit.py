@@ -325,6 +325,9 @@ def _season_it_says(rel, eps, parsed, target_ids):
         return ""
     have = {int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []}
     own = hunter._own_title_season(rel, ser)
+    num = parsed.get("episode")
+    if len(eps) == 1 and num and num == eps[0].get("absolute") != eps[0].get("episode"):
+        return ""   # counted through all seasons: 'Tenchi Muyo! Ryo-Ohki OVA - 22' is S04E02
     if own and own != sn:
         return f"The release is made for season {own}, by its own title, not season {sn}"
     # TVDB may count two AniDB seasons as one, so the words alone prove it only for the same number in season 1

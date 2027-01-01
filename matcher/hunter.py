@@ -1596,13 +1596,14 @@ def _season_titles(ser):
             base = {parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", x or "")) for x in [ser.get("title")] + [a.get("title") for a in ser.get("alternateTitles") or []]}
             names = {}
             for sn, (aid, first) in entry.items():
+                from . import animedb
+                a = animedb.by_id(anidb_id=aid) or {}   # 'Hidamari Sketch x 365' is a synonym there, AniDB says 'x San Roku Go'
+                own = {a.get("title") or ""} | set(a.get("synonyms") or [])
                 try:
                     a = http_pool.shoko_req("GET", f"/api/v3/Series/AniDB/{aid}", timeout=15) or {}
-                    own = {x.get("Name") or "" for x in a.get("Titles") or []} | {a.get("Title") or ""}
-                except Exception:   # Shoko only knows anime you have or had: the offline database knows the others
-                    from . import animedb
-                    a = animedb.by_id(anidb_id=aid) or {}
-                    own = {a.get("title") or ""} | set(a.get("synonyms") or [])
+                    own |= {x.get("Name") or "" for x in a.get("Titles") or []} | {a.get("Title") or ""}
+                except Exception:
+                    pass   # Shoko only knows anime you have or had
                 for t in own:
                     n = parser.norm_title(_re.sub(r"\s*\(\d{4}\)\s*$", "", t))
                     if n:
