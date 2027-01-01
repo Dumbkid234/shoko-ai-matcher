@@ -1128,6 +1128,16 @@ _nl = [{"tvdbId": 1, "title": "Magical Girl Lyrical Nanoha", "year": 2004, "alte
        {"tvdbId": 2, "title": "Magical Girl Lyrical NANOHA EXCEEDS Gun Blaze Vengeance", "year": 2026, "seasons": []}]
 check("short for another show", [bool(audit._other_by_its_name(t, [{"season": 1, "episode": 10, "title": "Oaths"}], {"tvdb_id": 1}, _nl, [])) for t in ("[Lazyleido].Mahou.Shoujo.Lyrical.Nanoha.EXGV.-.10.[S01E10].-.[WEB.1080p.HEVC.E-AC3]",
       "[Kirika].Mahou.Shoujo.Lyrical.Nanoha.As.2005-S02E05.[BD.1080p.AV1]", "[X] Mahou Shoujo Lyrical Nanoha - 10 [BD]")], [True, False, False])
+_dl = [{"tvdbId": 1, "title": "Digimon: Digital Monsters", "year": 1999, "lastAired": "2001-03-25", "alternateTitles": [{"title": "Digimon Adventure"}], "seasons": []}]
+_kl = [{"tvdbId": 1, "title": "Love Idol Club", "year": 2020, "alternateTitles": [{"title": "Love Gakuen School Idol Doukoukai"}], "seasons": []}]
+_lk, _lo = audit.animedb.lookup_title, audit.animedb.longer_titles
+audit.animedb.lookup_title = lambda t, limit=8: [{"title": "Digimon Adventure:", "year": 2020, "type": "TV", "episodes": 67, "anidb_id": 15358}] if t == "digimon adventure" else []
+audit.animedb.longer_titles = lambda t, limit=80: [{"title": "Kanketsu-hen", "year": 2024, "anidb_id": 99}]
+check("a simulcast group has the remake", [bool(audit._other_by_its_name(t, [{"season": 1, "episode": 5, "title": "Kabuterimon"}], {"tvdb_id": 1}, _dl, [])) for t in (
+      "[HorribleSubs] Digimon Adventure  - 05 [1080p]", "[HorribleSubs].Digimon.Adventure..-.05.[1080p]", "[Keyword] Digimon Adventure - 05 [720p BD]", "[HorribleSubs] Digimon Adventure (1999) - 05 [1080p]")], [True, True, False, False])
+check("two names of one show", [bool(audit._other_by_its_name(t, [{"season": 2, "episode": 6, "title": "X"}], {"tvdb_id": 1}, _kl, [])) for t in (
+      "Love.Idol.Club.Love.Gakuen.School.Idol.Doukoukai.S02E06.2022.1080p.WEB-DL", "Love.Idol.Club.Some.Entirely.Other.Story.S02E06.1080p.WEB-DL")], [False, True])
+audit.animedb.lookup_title, audit.animedb.longer_titles = _lk, _lo
 check("a season tag and a number in the title", [hunter._covers(t, {"seasonNumber": sn, "episodeNumber": 2, "absoluteEpisodeNumber": 2}) for t, sn in (("[B00BA] My Little Sister Can't Be This Cute S2 (BD Remux 1080p x264 8-bit PCM) | Oreimo 2 | Ore no Imouto", 1),
       ("[X] Show S1 (BD 1080p)", 1), ("[X] Show S01E02 (BD 1080p)", 1))], [False, True, True])
 check("a special's title as the show's name", [hunter._title_only_in_front(t, {"title": ti}) for t, ti in (("Star.Blazers.2199.Space.Battleship.Yamato.2202.Warriors.of.Love.S02E13.2017.1080p", "Space Battleship Yamato 2202: Warriors of Love"),

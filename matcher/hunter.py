@@ -6046,9 +6046,11 @@ def fix_blocked_radarr():
                 continue
             x = dict(x, movieId=g["id"], movie=g)
         msgs = " ".join(m for st in x.get("statusMessages") or [] for m in st.get("messages") or [])
-        if not _RE_RADARR_FIXABLE.search(msgs) or _RE_NO_IMPORT.search(msgs):
-            continue
         m = x.get("movie") or {}
+        # 'suspected multi-part file': the part is the film's own ('Sailor Moon Cosmos the Movie Part 1')
+        own_part = "suspected multi-part" in msgs and _re.search(r"(?i)\b(?:part|chapter)\b", m.get("title") or "")
+        if not (_RE_RADARR_FIXABLE.search(msgs) or own_part) or _RE_NO_IMPORT.search(msgs):
+            continue
         try:
             items = http_pool.arr_req("radarr", "GET", f"/api/v3/manualimport?downloadId={urllib.parse.quote(x['downloadId'])}"
                                       "&filterExistingFiles=false", timeout=120) or []
