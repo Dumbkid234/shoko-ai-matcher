@@ -1103,6 +1103,17 @@ def _numbered_clip(e, show):
     return any(c == n or c.startswith(n + " ") for c in config.ttl_cached(f"clips:{show['tvdbId']}", 21600, clips))
 
 
+def _past_the_name(title, show):
+    """A special's title without the show's name in front: 'Love Live! Nijigasaki High School Idol Club OVA - NEXT SKY' was taken for
+    a concert, for the 'Live' in the name. A 'Live' after the name still is one. -> text"""
+    have = {w for t in [(show or {}).get("title")] + [x.get("title") for x in (show or {}).get("alternateTitles") or []] for w in _re.findall(r"\w+", str(t or "").lower())}
+    words = list(_re.finditer(r"\w+", str(title or "")))
+    i = 0
+    while i < len(words) and words[i].group().lower() in have:
+        i += 1
+    return str(title or "")[words[i].start():] if 0 < i < len(words) else str(title or "")
+
+
 def _special_wanted(e, today, show=None):
     """Real content worth keeping: aired, full length (20+ min) or untimed but called an OVA/movie, not a recap,
     preview, picture drama or other extra, and not 'TBA'. A 10-19 minute special counts when it is a real OVA:
@@ -1110,7 +1121,7 @@ def _special_wanted(e, today, show=None):
     t = (e.get("title") or "").strip()
     if not t or t.upper() in ("TBA", "TBD") or not e.get("airDate") or e["airDate"] > today:
         return False
-    if _RE_SPECIAL_JUNK.search(t):
+    if _RE_SPECIAL_JUNK.search(_past_the_name(t, show)):
         return False
     rt = int(e.get("runtime") or 0)
     if show is not None:
@@ -1202,7 +1213,7 @@ def _judge_candidates(eps, today, show):
     return [e for e in eps if e.get("seasonNumber") == 0 and not e.get("hasFile")
             and (e.get("title") or "").strip().upper() not in ("", "TBA", "TBD") and e.get("airDate") and e["airDate"] <= today
             and (int(e.get("runtime") or 0) == 0 or int(e.get("runtime") or 0) >= 10)
-            and not _RE_SPECIAL_JUNK.search(e.get("title") or "") and _judged(e) is None
+            and not _RE_SPECIAL_JUNK.search(_past_the_name(e.get("title"), show)) and _judged(e) is None
             and (_overview_hint(e) or not _real_short_ova(e, show))]
 
 

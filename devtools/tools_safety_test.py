@@ -1099,6 +1099,9 @@ check("lengths as AniDB rounds them", [_eng._length_fits(*x) for x in ((23.7, 25
 _yo = "I.May.Be.a.Guild.Receptionist.but.Ill.Solo.Any.Boss.to.Clock.Out.on.Time.S01E06.I.May.Be.Silver.Swords.Back.Attacker.but.Im.Gonna.Catch.the.Jerk.Who.Started.That.Rumor.1080p"
 check("a title in pieces", [hunter._special_match(t, {"title": "On That Back"}, n, "Yona of the Dawn") for t, n in ((_yo, False), ("Yona.of.the.Dawn.On.That.Back.1080p", True), ("[X] Akatsuki no Yona - On That Back [1080p]", False))]
       + [audit._carries_title(_yo, "On That Back", "Yona of the Dawn")], [False, True, True, False])
+_ll = {"title": "Love Live! Nijigasaki High School Idol Club"}
+check("the show's name is no concert", [bool(hunter._RE_SPECIAL_JUNK.search(hunter._past_the_name(t, _ll))) for t in ("Love Live! Nijigasaki High School Idol Club OVA - NEXT SKY", "Love Live! Nijigasaki High School Idol Club 1st Live",
+      "Love Live! Nijigasaki High School Idol Club Chibi 1", "Chapter 1 - Intro - Uehara Ayumu Version", "Live in Tokyo")], [False, True, True, False, True])
 check("old questions are shared out", _eng._share_out([(n,) for n in (5, 1, 2, 3, 4)], {1, 2, 3, 4}), ([(5,), (1,), (2,)], [3, 4]))
 _g0 = {"seasonNumber": 1, "episodeNumber": 8, "absoluteEpisodeNumber": 8, "series": {"seasons": [{"seasonNumber": n} for n in (0, 1, 2)]}}
 check("a season said in words", [hunter._covers(t, e) for t, e in (("[Cleo]Mobile.Suit.Gundam.00.Second.Season.-.08.Dual.Audio.10bit.BD1080p.x265", _g0), ("[Cleo] Mobile Suit Gundam 00 - 08 [BD]", _g0),
