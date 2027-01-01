@@ -552,12 +552,26 @@ def _explicit_single(rel_title, ep):
     return p["episode"] is not None and a is not None and p["episode"] == a
 
 
+_ORDINALS = {"second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5, "sixth": 6, "6th": 6}
+
+
+def _named_season(rel_title):
+    """The season a name says in words: '[Cleo]Mobile.Suit.Gundam.00.Second.Season.-.08' -> 2, else None"""
+    m = _re.search(r"\b(second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|6th)[ ._-]+season\b", rel_title or "", _re.I)
+    return _ORDINALS[m.group(1).lower()] if m else None
+
+
 def _covers(rel_title, ep):
     """Does a release name (by its own numbering) contain this Sonarr episode?"""
     p = parser.parse_anime_filename(rel_title)
     s, e, a = ep.get("seasonNumber"), ep.get("episodeNumber"), ep.get("absoluteEpisodeNumber")
     if _RE_MULTI_SEASON.search(rel_title):
         return False   # multi-season batches: never guessed at
+    if len({int(x) for x in _re.findall(r"\bS(\d{1,2})\b(?!\s*E?\d)", rel_title)}) > 1:
+        return False   # 'K-On! [S1 [Dual Audio] + S2 [Triple Audio] + OVAs]' too
+    word = _named_season(rel_title)
+    if word and s and word != s and not (p["season"] == s) and word in {int(x.get("seasonNumber") or 0) for x in (ep.get("series") or {}).get("seasons") or []}:
+        return False   # 'Gundam 00 Second Season - 08' is not S01E08
     if _re.search(r"(?<!ep)(?<!eps)(?<!vol)(?<!episode)(?<!episodes)[ ._][2-9]-[1-9]\d(?=[\s._\[(]|$)", rel_title, _re.I) and not _re.search(r"\bS\d", rel_title):
         return False   # 'Birdy.Decode.2-12': episode 12 of season 2 or episodes 2 to 12, nobody can tell
     rng = _episode_range(rel_title)
@@ -1505,7 +1519,15 @@ MISNUMBERED_MIN = 3
 # without subtitles: 'Lilith-Raws', 'NanakoRaws'. Erai-raws has them, for all its name
 _RE_RAWS = _re.compile(r"(?i:(?<!erai-)(?<!erai )\braws?\b)|[a-z]Raws\b")
 _RE_NUMBERED_TITLE = _re.compile(r"\b(?:season|staffel|saison|sezon|temporada|series|part|cour|stage|ova|ovas|oad|ona|movie|specials?|final|second|third|fourth|ii|iii|iv|"
-                                 r"s\d+|\d+(?:st|nd|rd|th)|\d+(?:ki|wei))\b|\b\d+$")
+                                 r"s\d+|\d+(?:st|nd|rd|th)|\d+(?:ki|wei))\b|\b\d{1,2}$")   # 'Hidamari Sketch x 365' is a title
+
+
+def _single_as_pack(r, size_sn):
+    """'Souten No Ken S2 Death Sentence! The Fallen Palm' names a season and no number, but it is one episode: too small to hold
+    the season in any codec. -> bool"""
+    t = r.get("title") or ""
+    return bool(size_sn >= 6 and int(r.get("size") or 0) and _RE_SEASON_ONLY.search(t) and parser.parse_anime_filename(t)["episode"] is None
+                and not _episode_range(t) and int(r["size"]) / size_sn < 30e6)
 
 
 def _title_of_its_own(n):
@@ -1963,6 +1985,8 @@ def hunt_sonarr(budget, now, report):
                 # and not another anime that TVDB files as a later season of this series: '[HorribleSubs] Saki - The
                 # Nationals - 13' is Saki Zenkoku-hen episode 13 (Sonarr's S03), not Saki S01E13
                 pool = [r for r in mine if _covers(r["title"], ep) and id(r) not in other_show
+                        and _own_title_season(r["title"], series) in (None, int(ep.get("seasonNumber") or 0))
+                        and not (_RE_SEASON_ONLY.search(r["title"]) and _single_as_pack(r, _season_size(sid, ep.get("seasonNumber"))))
                         and not _other_season_anime(r["title"], series, ep.get("seasonNumber"), _oa_cache)
                         and not _carries_later_anime(r["title"], series, int(str(ep.get("airDateUtc") or "0")[:4] or 0))]
             if special and pool:
