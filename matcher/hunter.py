@@ -1678,7 +1678,11 @@ def _own_title_season(t, ser):
     top = max(map(len, fits), default=0)
     hit = {names[x] for x in fits if len(x) == top}
     own, num = next(iter(hit)) if len(hit) == 1 else None, _own_title_number(t)
-    if own and num and ser.get("id") and num[0] > (_season_size(ser["id"], own) or 999):
+    try:
+        size = _season_size(ser["id"], own) if own and num and ser.get("id") else 0
+    except Exception:
+        size = 0
+    if size and num[0] > size:
         return None   # 'Ghost in the Shell SAC_2045 - 14' counts on into the next season
     return own
 
