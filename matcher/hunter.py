@@ -3972,6 +3972,7 @@ def run(force=False):
         report["sent"] += [f"SeaDex upgrade: {i['release']} ({i['name']})" for i in sx["items"] if i["status"] in ("pushed", "would_push")]
 
     report["seconds"] = {}
+    broke = []
     for name, doing, wanted, step in (
             ("Files already on disk", "missing episodes that are already in your folders", sonarr, on_disk),
             ("Entries of specials", "the AniDB entries of missing specials", sonarr and not config.HUNT_DRY_RUN, links),
@@ -3991,9 +3992,10 @@ def run(force=False):
             step()
         except Exception as ex:
             report["errors"].append(f"{name}: {str(ex)[:120]}")
+            broke.append(name)
         report["seconds"][name] = round(time.time() - t)
     msg = (f"Release Hunter: searched {len(report['searched'])} show(s)/movie(s), sent {len(report['sent'])} release(s)"
-           + (f", {len(report['errors'])} error(s)" if report["errors"] else ""))
+           + _trouble(report["errors"], broke))
     config.diag_log("HUNT", msg + (" | sent: " + " | ".join(report["sent"][:10]) if report["sent"] else ""))
     # trimmed list by list, so the stored report stays valid JSON however big a run is
     keep = {k: v for k, v in report.items() if k not in ("audit", "fallback_left")}
@@ -4007,7 +4009,20 @@ def run(force=False):
                 json.dump(report["audit"], fh, ensure_ascii=False)
         except OSError:
             pass
-    return not report["errors"], msg
+    # one release an indexer didn't hand over is no failed run: 56 were sent, and the page said FAILED
+    return not broke and not (report["errors"] and not report["sent"]), msg
+
+
+def _trouble(errors, broke):
+    """What went wrong in a run, in words: the steps that broke off, else the first search or download that failed."""
+    from . import telemetry
+    if broke:
+        return ", broke off: " + ", ".join(broke)
+    if not errors:
+        return ""
+    first = str(errors[0])
+    why = "the indexer didn't hand over the release" if "HTTP 409" in first and "grab failed" in first else telemetry.redact(first.split(": ", 1)[-1])[:80]
+    return f", {len(errors)} didn't work and is tried again: {first.split(': ')[0][:60] if why.startswith('the indexer') else first.split(':')[0][:60]} ({why})"
 
 
 def recent(limit=50):

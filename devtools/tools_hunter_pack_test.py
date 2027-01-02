@@ -349,4 +349,5 @@ _gp = lambda *f: [(p[-8:-4], e["episodeNumber"]) for p, e in hunter._numbered_af
 check("number in the show's name", [_gp("/d/Golgo 13 - 01.mkv", "/d/Golgo 13 - 02.mkv", "/d/[X] Golgo_13_-_13.mkv"), _gp("/d/Golgo 13 - 01.mkv", "/d/Golgo 13.mkv", "/d/Golgo 13 - 03.mkv"),
       _gp("/d/Golgo 13 - 01.mkv", "/d/Golgo 13 - 01v2.mkv", "/d/Golgo 13 - 03.mkv"), hunter._numbered_after_title(["/d/Black Jack - 1.mkv"] * 3, ["Black Jack"], _g13)],
       [[("- 01", 1), ("_-_13"[-4:], 13)], [], [], []])
+check("one release that fails is no failed run", hunter._trouble(['THE iDOLM@STER S01 (any version): grab failed: HTTP 409 on http://x: {"message": "Getting'], []), ", 1 didn't work and is tried again: THE iDOLM@STER S01 (any version) (the indexer didn't hand over the release)")
 print(f"{len(PACKS) + len(SINGLES) + len(FOREIGN) + len(NOT_VIDEO) + more} cases, failures: {fail}")
