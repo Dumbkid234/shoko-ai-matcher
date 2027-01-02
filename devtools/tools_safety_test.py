@@ -1135,6 +1135,12 @@ audit.blocklist_arr_queue_item = lambda t, queue_id=None, **k: _gone.append(queu
 _ks = set()
 check("a wrong pack leaves the queue first", [audit._stop_wrong_pack({"downloadId": d}, {"title": "Show"}, _ks) for d in ("A", "A", "B", "", "C")] + _gone, [True, False, False, False, False, 7])
 audit.http_pool.arr_req, audit._names_another_anime, audit.blocklist_arr_queue_item = _kq
+_nq = (audit._anidb_titles, audit.animedb.lookup_title, audit.hunter_entries)
+audit._anidb_titles, audit.hunter_entries = (lambda i: ["Jigoku Sensei Nube"]), (lambda s: {2100})
+audit.animedb.lookup_title = lambda t, limit=8: [{"title": "Jigoku Sensei Nube", "year": 1996, "type": "TV", "anidb_id": 2100}, {"title": "Jigoku Sensei Nube (2025)", "year": 2025, "type": "TV", "anidb_id": 18767}] if t == "jigoku sensei nube" else []
+_nb = [{"tvdbId": 1, "title": "Hell Teacher Nube", "year": 1996, "lastAired": "1997-08-07"}]
+check("the remake by AniDB's name", [audit._remake_meant(r, y, 1, _nb) for r, y in (("[Erai-raws] Jigoku Sensei Nube (2025) - 04 [1080p]", 2025), ("[X] Jigoku Sensei Nube (1996) - 04", 1996), ("[X] Jigoku Sensei Nube (2010) - 04 [BD]", 2010))], [2025, None, None])
+audit._anidb_titles, audit.animedb.lookup_title, audit.hunter_entries = _nq
 _dz = {"tvdbId": 0, "alternateTitles": [{"title": "Digimon Adventure", "sceneSeasonNumber": 1}, {"title": "Digimon Adventure 02", "sceneSeasonNumber": 2}, {"title": "Show 86", "sceneSeasonNumber": -1}]}
 check("a season's title that ends in a number", [hunter._own_title_season(x, _dz) for x in ("[Rodododgy] Digimon Adventure 02 - 07v2 (BD 720p) [089621D6]", "[X] Digimon Adventure - 07 [720p]", "[X] Digimon Adventure 02 [720p]", "[X] Show 86 - 03")], [2, None, None, None])
 check("instalment before the year", hunter._small_numbers("Pretty.Guardian.Sailor.Moon.Cosmos.The.Movie.Part.1.2023.1080p.NF.WEB-DL.DUAL.DDP5.1.H.264-Kitsune.mkv"), {1})
