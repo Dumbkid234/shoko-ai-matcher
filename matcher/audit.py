@@ -332,6 +332,8 @@ def _season_it_says(rel, eps, parsed, target_ids):
     have = {int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []}
     own = hunter._own_title_season(rel, ser)
     num = parsed.get("episode")
+    if hunter._numbered_title_season(rel, ser) not in (None, sn):
+        return f"The release is made for season {own}, by its own title, not season {sn}"
     if len(eps) == 1 and num and num == eps[0].get("absolute") != eps[0].get("episode"):
         return ""   # counted through all seasons: 'Tenchi Muyo! Ryo-Ohki OVA - 22' is S04E02
     if own and own != sn:
@@ -381,7 +383,7 @@ def _other_by_its_name(rel, eps, target_ids, library, all_eps):
                 return f"The release is the show of the same name from {s.get('year')}: its season {sn} has {m[2]} episodes, this one's {size(mine)}"
     # '[HorribleSubs] Digimon Adventure - 05' isn't the show of 1999: these groups only ever had what was on at the time
     last = str(mine.get("lastAired") or mine.get("previousAiring") or mine.get("year") or "")[:4]
-    g = re.match(r"\s*\[?(HorribleSubs|SubsPlease|Erai-raws)\b\]?[\s._]*(.+?)[\s._]+-[\s._]+0*(\d{1,4})(?:v\d)?\b", str(rel or ""), re.I)
+    g = re.match(r"\s*\[?(HorribleSubs|SubsPlease|Erai-raws)\b\]?[\s._]*(.+?)[\s._]+-[\s._]+(?:S0?1E)?0*(\d{1,4})(?:v\d)?\b", str(rel or ""), re.I)
     if g and len(eps) == 1 and last.isdigit() and int(last) < 2009 and not re.search(r"(?<!\d)(?:19[5-9]\d|200\d)(?!\d)|\bS\d{1,2}", g[2]):
         said = parser.norm_title(re.sub(r"[._]", " ", g[2]))
         for x in animedb.lookup_title(said) if said in names else []:
@@ -1381,11 +1383,17 @@ def remove_other_programs(days=14):
         names = [s.get("title")] + [a.get("title") for a in s.get("alternateTitles") or []]
         probe = {"audioLanguages": "eng", "runTime": "9:59:00"}
         other = _names_another_anime(h.get("sourceTitle") or "", s, h.get("episode") or {})
-        if not other and not another_program(inside, names, probe, 24):
+        ep = h.get("episode") or {}
+        film = _is_another_you_have(inside, None, s.get("title") or "", ep.get("title") or "", _your_films()) if not other and int(ep.get("seasonNumber") or 0) else None
+        if not other and not film and not another_program(inside, names, probe, 24):
             continue        # the name alone clears it: nearly all of them
         fid = int(d["fileId"])
         try:
             f = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{fid}", timeout=30) or {}
+            if film:    # 'Digimon.Adventure.02.Digimon.Hurricane.Touchdown', 65 minutes, became S01E02
+                long = _minutes((f.get("mediaInfo") or {}).get("runTime"))
+                if long >= 2.2 * max(int(ep.get("runtime") or 0), int(s.get("runtime") or 0), 20) and _is_another_you_have(inside, long, s.get("title") or "", ep.get("title") or "", _your_films()):
+                    other = f"It is the film '{film}', {int(long)} minutes long, not an episode"
             why = other or another_program(inside, names + list(_anidb_titles(s.get("tvdbId")) or []), f.get("mediaInfo"), s.get("runtime") or 24)
             if not why or users_own_file("sonarr", fid) or _hash_says(f):
                 continue

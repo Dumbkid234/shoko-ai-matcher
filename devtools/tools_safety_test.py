@@ -1135,13 +1135,16 @@ audit.blocklist_arr_queue_item = lambda t, queue_id=None, **k: _gone.append(queu
 _ks = set()
 check("a wrong pack leaves the queue first", [audit._stop_wrong_pack({"downloadId": d}, {"title": "Show"}, _ks) for d in ("A", "A", "B", "", "C")] + _gone, [True, False, False, False, False, 7])
 audit.http_pool.arr_req, audit._names_another_anime, audit.blocklist_arr_queue_item = _kq
+_dz = {"tvdbId": 0, "alternateTitles": [{"title": "Digimon Adventure", "sceneSeasonNumber": 1}, {"title": "Digimon Adventure 02", "sceneSeasonNumber": 2}, {"title": "Show 86", "sceneSeasonNumber": -1}]}
+check("a season's title that ends in a number", [hunter._own_title_season(x, _dz) for x in ("[Rodododgy] Digimon Adventure 02 - 07v2 (BD 720p) [089621D6]", "[X] Digimon Adventure - 07 [720p]", "[X] Digimon Adventure 02 [720p]", "[X] Show 86 - 03")], [2, None, None, None])
+check("instalment before the year", hunter._small_numbers("Pretty.Guardian.Sailor.Moon.Cosmos.The.Movie.Part.1.2023.1080p.NF.WEB-DL.DUAL.DDP5.1.H.264-Kitsune.mkv"), {1})
 _dl = [{"tvdbId": 1, "title": "Digimon: Digital Monsters", "year": 1999, "lastAired": "2001-03-25", "alternateTitles": [{"title": "Digimon Adventure"}], "seasons": []}]
 _kl = [{"tvdbId": 1, "title": "Love Idol Club", "year": 2020, "alternateTitles": [{"title": "Love Gakuen School Idol Doukoukai"}], "seasons": []}]
 _lk, _lo = audit.animedb.lookup_title, audit.animedb.longer_titles
 audit.animedb.lookup_title = lambda t, limit=8: [{"title": "Digimon Adventure:", "year": 2020, "type": "TV", "episodes": 67, "anidb_id": 15358}] if t == "digimon adventure" else []
 audit.animedb.longer_titles = lambda t, limit=80: [{"title": "Kanketsu-hen", "year": 2024, "anidb_id": 99}]
 check("a simulcast group has the remake", [bool(audit._other_by_its_name(t, [{"season": 1, "episode": 5, "title": "Kabuterimon"}], {"tvdb_id": 1}, _dl, [])) for t in (
-      "[HorribleSubs] Digimon Adventure  - 05 [1080p]", "[HorribleSubs].Digimon.Adventure..-.05.[1080p]", "[Keyword] Digimon Adventure - 05 [720p BD]", "[HorribleSubs] Digimon Adventure (1999) - 05 [1080p]")], [True, True, False, False])
+      "[HorribleSubs] Digimon Adventure  - 05 [1080p]", "[HorribleSubs].Digimon.Adventure..-.05.[1080p]", "[Keyword] Digimon Adventure - 05 [720p BD]", "[HorribleSubs] Digimon Adventure (1999) - 05 [1080p]", "[Erai-raws] Digimon Adventure - S01E05 - 1080p AMZN WEBRip")], [True, True, False, False, True])
 check("two names of one show", [bool(audit._other_by_its_name(t, [{"season": 2, "episode": 6, "title": "X"}], {"tvdb_id": 1}, _kl, [])) for t in (
       "Love.Idol.Club.Love.Gakuen.School.Idol.Doukoukai.S02E06.2022.1080p.WEB-DL", "Love.Idol.Club.Some.Entirely.Other.Story.S02E06.1080p.WEB-DL")], [False, True])
 audit.animedb.lookup_title, audit.animedb.longer_titles = _lk, _lo

@@ -1432,7 +1432,9 @@ def monitor_specials(dry=False):
                     films.append(f"{s.get('title')}: {e.get('title')} ({ {'added': 'added', 'in_radarr': 'already in Radarr'}.get(r, 'already in your library')})")
                     done_before.add(e["id"])
                     continue
-            if e.get("seasonNumber") != 0 or e.get("monitored") or e.get("hasFile") or e["id"] in done_before or not _special_wanted(e, today, s):
+            # taken off by this app's older rules, and by today's the judge wants it ('Seitokai Yakuindomo' OADs): on again, once
+            again = e["id"] in undone and _judged_by_now(e) and _judged(e) == "keep" and not _never_wanted(e, s)
+            if e.get("seasonNumber") != 0 or e.get("monitored") or e.get("hasFile") or (e["id"] in done_before and not again) or not _special_wanted(e, today, s):
                 continue
             if _special_in_radarr(e, s.get("title")):
                 in_radarr += 1
@@ -1448,6 +1450,7 @@ def monitor_specials(dry=False):
         with db.db_conn() as c:
             c.executemany("INSERT OR IGNORE INTO specials_log (episode_id, series_id, label, monitored_at) VALUES (?,?,?,?)",
                           [(i, sid, lb, now) for i, sid, lb in newly])
+            c.executemany("UPDATE specials_log SET note='on again: wanted after all', searched_at=NULL WHERE episode_id=? AND note LIKE 'unmonitored again%'", [(i,) for i, _, _ in newly])
     if undo and not dry:
         arrs.monitor(undo, False)
         with db.db_conn() as c:
@@ -1751,8 +1754,22 @@ def _short_ova(names, base=()):
     return out
 
 
+def _numbered_title_season(t, ser):
+    """The season whose own title ends in a number, when an episode number follows it: '[Rodododgy] Digimon Adventure 02 - 07' is
+    episode 7 of 'Digimon Adventure 02' (season 2), and it became S01E06, whose number counted through is 7. -> season or None"""
+    p = parser.parse_anime_filename(_re.sub(r"(?i)(?<=\d)v\d\b", "", str(t or "")))
+    said = parser.norm_title(p.get("title") or "")
+    if p.get("episode") is None or p.get("season") is not None or not _re.search(r"[a-z].*\s\d{1,2}$", said):
+        return None
+    sns = {int(a.get("sceneSeasonNumber") or a.get("seasonNumber") or 0) for a in (ser or {}).get("alternateTitles") or [] if parser.norm_title(a.get("title") or "") == said}
+    return sns.pop() if len(sns) == 1 and max(sns) > 0 else None
+
+
 def _own_title_season(t, ser):
     """The season a release's name says by its own title: 'Kinnikuman Scramble for The Throne 05' -> 2, else None"""
+    numbered = _numbered_title_season(t, ser)
+    if numbered:
+        return numbered
     names = _season_titles(ser)
     if not names:
         return None
@@ -5938,7 +5955,7 @@ _RE_RADARR_FIXABLE = _re.compile(r"matched to movie by id|manual import required
 def _small_numbers(text):
     """Instalment-like numbers in a title or file name: tags in brackets, years, resolutions and codecs left out."""
     t = _re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", text or "")
-    t = _re.sub(r"(?<=[A-Za-z])\.(?=\d{1,2}\.[A-Za-z])|(?<=[A-Za-z]\.\d)\.(?=[A-Za-z])|(?<=[A-Za-z]\.\d\d)\.(?=[A-Za-z])", " ", t)   # 'Movie.2.The'
+    t = _re.sub(r"(?<=[A-Za-z])\.(?=\d{1,2}\.(?:[A-Za-z]|(?:19|20)\d\d\b))|(?<=[A-Za-z]\.\d)\.(?=[A-Za-z]|(?:19|20)\d\d\b)|(?<=[A-Za-z]\.\d\d)\.(?=[A-Za-z]|(?:19|20)\d\d\b)", " ", t)   # 'Movie.2.The'
     t = _re.sub(r"(?i)\b(?:\d{3,4}p|[xh][ ._]?26[45]|hi10p?|10[ ._-]?bit|8[ ._-]?bit|aac|flac|ac3|dts|ddp?|opus|truehd)[\d.]*\b", " ", t)
     t = _re.sub(r"\b(?:19|20)\d\d\b", " ", t)
     return {int(n) for n in _re.findall(r"(?<![\d.])(\d{1,2})(?![\d.])", t) if 0 < int(n) < 60}
