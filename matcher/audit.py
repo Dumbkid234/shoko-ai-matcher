@@ -386,7 +386,7 @@ def _other_by_its_name(rel, eps, target_ids, library, all_eps):
     g = re.match(r"\s*\[?(HorribleSubs|SubsPlease|Erai-raws)\b\]?[\s._]*(.+?)[\s._]+-[\s._]+(?:S0?1E)?0*(\d{1,4})(?:v\d)?\b", str(rel or ""), re.I)
     if g and len(eps) == 1 and last.isdigit() and int(last) < 2009 and not re.search(r"(?<!\d)(?:19[5-9]\d|200\d)(?!\d)|\bS\d{1,2}", g[2]):
         said = parser.norm_title(re.sub(r"[._]", " ", g[2]))
-        for x in animedb.lookup_title(said) if said in names else []:
+        for x in animedb.lookup_title(said) if said in names or said in {parser.norm_title(t) for t in _anidb_titles(mine.get("tvdbId")) or [] if isinstance(t, str)} else []:
             if int(x.get("year") or 0) >= 2009 and x.get("type") in ("TV", "ONA") and int(x.get("episodes") or 9999) >= int(g[3]) and int(x.get("anidb_id") or 0) not in hunter_entries(mine):
                 return f"Release is named for another anime: '{x['title']}' ({x.get('year')}), not {mine.get('title')}"
     # 'Nanoha EXGV - 10': short for another show of yours that carries the same name, 'Nanoha EXCEEDS Gun Blaze Vengeance'
@@ -1190,11 +1190,19 @@ def _remake_meant(rel, rel_yr, tvdb, library):
     if not a or a - 1 <= int(rel_yr) <= b + 1:
         return None
     before = re.sub(r"\s+s\d{1,2}(?:\s?e\d+)?$", "", parser.norm_title(re.sub(r"[._]", " ", rel)).split(str(rel_yr))[0].strip())
-    own = {n for n in _names_of(mine) if before == n or before.endswith(" " + n)}
+    # Sonarr knows it as 'Hell Teacher Nube', AniDB as 'Jigoku Sensei Nube': '[Erai-raws] Jigoku Sensei Nube (2025) - 04' is the remake
+    every = _names_of(mine) | {n for n in (parser.norm_title(re.sub(r"\s*\(\d{4}\).*$", "", t or "")) for t in _anidb_titles(tvdb) or [] if isinstance(t, str)) if len(n) >= 4 and re.search("[a-z]{3}", n)}
+    own = {n for n in every if before == n or before.endswith(" " + n)}
     for s in library:
         y, z = ran(s)
         if s is not mine and own & _names_of(s) and y and y <= int(rel_yr) <= z:
             return y
+    ours = None
+    for x in [x for n in own for x in animedb.lookup_title(n)]:     # a remake you don't have
+        if x.get("type") in ("TV", "ONA") and abs(int(x.get("year") or 0) - int(rel_yr)) <= 1 and x.get("anidb_id"):
+            ours = hunter_entries(mine) if ours is None else ours
+            if int(x["anidb_id"]) not in ours:
+                return int(x["year"])
     return None
 
 
