@@ -332,6 +332,8 @@ def _season_it_says(rel, eps, parsed, target_ids):
     have = {int(x.get("seasonNumber") or 0) for x in ser.get("seasons") or []}
     own = hunter._own_title_season(rel, ser)
     num = parsed.get("episode")
+    if hunter._numbered_title_season(rel, ser) not in (None, sn):
+        return f"The release is made for season {own}, by its own title, not season {sn}"
     if len(eps) == 1 and num and num == eps[0].get("absolute") != eps[0].get("episode"):
         return ""   # counted through all seasons: 'Tenchi Muyo! Ryo-Ohki OVA - 22' is S04E02
     if own and own != sn:
@@ -381,7 +383,7 @@ def _other_by_its_name(rel, eps, target_ids, library, all_eps):
                 return f"The release is the show of the same name from {s.get('year')}: its season {sn} has {m[2]} episodes, this one's {size(mine)}"
     # '[HorribleSubs] Digimon Adventure - 05' isn't the show of 1999: these groups only ever had what was on at the time
     last = str(mine.get("lastAired") or mine.get("previousAiring") or mine.get("year") or "")[:4]
-    g = re.match(r"\s*\[?(HorribleSubs|SubsPlease|Erai-raws)\b\]?[\s._]*(.+?)[\s._]+-[\s._]+0*(\d{1,4})(?:v\d)?\b", str(rel or ""), re.I)
+    g = re.match(r"\s*\[?(HorribleSubs|SubsPlease|Erai-raws)\b\]?[\s._]*(.+?)[\s._]+-[\s._]+(?:S0?1E)?0*(\d{1,4})(?:v\d)?\b", str(rel or ""), re.I)
     if g and len(eps) == 1 and last.isdigit() and int(last) < 2009 and not re.search(r"(?<!\d)(?:19[5-9]\d|200\d)(?!\d)|\bS\d{1,2}", g[2]):
         said = parser.norm_title(re.sub(r"[._]", " ", g[2]))
         for x in animedb.lookup_title(said) if said in names else []:
@@ -1352,11 +1354,27 @@ def _names_another_anime(rel, s, ep):
     return why if sev == "blatant" and any(x in str(why) for x in ("Release is named for another anime", "The release is a film by its own name", "The release is part ", "The release is made for season ", "Release is the show of the same name", "The release is the show of the same name", "The release's name has the title of ")) else ""
 
 
+def _stop_wrong_pack(h, s, seen):
+    """The pack a wrong file came from leaves the queue first, or Sonarr imports the next copy from it at once: 'Yozakura Quartet
+    - Tsuki ni Naku 01' came back three times. Only when the pack's own name is the other anime. -> bool"""
+    dl = str(h.get("downloadId") or "")
+    if not dl or dl in seen:
+        return False
+    seen.add(dl)
+    q = http_pool.arr_req("sonarr", "GET", "/api/v3/queue?pageSize=2000", timeout=60) or {}
+    row = next((r for r in q.get("records") or [] if str(r.get("downloadId") or "") == dl), None)
+    if not row or not _names_another_anime(row.get("title") or "", s, h.get("episode") or {}):
+        return False
+    blocklist_arr_queue_item("sonarr", queue_id=int(row["id"]), skip_redownload=True)
+    print(f"[GUARD] {s.get('title')}: '{row.get('title')}' left the queue, it is another anime")
+    return True
+
+
 def remove_other_programs(days=14):
     """Imports of the last days that another_program names, or that the guard would refuse today as another anime. Downloads
     only, and never against AniDB's hash; the episode is searched again. -> removed"""
     since, done = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400)), 0
-    shows = {int(s["id"]): s for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []}
+    shows, packs = {int(s["id"]): s for s in http_pool.arr_req("sonarr", "GET", "/api/v3/series", timeout=60) or []}, set()
     for h in http_pool.arr_req("sonarr", "GET", f"/api/v3/history/since?date={since}&eventType=downloadFolderImported&includeEpisode=true", timeout=90) or []:
         d, s = h.get("data") or {}, shows.get(int(h.get("seriesId") or 0))
         inside = os.path.splitext(os.path.basename(str(d.get("droppedPath") or "").replace("\\", "/")))[0]
@@ -1365,17 +1383,25 @@ def remove_other_programs(days=14):
         names = [s.get("title")] + [a.get("title") for a in s.get("alternateTitles") or []]
         probe = {"audioLanguages": "eng", "runTime": "9:59:00"}
         other = _names_another_anime(h.get("sourceTitle") or "", s, h.get("episode") or {})
-        if not other and not another_program(inside, names, probe, 24):
+        ep = h.get("episode") or {}
+        film = _is_another_you_have(inside, None, s.get("title") or "", ep.get("title") or "", _your_films()) if not other and int(ep.get("seasonNumber") or 0) else None
+        if not other and not film and not another_program(inside, names, probe, 24):
             continue        # the name alone clears it: nearly all of them
         fid = int(d["fileId"])
         try:
             f = http_pool.arr_req("sonarr", "GET", f"/api/v3/episodefile/{fid}", timeout=30) or {}
+            if film:    # 'Digimon.Adventure.02.Digimon.Hurricane.Touchdown', 65 minutes, became S01E02
+                long = _minutes((f.get("mediaInfo") or {}).get("runTime"))
+                if long >= 2.2 * max(int(ep.get("runtime") or 0), int(s.get("runtime") or 0), 20) and _is_another_you_have(inside, long, s.get("title") or "", ep.get("title") or "", _your_films()):
+                    other = f"It is the film '{film}', {int(long)} minutes long, not an episode"
             why = other or another_program(inside, names + list(_anidb_titles(s.get("tvdbId")) or []), f.get("mediaInfo"), s.get("runtime") or 24)
             if not why or users_own_file("sonarr", fid) or _hash_says(f):
                 continue
             m = re.search(r"S(\d+)E(\d+)", f.get("relativePath") or "")
             key, lbl = f"program:sonarr:{fid}", m.group(0) if m else str(fid)
             upsert_arr_audit(key, "post_hash", "sonarr", "blatant", s["title"], lbl, inside, why, arr_file_id=fid)
+            if other:
+                _stop_wrong_pack(h, s, packs)
             delete_arr_bad_file("sonarr", fid, audit_key=key, trigger_search=True)
             done += 1
             print(f"[GUARD] Removed {s['title']} {lbl}: {why}")
